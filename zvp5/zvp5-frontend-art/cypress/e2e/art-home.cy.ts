@@ -11,13 +11,13 @@ describe('Art volunteer canvas landing', () => {
     cy.get('.yg-page-hex').should('not.exist')
   })
 
-  it('fits a tablet viewport in both orientations and remembers the two controls', () => {
+  it('fits a tablet viewport in both orientations and remembers the framing control', () => {
     cy.viewport(1024, 768)
     cy.visit('/themes/art/')
-    cy.contains('button', '呼吸').should('have.attr', 'aria-pressed', 'false').click()
     cy.contains('button', '看全幅').click()
     cy.reload()
-    cy.contains('button', '呼吸').should('have.attr', 'aria-pressed', 'true')
+    cy.contains('button', '铺满画面').should('be.visible')
+    cy.get('.art-controls button').should('have.length', 1)
     const checkFrame = (width: number, height: number) => {
       cy.get('.art-stage__canvas').should(($el) => {
         const el = $el[0]!

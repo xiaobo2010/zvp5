@@ -81,10 +81,14 @@ export function getArtProgress(time: {
   ]
 }
 
-// Only the painting gets a lift. The progress panel keeps the actual hour ratios.
+const FULL_REVEAL_COMPLETION = 0.6
+
+// The painting treats 60% average completion as a fully revealed work. The
+// progress panel keeps the actual hour ratios; only the artwork is normalized.
 export function artChannelRatios(progress: ArtProgress[]): number[] {
   const mean = progress.reduce((sum, item) => sum + item.ratio, 0) / 3
-  return progress.map(({ ratio }) => ratio + 0.2 * mean * (1 - ratio))
+  const completion = Math.min(1, mean / FULL_REVEAL_COMPLETION)
+  return progress.map(({ ratio }) => ratio + (1 - ratio) * completion)
 }
 
 // Store positions in reveal order. Consecutive ordinals form small paper tiles.
@@ -120,55 +124,18 @@ export function createArtFrame(
   const pixels = new Uint8ClampedArray(source)
   const cutoffs = artChannelRatios(progress).map((ratio) => Math.ceil(ratio * order.length))
   const normal = Math.min(...cutoffs)
-  function paint(pixel: number, ordinal: number, strength: number) {
+  function paint(pixel: number, ordinal: number) {
     const start = pixel * 4
     for (let c = 0; c < 3; c++) {
       const original = source[start + c]!
       // Keep even near-paper source pixels distinct while this mask owns them.
       const delta = original === 250 ? -1 : 250 - original
       pixels[start + c] =
-        ordinal < cutoffs[c]! || strength === 0
+        ordinal < cutoffs[c]!
           ? original
-          : original + Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * strength))
+          : original + Math.sign(delta) * Math.max(1, Math.abs(delta))
     }
   }
-  for (let i = normal; i < order.length; i++) paint(order[i]!, i, 1)
-
-  function beginBreath(random = Math.random) {
-    const count = Math.min(normal, order.length - normal, Math.ceil(order.length * 0.012))
-    if (!count) return null
-    // Sample short runs so neighbouring pixels move together. The sets exclude overlaps.
-    function sample(start: number, length: number) {
-      const positions = new Set<number>()
-      // In a very small pool use a circular walk instead of repeated random retries.
-      while (positions.size < count) {
-        const first = Math.floor(random() * length)
-        for (let j = 0; j < length && positions.size < count; j++) {
-          const pos = start + ((first + j) % length)
-          if (!positions.has(pos)) {
-            positions.add(pos)
-            if (j >= 15) break
-          }
-        }
-      }
-      return [...positions]
-    }
-    const clear = sample(0, normal)
-    const masked = sample(normal, order.length - normal)
-    return (phase: number) => {
-      // Fade towards the source, hand the mask over at its faintest, then fade back.
-      // Exactly one pixel in each pair is abnormal on every displayed frame.
-      const handover = phase >= 0.5
-      const distance = Math.abs(2 * phase - 1)
-      const strength = Math.max(Number.EPSILON, distance * distance * (3 - 2 * distance))
-      for (let i = 0; i < count; i++) {
-        const a = clear[i]!,
-          b = masked[i]!
-        paint(order[a]!, b, handover ? strength : 0)
-        paint(order[b]!, b, handover ? 0 : strength)
-        if (phase === 1) [order[a], order[b]] = [order[b]!, order[a]!]
-      }
-    }
-  }
-  return { pixels, beginBreath }
+  for (let i = normal; i < order.length; i++) paint(order[i]!, i)
+  return { pixels }
 }

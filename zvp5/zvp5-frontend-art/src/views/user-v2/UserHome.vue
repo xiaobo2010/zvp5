@@ -17,7 +17,6 @@ const user = useUserStore()
 const canvas = ref<HTMLCanvasElement | null>(null)
 const imageFailed = ref(false)
 const fullFrame = useStorage('zv.art.full-frame', false)
-const breathing = useStorage('zv.art.breathing', false)
 const busy = ref(false)
 const status = ref('')
 const seed = computed(() => (user.isLogin ? stableHash(user._id || String(user.id)) : 20261125))
@@ -43,67 +42,23 @@ const totalHours = computed(() =>
 )
 let picture: HTMLImageElement | null = null
 let source: ImageData | null = null
-let frame: ReturnType<typeof createArtFrame> | null = null
 let displayed: ImageData | null = null
 let sequence = 0
 let alive = false
-let timer = 0
-let raf = 0
-let animatePair: ((phase: number) => void) | null = null
 
 function draw() {
   if (displayed) canvas.value?.getContext('2d')?.putImageData(displayed, 0, 0)
 }
-function stopBreath() {
-  clearTimeout(timer)
-  cancelAnimationFrame(raf)
-  if (animatePair) {
-    animatePair(1)
-    animatePair = null
-    draw()
-  }
-}
-function scheduleBreath() {
-  stopBreath()
-  if (!alive || !breathing.value || document.hidden || !frame) return
-  timer = window.setTimeout(
-    () => {
-      animatePair = frame?.beginBreath() ?? null
-      if (!animatePair) return
-      const start = performance.now()
-      let lastDraw = -Infinity
-      function tick(now: number) {
-        if (!animatePair) return
-        const phase = Math.min(1, (now - start) / 1800)
-        if (now - lastDraw >= 50 || phase === 1) {
-          animatePair(phase)
-          draw()
-          lastDraw = now
-        }
-        if (phase < 1) raf = requestAnimationFrame(tick)
-        else {
-          animatePair = null
-          scheduleBreath()
-        }
-      }
-      raf = requestAnimationFrame(tick)
-    },
-    4500 + Math.random() * 3500
-  )
-}
 function render() {
-  stopBreath()
   if (!source) return
   const order = artPixelOrder(source.width, source.height, seed.value)
-  frame = createArtFrame(source.data, order, progress.value)
+  const frame = createArtFrame(source.data, order, progress.value)
   displayed = new ImageData(frame.pixels, source.width, source.height)
   draw()
-  scheduleBreath()
 }
 function loadArtwork() {
   const ticket = ++sequence
-  stopBreath()
-  source = frame = displayed = null
+  source = displayed = null
   if (picture) picture.onload = picture.onerror = null
   const image = new Image()
   picture = image
@@ -146,10 +101,8 @@ async function refresh() {
 }
 watch(() => artwork.value.src, loadArtwork)
 watch([progress, seed], render)
-watch(breathing, scheduleBreath)
 onMounted(() => {
   alive = true
-  document.addEventListener('visibilitychange', scheduleBreath)
   loadArtwork()
   if (user.isLogin)
     void user.getUserActivityTime().catch(() => {
@@ -158,8 +111,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   alive = false
-  document.removeEventListener('visibilitychange', scheduleBreath)
-  stopBreath()
   sequence++
   if (picture) {
     picture.onload = null
@@ -229,14 +180,6 @@ onBeforeUnmount(() => {
         @click="fullFrame = !fullFrame"
       >
         {{ fullFrame ? '铺满画面' : '看全幅' }}
-      </button>
-      <button
-        type="button"
-        class="art-control"
-        :aria-pressed="breathing"
-        @click="breathing = !breathing"
-      >
-        呼吸{{ breathing ? '：开' : '：关' }}
       </button>
       <button
         v-if="user.isLogin"
