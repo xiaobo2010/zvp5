@@ -1,6 +1,30 @@
-/* The shared Phi layout draws a fixed vignette on every inner route, pale in light mode. */
-.yg-layout.yg-phi::after {
-  content: none;
+/* Art landing: one quiet, full-viewport canvas; no global decoration or motion fields. */
+html.art-home-route,
+html.art-home-route body,
+html.art-home-route #app,
+html.art-home-route .yg-layout--app,
+html.art-home-route .yg-layout__main,
+html.art-home-route .yg-layout__content,
+html.art-home-route .yg-view {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #171814;
+}
+html.art-home-route .yg-layout__content {
+  position: relative;
+}
+html.art-home-route .yg-page-hex,
+html.art-home-route .yg-phi-velocity {
+  display: none !important;
+}
+html.art-home-route .yg-route-enter-active,
+html.art-home-route .yg-route-leave-active {
+  transition: none !important;
 }
 
 .art-home {
@@ -9,8 +33,6 @@
   position: fixed;
   z-index: 20;
   inset: 0;
-  height: 100vh;
-  height: 100dvh;
   overflow: hidden;
   color: var(--art-ink);
   background: #171814;
@@ -20,28 +42,31 @@
 .art-stage {
   position: absolute;
   inset: 0;
-  /* Size the replaced canvas against the viewport, independent of its intrinsic aspect ratio. */
+  display: grid;
+  place-items: center;
   overflow: hidden;
   background: #171814;
 }
 .art-stage__canvas {
-  position: absolute;
-  inset: auto;
-  top: 50%;
-  left: 50%;
   display: block;
-  max-width: none;
-  max-height: none;
-  transform: translate(-50%, -50%);
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   image-rendering: pixelated;
+}
+.art-home--full .art-stage__canvas {
+  object-fit: contain;
 }
 .art-stage__canvas--failed {
   opacity: 0;
 }
-.art-stage__fallback {
+.art-stage__shade {
+  position: absolute;
   inset: 0;
-  display: grid;
-  place-content: center;
+  pointer-events: none;
+  background: linear-gradient(0deg, rgb(12 13 11 / 14%), transparent 18%);
+}
+.art-stage__fallback {
   position: absolute;
   color: var(--art-muted);
   font-size: 14px;
