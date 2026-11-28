@@ -40,13 +40,53 @@ describe('Art home assets and reveal', () => {
     ).toEqual([1, 1, 1])
   })
 
-  it('fully reveals the painting once average completion reaches 60%', () => {
-    const atSixty = [
-      { key: 'on' as const, label: 'on', value: 15, target: 25, ratio: 0.6 },
-      { key: 'off' as const, label: 'off', value: 9, target: 15, ratio: 0.6 },
-      { key: 'social' as const, label: 'social', value: 10.8, target: 18, ratio: 0.6 }
-    ]
-    expect(artChannelRatios(atSixty)).toEqual([1, 1, 1])
+  it('fully reveals each category independently at its own threshold', () => {
+    expect(
+      artChannelRatios([
+        { key: 'on', label: 'on', value: 15, target: 25, ratio: 0.6 },
+        { key: 'off', label: 'off', value: 6.75, target: 15, ratio: 0.45 },
+        { key: 'social', label: 'social', value: 7.2, target: 18, ratio: 0.4 }
+      ])
+    ).toEqual([1, 1, 1])
+
+    expect(
+      artChannelRatios(
+        getArtProgress({ onCampus: 15, offCampus: 6.75, socialPractice: 7.2 })
+      )
+    ).toEqual([1, 1, 1])
+
+    expect(
+      artChannelRatios([
+        { key: 'on', label: 'on', value: 15, target: 25, ratio: 0.6 },
+        { key: 'off', label: 'off', value: 0, target: 15, ratio: 0 },
+        { key: 'social', label: 'social', value: 0, target: 18, ratio: 0 }
+      ])
+    ).toEqual([1, 0, 0])
+
+    expect(
+      artChannelRatios([
+        { key: 'on', label: 'on', value: 0, target: 25, ratio: 0 },
+        { key: 'off', label: 'off', value: 6.75, target: 15, ratio: 0.45 },
+        { key: 'social', label: 'social', value: 0, target: 18, ratio: 0 }
+      ])
+    ).toEqual([0, 1, 0])
+
+    expect(
+      artChannelRatios([
+        { key: 'on', label: 'on', value: 0, target: 25, ratio: 0 },
+        { key: 'off', label: 'off', value: 0, target: 15, ratio: 0 },
+        { key: 'social', label: 'social', value: 7.2, target: 18, ratio: 0.4 }
+      ])
+    ).toEqual([0, 0, 1])
+
+    expect(
+      artChannelRatios([
+        { key: 'on', label: 'on', value: 7.5, target: 25, ratio: 0.3 },
+        { key: 'off', label: 'off', value: 3.375, target: 15, ratio: 0.225 },
+        { key: 'social', label: 'social', value: 3.6, target: 18, ratio: 0.2 }
+      ])
+    ).toEqual([0.5, 0.5, 0.5])
+
     expect(
       artChannelRatios(getArtProgress({ onCampus: 0, offCampus: 0, socialPractice: 0 }))
     ).toEqual([0, 0, 0])

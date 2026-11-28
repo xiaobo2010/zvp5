@@ -81,14 +81,18 @@ export function getArtProgress(time: {
   ]
 }
 
-const FULL_REVEAL_COMPLETION = 0.6
+const FULL_REVEAL_THRESHOLDS: Record<ArtProgress['key'], number> = {
+  on: 0.6,
+  off: 0.45,
+  social: 0.4
+}
 
-// The painting treats 60% average completion as a fully revealed work. The
-// progress panel keeps the actual hour ratios; only the artwork is normalized.
+// Each volunteer category reveals the artwork independently. The progress
+// panel keeps the actual hour ratios; only the artwork is normalized.
 export function artChannelRatios(progress: ArtProgress[]): number[] {
-  const mean = progress.reduce((sum, item) => sum + item.ratio, 0) / 3
-  const completion = Math.min(1, mean / FULL_REVEAL_COMPLETION)
-  return progress.map(({ ratio }) => ratio + (1 - ratio) * completion)
+  return progress.map(({ key, ratio }) =>
+    Math.min(1, Math.max(0, ratio) / FULL_REVEAL_THRESHOLDS[key])
+  )
 }
 
 // Store positions in reveal order. Consecutive ordinals form small paper tiles.
