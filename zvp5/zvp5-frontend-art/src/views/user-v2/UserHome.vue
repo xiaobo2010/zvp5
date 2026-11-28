@@ -15,9 +15,12 @@ import type { ArtProgress } from '@/utils/artHome'
 
 const user = useUserStore()
 const canvas = ref<HTMLCanvasElement | null>(null)
+const stage = ref<HTMLElement | null>(null)
 const imageFailed = ref(false)
 const fullFrame = useStorage('zv.art.full-frame', false)
 const breathing = useStorage('zv.art.breathing', false)
+const viewport = ref({ width: 0, height: 0 })
+const artAspect = ref(1)
 const busy = ref(false)
 const status = ref('')
 const seed = computed(() => (user.isLogin ? stableHash(user._id || String(user.id)) : 20261125))
@@ -41,6 +44,35 @@ const totalHours = computed(() =>
     Number(user.time.socialPractice || 0)
   ).toLocaleString('zh-CN', { maximumFractionDigits: 1 })
 )
+// Size the canvas to the artwork ratio in both modes. `cover` crops; `contain`
+// leaves bars. Neither mode ever changes the bitmap's horizontal/vertical scale.
+const canvasFrameStyle = computed(() => {
+  const { width: viewWidth, height: viewHeight } = viewport.value
+  if (!viewWidth || !viewHeight) return { width: '100%', height: '100%' }
+  const aspect = artAspect.value || 1
+  const viewportAspect = viewWidth / viewHeight
+  let width: number
+  let height: number
+  if (fullFrame.value) {
+    if (viewportAspect > aspect) {
+      width = viewWidth
+      height = viewWidth / aspect
+    } else {
+      height = viewHeight
+      width = viewHeight * aspect
+    }
+  } else if (viewportAspect > aspect) {
+    height = viewHeight
+    width = viewHeight * aspect
+  } else {
+    width = viewWidth
+    height = viewWidth / aspect
+  }
+  return {
+    width: `${Math.round(width * 1000) / 1000}px`,
+    height: `${Math.round(height * 1000) / 1000}px`
+  }
+})
 let picture: HTMLImageElement | null = null
 let source: ImageData | null = null
 let frame: ReturnType<typeof createArtFrame> | null = null
@@ -63,7 +95,7 @@ function stopBreath() {
     draw()
   }
 }
-function scheduleBreath() {
+function scheduleBreath(delay = 4200 + Math.random() * 3200) {
   stopBreath()
   if (!alive || !breathing.value || document.hidden || !frame) return
   timer = window.setTimeout(
@@ -74,7 +106,7 @@ function scheduleBreath() {
       let lastDraw = -Infinity
       function tick(now: number) {
         if (!animatePair) return
-        const phase = Math.min(1, (now - start) / 1800)
+        const phase = Math.min(1, (now - start) / 2200)
         if (now - lastDraw >= 50 || phase === 1) {
           animatePair(phase)
           draw()
@@ -88,7 +120,7 @@ function scheduleBreath() {
       }
       raf = requestAnimationFrame(tick)
     },
-    4500 + Math.random() * 3500
+    delay
   )
 }
 function render() {
@@ -113,6 +145,7 @@ function loadArtwork() {
     const target = canvas.value
     const ctx = target?.getContext('2d')
     if (!alive || ticket !== sequence || !target || !ctx) return
+    artAspect.value = image.naturalWidth / image.naturalHeight
     // Bound both axes on tablets, including narrow portrait originals.
     const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight))
     target.width = Math.max(1, Math.round(image.naturalWidth * scale))
@@ -146,10 +179,30 @@ async function refresh() {
 }
 watch(() => artwork.value.src, loadArtwork)
 watch([progress, seed], render)
-watch(breathing, scheduleBreath)
+watch(breathing, (enabled) => {
+  if (enabled) scheduleBreath(350)
+  else stopBreath()
+})
+let resizeObserver: ResizeObserver | null = null
+function measureStage() {
+  const element = stage.value
+  if (!element) return
+  viewport.value = { width: element.clientWidth, height: element.clientHeight }
+}
+function handleVisibilityChange() {
+  if (document.hidden) stopBreath()
+  else if (breathing.value) scheduleBreath(700)
+}
 onMounted(() => {
   alive = true
-  document.addEventListener('visibilitychange', scheduleBreath)
+  measureStage()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(measureStage)
+    if (stage.value) resizeObserver.observe(stage.value)
+  }
+  window.addEventListener('resize', measureStage)
+  window.visualViewport?.addEventListener('resize', measureStage)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   loadArtwork()
   if (user.isLogin)
     void user.getUserActivityTime().catch(() => {
@@ -158,7 +211,11 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   alive = false
-  document.removeEventListener('visibilitychange', scheduleBreath)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  window.removeEventListener('resize', measureStage)
+  window.visualViewport?.removeEventListener('resize', measureStage)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   stopBreath()
   sequence++
   if (picture) {
@@ -170,11 +227,12 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="art-home" :class="{ 'art-home--full': fullFrame }">
-    <div class="art-stage" aria-label="义工完成情况画作">
+    <div ref="stage" class="art-stage" aria-label="义工完成情况画作">
       <canvas
         ref="canvas"
         class="art-stage__canvas"
         :class="{ 'art-stage__canvas--failed': imageFailed }"
+        :style="canvasFrameStyle"
         role="img"
         :aria-label="`义工完成情况画作；${progress.map((item) => `${item.label}${percent(item.ratio)}`).join('，')}`"
       />
@@ -228,7 +286,7 @@ onBeforeUnmount(() => {
         :aria-pressed="fullFrame"
         @click="fullFrame = !fullFrame"
       >
-        {{ fullFrame ? '铺满画面' : '看全幅' }}
+        {{ fullFrame ? '切换全幅' : '铺满画面' }}
       </button>
       <button
         type="button"

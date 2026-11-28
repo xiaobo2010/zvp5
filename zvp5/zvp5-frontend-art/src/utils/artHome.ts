@@ -135,7 +135,9 @@ export function createArtFrame(
   for (let i = normal; i < order.length; i++) paint(order[i]!, i, 1)
 
   function beginBreath(random = Math.random) {
-    const count = Math.min(normal, order.length - normal, Math.ceil(order.length * 0.012))
+    // Keep the abnormal-pixel count constant during a breath, but move enough
+    // pixels to remain perceptible even when much of the painting is paper-white.
+    const count = Math.min(normal, order.length - normal, Math.ceil(order.length * 0.035))
     if (!count) return null
     // Sample short runs so neighbouring pixels move together. The sets exclude overlaps.
     function sample(start: number, length: number) {
