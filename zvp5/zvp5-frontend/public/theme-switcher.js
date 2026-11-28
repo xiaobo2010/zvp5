@@ -2,9 +2,7 @@
 // 不依赖原生 <dialog>/showModal：学海平板浏览器可能没有这套 API。
 ;(function () {
   const meta = document.querySelector('meta[name="zvms-api-base"]')
-  if (!meta) return
-
-  const base = meta.content.replace(/\/+$/, '')
+  const base = (meta?.content || '/api').replace(/\/+$/, '')
   const active = /^\/themes\/([a-z0-9-]+)(?:\/|$)/.exec(location.pathname)?.[1] || 'canary'
   const guideKey = `zvms.theme-guide.v1.${active}`
   const pendingKey = 'zvms.theme.pending'

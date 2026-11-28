@@ -41,9 +41,7 @@ const header = useHeaderStore()
 const router = useRouter()
 const { t, locale } = useI18n()
 const dark = useDark()
-const themePickerUrl = document.querySelector('meta[name="zvms-api-base"]')
-  ? '?choose-theme'
-  : 'https://canary.xiaobopisces.top/?choose-theme'
+const themePickerUrl = '?choose-theme'
 
 /* 渲染模式：精细 = 原版；流畅 = 关边框流光/六边形/卡片线条。
    偏好存在 localStorage，切换后立即生效（写 <html data-render-mode>）。 */
