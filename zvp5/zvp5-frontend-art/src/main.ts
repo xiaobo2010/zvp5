@@ -41,6 +41,9 @@ import './assets/styles/yg/phi-legacy-pages.css'
 // Phi 主题的 body 级弹层（Teleport 逃出 .yg-phi 的 Dialog/Message/Popover）
 import './assets/styles/yg/phi-portals.css'
 
+// Art 主题非首页页面：静态画布/纸面卡片层，替代 Phi HUD 的常驻动画。
+import './assets/styles/yg/art-pages.css'
+
 // 平板滚动流畅层：滚动进行中暂停纯装饰动画（性能规则，不承载视觉设计）
 import './assets/styles/perf-tablet.css'
 
