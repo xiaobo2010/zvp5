@@ -12,6 +12,8 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    ArtHeader: typeof import('./src/components/art/ArtHeader.vue')['default']
+    ArtPanel: typeof import('./src/components/art/ArtPanel.vue')['default']
     DbPerfTrendChart: typeof import('./src/components/server/DbPerfTrendChart.vue')['default']
     ElAlert: typeof import('element-plus/es/components/alert/index.mjs')['ElAlert']
     ElBreadcrumb: typeof import('element-plus/es/components/breadcrumb/index.mjs')['ElBreadcrumb']
@@ -114,6 +116,8 @@ declare module 'vue' {
 
 // For TSX support
 declare global {
+  const ArtHeader: typeof import('./src/components/art/ArtHeader.vue')['default']
+  const ArtPanel: typeof import('./src/components/art/ArtPanel.vue')['default']
   const DbPerfTrendChart: typeof import('./src/components/server/DbPerfTrendChart.vue')['default']
   const ElAlert: typeof import('element-plus/es/components/alert/index.mjs')['ElAlert']
   const ElBreadcrumb: typeof import('element-plus/es/components/breadcrumb/index.mjs')['ElBreadcrumb']

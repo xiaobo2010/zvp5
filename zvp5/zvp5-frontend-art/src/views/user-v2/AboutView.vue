@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ArtHeader from '@/components/art/ArtHeader.vue'
+import ArtPanel from '@/components/art/ArtPanel.vue'
 import { ElCollapse } from 'element-plus/es/components/collapse/index.mjs'
 import { ElCollapseItem } from 'element-plus/es/components/collapse/index.mjs'
 import { useHeaderStore } from '@/stores/header'
@@ -20,27 +22,15 @@ header.setHeader(t('nav.about'))
 </script>
 
 <template>
-  <div class="yg-v2-page phx phx-about">
-    <header class="phx-head" style="--phx-i: 0">
-      <div class="phx-head__copy">
-        <p class="phx-head__eyebrow">About · ZVMS</p>
-        <h1 class="phx-head__title">{{ t('nav.about') }}</h1>
-        <p class="phx-head__lead">{{ t('about.alternative') }}</p>
-      </div>
-      <span class="phx-head__index" aria-hidden="true">04</span>
-    </header>
+  <div class="art-page">
+    <ArtHeader catalogue="04" eyebrow="About · ZVMS" :title="t('nav.about')" :lead="t('about.alternative')" />
 
-    <section class="phx-panel phx-about__board" style="--phx-i: 1" aria-labelledby="about-title">
+    <ArtPanel code="MUSE" title-id="about-title" title="镇海中学义工平台" class="phx-about__board">
       <div class="phx-about__mark" aria-hidden="true">
-        <img
-          class="phx-about__logo"
-          :src="staticAssetUrl('pwa-192x192.png')"
-          alt=""
-        />
+        <img class="phx-about__logo" :src="staticAssetUrl('pwa-192x192.png')" alt="" />
       </div>
       <div class="phx-about__copy">
         <p class="phx-about__kicker">Volunteer System</p>
-        <h2 id="about-title" class="phx-about__name">镇海中学义工平台</h2>
         <p class="phx-about__bio">{{ t('about.bio') }}</p>
       </div>
       <dl class="phx-about__specs">
@@ -60,30 +50,20 @@ header.setHeader(t('nav.about'))
           <dd><b>2018</b></dd>
         </div>
       </dl>
-    </section>
+    </ArtPanel>
 
-    <section
-      class="phx-panel phx-about__docs"
-      style="--phx-i: 2"
-      aria-labelledby="about-license-title"
-    >
-      <div class="phx-panel__head">
-        <span class="phx-panel__code" aria-hidden="true">DOC</span>
-        <h2 id="about-license-title" class="phx-panel__title">关于本项目</h2>
-      </div>
-      <div class="phx-panel__body">
-        <p class="phx-about__credit">
-          © 2018–2026 {{ t('about.footer') }} · {{ t('about.license') }}
-        </p>
-        <ElCollapse class="phx-about__collapse">
-          <ElCollapseItem :title="t('about.repository.license')" name="license">
-            <p>{{ t('about.license') }}</p>
-          </ElCollapseItem>
-          <ElCollapseItem :title="t('about.privacy.title')" name="privacy">
-            <p>{{ t('about.privacy.content') }}</p>
-          </ElCollapseItem>
-        </ElCollapse>
-      </div>
-    </section>
+    <ArtPanel code="DOC" title-id="about-license-title" title="关于本项目" class="phx-about__docs">
+      <p class="phx-about__credit">
+        © 2018–2026 {{ t('about.footer') }} · {{ t('about.license') }}
+      </p>
+      <ElCollapse class="phx-about__collapse">
+        <ElCollapseItem :title="t('about.repository.license')" name="license">
+          <p>{{ t('about.license') }}</p>
+        </ElCollapseItem>
+        <ElCollapseItem :title="t('about.privacy.title')" name="privacy">
+          <p>{{ t('about.privacy.content') }}</p>
+        </ElCollapseItem>
+      </ElCollapse>
+    </ArtPanel>
   </div>
 </template>

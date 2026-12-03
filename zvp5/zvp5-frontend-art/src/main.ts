@@ -21,25 +21,11 @@ import './assets/styles/yg/main.css'
 // Element Plus 令牌适配层：把 EP 变量映射到 --yg-* 令牌
 import './assets/styles/element-overrides.css'
 
-// 液态玻璃导航（UserNav）：仅该组件使用的强玻璃材质，令牌取自 yg/design-tokens.css
-import './assets/styles/yg-glass-nav.css'
 
 // 项目自定义层：EP 组件外观收尾 + 应用外壳
 import './assets/styles/flat.css'
 import './assets/main.css'
 import './assets/styles/art-home.css'
-
-// 普通用户端 v2（愚人节ui）：导航/页面进入/首页/活动/关于的布局层
-import './assets/styles/yg/user-v2.css'
-
-// Phigros 主题（愚人节ui）：暗色 + 青色 + 锐利几何 + 纯装饰判定线/网格
-import './assets/styles/yg/phi-theme.css'
-// 服务器管理台专用视觉层：卡片收口 + MAGI 六边形状态单元
-import './assets/styles/yg/phi-server.css'
-// Phi 遗留普通用户页面皮肤：登记 / 创建 / 详情流程的切角面板与表格
-import './assets/styles/yg/phi-legacy-pages.css'
-// Phi 主题的 body 级弹层（Teleport 逃出 .yg-phi 的 Dialog/Message/Popover）
-import './assets/styles/yg/phi-portals.css'
 
 // Art 主题非首页页面：静态画布/纸面卡片层，替代 Phi HUD 的常驻动画。
 import './assets/styles/yg/art-pages.css'

@@ -343,7 +343,7 @@ onMounted(() => {
   if (itemsRef.value) resizeObserver.observe(itemsRef.value)
   window.addEventListener('resize', onResize)
 
-  /* 首帧兜底：mounted 后连续两帧时字体、Vite 异步注入的 yg-glass-nav.css、ElIcon
+  /* 首帧兜底：mounted 后连续两帧时字体、Vite 异步注入的 art-pages.css、ElIcon
      里的 svg 都可能还没参与布局，offset* 会读到 0，小圈就贴在左上角。这里连续两帧、
      以及字体就绪后再各校一次（字体变化会改变图标/项宽，位置会整体平移）。 */
   rafHandles = [
@@ -446,7 +446,7 @@ function toggleDark() {
 
   /* 减少动效：base.css 把 animation-duration 压到 0.01ms，animationend 不再保证派发，
      此时挂上 spinning 会等不到解锁、把主题开关永久锁死。这里干脆不挂旋转态，直接
-     换肤（整屏快照过渡已由 yg-glass-nav.css 的 reduce 块降级为瞬时）。 */
+     换肤（整屏快照过渡已由系统的 reduce-motion 处理降级为瞬时）。 */
   if (reduceMotion()) {
     apply()
     return

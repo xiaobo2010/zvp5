@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ArtHeader from '@/components/art/ArtHeader.vue'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { ref, watch, type Component as VueComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -62,17 +63,8 @@ function moveTo(type: string) {
 </script>
 
 <template>
-  <div class="yg-v2-page phx phx-activity">
-    <header class="phx-head">
-      <div class="phx-head__copy">
-        <p class="phx-head__eyebrow">Activity · {{ tab }}</p>
-        <h1 class="phx-head__title">义工活动</h1>
-        <p class="phx-head__lead">
-          查看你参与的、班级的与全校的义工活动；状态与时长以平台记录为准。
-        </p>
-      </div>
-      <span class="phx-head__index" aria-hidden="true">02</span>
-    </header>
+  <div class="art-page">
+    <ArtHeader catalogue="02" :eyebrow="'Activity · ' + tab" title="义工活动" lead="查看你参与的、班级的与全校的义工活动；状态与时长以平台记录为准。" />
 
     <nav class="phx-tabs" aria-label="义工活动范围">
       <span class="phx-tabs__label" aria-hidden="true">Scope</span>

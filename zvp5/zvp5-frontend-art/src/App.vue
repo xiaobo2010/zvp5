@@ -455,9 +455,9 @@ watch([width, height], ([w, h]) => {
   verticalMode.value = w < h * 1.2
 })
 
-// Phi 主题：整个应用（普通用户端 + 后台三个管理区）统一挂 .yg-phi 类
+// Art 主题：非首页路由统一挂 .yg-art，旧 Phi 令牌由 art-pages.css 映射。
 const isArtHome = computed(() => route.name === 'home' || route.name === 'user')
-const isPhiRoute = computed(() => {
+const isArtRoute = computed(() => {
   const path = route.path
   return (
     path.startsWith('/user/') ||
@@ -502,18 +502,18 @@ const viewKey = computed(() => {
   return VIEW_FAMILY[name] ?? route.path
 })
 
-// Teleport 到 body 的弹层/下拉不在 .yg-phi 内，用 body 标记把 Phi 令牌和样式带出去。
+// Teleport 到 body 的弹层/下拉不在 .yg-art 内，用 body 标记把 Art 令牌和样式带出去。
 // 仅普通用户路由生效，后台页面保持原样。
 watch(
-  isPhiRoute,
+  isArtRoute,
   (value) => {
-    document.body.classList.toggle('yg-phi-portals', value)
+    document.body.classList.toggle('yg-art-portals', value)
   },
   { immediate: true }
 )
 
 onUnmounted(() => {
-  document.body.classList.remove('yg-phi-portals')
+  document.body.classList.remove('yg-art-portals')
 })
 
 const locales: Record<
@@ -617,7 +617,7 @@ onUnmounted(() => {
           @ack="finalizeBan"
         />
         <RouterView v-if="isArtHome" />
-        <div v-else :class="['yg-layout', 'yg-layout--app', { 'yg-phi': isPhiRoute }]">
+        <div v-else :class="['yg-layout', 'yg-layout--app', { 'yg-art': isArtRoute }]">
           <UserNav v-if="userStore.isLogin && route.path !== '/' && route.path !== '/user'" />
           <div class="yg-layout__main">
             <main :class="['yg-layout__content', { 'is-portrait': verticalMode && userStore.isLogin }]">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ArtHeader from '@/components/art/ArtHeader.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -274,15 +275,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="profile-page yg-v2-flow">
-    <header class="phx-head">
-      <div class="phx-head__copy">
-        <p class="phx-head__eyebrow">Profile · No. {{ studentNumber }}</p>
-        <h1 class="phx-head__title">{{ t('profile.pageTitle') }}</h1>
-        <p class="phx-head__lead">{{ t('profile.pageSubtitle') }}</p>
-      </div>
-      <span class="phx-head__index" aria-hidden="true">03</span>
-    </header>
+  <div class="art-page profile-page">
+    <ArtHeader catalogue="03" :eyebrow="'Profile · No. ' + studentNumber" :title="t('profile.pageTitle')" :lead="t('profile.pageSubtitle')" />
 
     <section class="phx-panel profile-identity-card" style="--phx-i: 1">
       <div class="yg-card__header">
