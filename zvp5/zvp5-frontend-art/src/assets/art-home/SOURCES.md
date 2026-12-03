@@ -1,16 +1,16 @@
 # Artwork sources
 
-The homepage gallery includes the following public-domain works, downloaded from Wikimedia Commons and resized/recompressed for the web. The UI deliberately shows no title or attribution; this file is the repository record.
+The homepage gallery includes the following safe-for-school, public-domain or CC0 works, downloaded from Wikimedia Commons and resized/recompressed for the web. The UI deliberately shows no title or attribution; this file is the repository record.
 
-| Local asset | Work | Artist | Date | Source | License |
+| Local asset | Work | Artist / Origin | Date | Source | License |
 | --- | --- | --- | --- | --- | --- |
-| `art-14.jpg` | The Birth of Venus | Sandro Botticelli | c. 1485 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Sandro_Botticelli_-_La_nascita_di_Venere_-_Google_Art_Project_-_edited.jpg) | Public domain |
-| `art-15.jpg` | The Night Watch | Rembrandt van Rijn | 1642 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:The_Night_Watch_-_HD.jpg) | Public domain |
-| `art-16.jpg` | Las Meninas | Diego Velázquez | 1656 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Las_Meninas,_by_Diego_Vel%C3%A1zquez,_from_Prado_in_Google_Earth.jpg) | Public domain |
-| `art-17.jpg` | A Sunday Afternoon on the Island of La Grande Jatte | Georges Seurat | 1884–1886 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:A_Sunday_Afternoon_on_the_Island_of_La_Grande_Jatte.jpg) | Public domain |
-| `art-18.jpg` | Ophelia | John Everett Millais | 1851–1852 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:John_Everett_Millais_-_Ophelia_-_Google_Art_Project.jpg) | Public domain |
-| `art-19.jpg` | Almond Blossom | Vincent van Gogh | 1890 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Vincent_van_Gogh_-_Almond_blossom_-_Google_Art_Project.jpg) | Public domain |
-| `art-20.jpg` | The Harvesters | Pieter Bruegel the Elder | 1565 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Pieter_Bruegel_the_Elder-_The_Harvesters_-_Google_Art_Project.jpg) | Public domain |
-| `art-21.jpg` | Café Terrace at Night | Vincent van Gogh | 1888 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Vincent_Willem_van_Gogh_-_Cafe_Terrace_at_Night_%28Yorck%29.jpg) | Public domain |
-| `art-22.jpg` | Woman with a Parasol | Claude Monet | 1875 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Claude_Monet_-_Woman_with_a_Parasol_-_Madame_Monet_and_Her_Son_-_Google_Art_Project.jpg) | Public domain |
-| `art-23.jpg` | The Child’s Bath | Mary Cassatt | 1893 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Mary_Cassatt_-_The_Child%27s_Bath_-_Google_Art_Project.jpg) | Public domain |
+| `art-14.jpg` | A Thousand Li of Rivers and Mountains, Section 1 | Wang Ximeng | 1113 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:A_Thousand_Li_of_Rivers_and_Mountains_Section_1.jpg) | CC0 |
+| `art-15.jpg` | Plum Garden at Kameido | Utagawa Hiroshige | 1857 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Utagawa_Hiroshige_Plum_Garden_at_Kameido_(Kameido_Umeyashiki).jpeg) | Public domain |
+| `art-16.jpg` | Orchidae | Ernst Haeckel | 1899–1904 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Haeckel_Orchidae.jpg) | Public domain |
+| `art-17.jpg` | Poet on a Mountaintop | Shen Zhou | c. 1500 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Shen_Zhou._Poet_on_a_Mountaintop._Detail.Nelson-Atkins_Museum,_Kansas_City.jpg) | Public domain |
+| `art-18.jpg` | Cranes on a Snow-covered Pine | Katsushika Hokusai school | Edo period | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:%E9%9B%AA%E6%9D%BE%E3%81%AB%E9%B6%B4-Cranes_on_Branch_of_Snow-covered_Pine_MET_DP146847.jpg) | CC0 |
+| `art-19.jpg` | Actiniae | Ernst Haeckel | 1899–1904 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Haeckel_Actiniae.jpg) | Public domain |
+| `art-20.jpg` | William Morris & Co. wallpaper sample | William Morris and Company | late 19th–early 20th century | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Brooklyn_Museum_-_Wallpaper_Sample_Book_1_-_William_Morris_and_Company_-_page032.jpg) | Public domain |
+| `art-21.jpg` | Composition VIII | Wassily Kandinsky | 1923 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Wassily_Kandinsky_Composition_VIII.jpg) | Public domain |
+| `art-22.jpg` | Tableau I | Piet Mondrian | 1921 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Tableau_I,_by_Piet_Mondriaan.jpg) | Public domain |
+| `art-23.jpg` | Almond Blossom | Vincent van Gogh | 1890 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Vincent_van_Gogh_-_Almond_blossom_-_Google_Art_Project.jpg) | Public domain |

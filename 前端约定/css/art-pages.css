@@ -1089,3 +1089,101 @@ html.dark {
   gap: var(--yg-space-2);
   margin-left: auto;
 }
+/* ---------- Navigation layout: lightweight art rail ---------- */
+.yg-glass-nav {
+  position: relative;
+  z-index: 100;
+  flex: 0 0 auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.yg-glass-nav--v2.yg-glass-nav--landscape {
+  position: sticky;
+  top: 0;
+  width: 66px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--yg-art-line);
+  border-radius: var(--yg-radius-lg);
+  background: var(--yg-art-paper);
+  box-shadow: var(--yg-shadow-md);
+}
+
+.yg-glass-nav--v2.yg-glass-nav--landscape .yg-glass-nav__items {
+  flex-direction: column;
+  justify-content: flex-start;
+  height: 100%;
+  padding: var(--yg-space-3) 0;
+}
+
+.yg-glass-nav--v2.yg-glass-nav--landscape .yg-glass-nav__theme {
+  margin-top: auto;
+}
+
+.yg-glass-nav--v2.yg-glass-nav--landscape .yg-glass-nav__divider {
+  width: 22px;
+  height: 1px;
+  margin: var(--yg-space-1) 0;
+}
+
+.yg-glass-nav--v2.yg-glass-nav--portrait {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - var(--yg-space-8));
+}
+
+.yg-glass-nav--v2.yg-glass-nav--portrait .yg-glass-nav__items {
+  flex-direction: row;
+  justify-content: space-between;
+  width: 100%;
+  padding: var(--yg-space-2) var(--yg-space-5);
+}
+
+.yg-glass-nav--v2.yg-glass-nav--portrait .yg-glass-nav__item {
+  flex: 0 1 44px;
+  width: 44px;
+  height: 44px;
+}
+
+.yg-glass-account-menu__list {
+  display: grid;
+  gap: var(--yg-space-1);
+  min-width: 168px;
+  padding: var(--yg-space-2);
+}
+
+.yg-glass-nav__theme-icon {
+  display: inline-flex;
+}
+
+.yg-glass-nav__theme-icon.spinning {
+  animation: yg-art-theme-spin var(--yg-dur-page) var(--yg-ease-spring);
+}
+
+@keyframes yg-art-theme-spin {
+  from {
+    transform: rotate(0deg) scale(0.85);
+  }
+
+  50% {
+    transform: rotate(180deg) scale(1.08);
+  }
+
+  to {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@media (max-height: 480px) {
+  .yg-glass-nav--v2.yg-glass-nav--portrait .yg-glass-nav__items {
+    padding: var(--yg-space-1) var(--yg-space-4);
+  }
+
+  .yg-glass-nav--v2.yg-glass-nav--portrait .yg-glass-nav__item {
+    flex-basis: 40px;
+    width: 40px;
+    height: 40px;
+  }
+}
