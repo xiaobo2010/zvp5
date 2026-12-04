@@ -203,12 +203,6 @@ function handleEscape(e: KeyboardEvent) {
   }
 }
 
-function handleOverlayClick(e: MouseEvent) {
-  if (e.target === e.currentTarget) {
-    closeDrawer()
-  }
-}
-
 function drawerControls() {
   return drawerRef.value?.querySelectorAll<HTMLElement>('button, a[href]') ?? []
 }
@@ -326,9 +320,6 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
   pendingItem.value = path
   try {
     await navigate(event)
-    // Only close after the router committed the destination; guards can
-    // redirect or reject, in which case the drawer should stay usable.
-    if (sequence === navigationSequence && route.path === path) closeDrawer()
   } finally {
     if (sequence === navigationSequence) pendingItem.value = null
   }
@@ -342,7 +333,6 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
     <div
       v-if="drawerOpen"
       class="site-nav__overlay"
-      @click="handleOverlayClick"
       aria-hidden="true"
     />
   </Transition>
