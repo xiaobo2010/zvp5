@@ -14,6 +14,7 @@ import {
   updateVolunteerActivityStatus
 } from '@/api/volunteer-detail'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import VolunteerStack from '@/components/VolunteerStack.vue'
 import { getStatusClass, getStatusLabel, mapActivity, useVolunteerStackExpansion, type Activity, type ActivityStatus } from '@/components/volunteerStack'
 
@@ -687,11 +688,9 @@ onBeforeUnmount(() => {
     <div
       v-else-if="loading && !activities.length"
       class="activities-skeleton"
-      role="status"
-      aria-live="polite"
-      aria-label="正在加载活动"
     >
-      <div v-for="n in 3" :key="n" class="activity-skeleton glass-card">
+      <ProLoadingIndicator label="正在加载活动" />
+      <div v-for="n in 3" :key="n" class="activity-skeleton glass-card" aria-hidden="true">
         <div class="skeleton-line skeleton-line--title"></div>
       </div>
     </div>
@@ -1196,6 +1195,12 @@ onBeforeUnmount(() => {
 .activities-skeleton {
   display: grid;
   gap: var(--space-5);
+}
+
+/* Keep the structural placeholder static; ProLoadingIndicator is the single
+   source of loading motion and status semantics. */
+.activities-skeleton .skeleton-line {
+  animation: none;
 }
 
 .activity-skeleton {

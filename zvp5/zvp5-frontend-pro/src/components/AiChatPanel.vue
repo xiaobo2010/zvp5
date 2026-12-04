@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AiChatUnlockDialog from '@/components/AiChatUnlockDialog.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
   cancelRun,
@@ -942,10 +943,8 @@ onUnmounted(() => {
           <div
             v-if="historyLoading && !historyMessages.length"
             class="history-loading"
-            role="status"
           >
-            <span class="spinner" aria-hidden="true"></span>
-            正在读取会话消息…
+            <ProLoadingIndicator label="正在读取会话消息…" />
           </div>
           <p
             v-else-if="

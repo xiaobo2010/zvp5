@@ -6,6 +6,7 @@ import type { AnimatedTabItem } from '@/components/AnimatedTabs.vue'
 import AiChatPanel from '@/components/AiChatPanel.vue'
 import AiPromptDetailDialog from '@/components/AiPromptDetailDialog.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { ApiError, readableError } from '@/api/http'
 import { currentRoles } from '@/api/permissions'
 import {
@@ -875,7 +876,7 @@ watch(activeTab, ensureTab, { immediate: true })
         :aria-label="currentTabLabel"
         :aria-busy="panelBusy"
       >
-        <Transition name="tab-fade" mode="out-in">
+        <Transition name="tab-fade">
           <div :key="activeTab" class="ai-gateway__panel">
             <!-- 对话 -->
             <template v-if="activeTab === 'chat'">
@@ -919,9 +920,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="healthLoading && !healthLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取网关健康信息…
+                <div v-if="healthLoading && !healthLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取网关健康信息…" />
                 </div>
 
                 <div
@@ -1142,9 +1142,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="keysLoading && !keysLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取凭据清单…
+                <div v-if="keysLoading && !keysLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取凭据清单…" />
                 </div>
 
                 <div
@@ -1226,9 +1225,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="modelsLoading && !modelsLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取模型清单…
+                <div v-if="modelsLoading && !modelsLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取模型清单…" />
                 </div>
 
                 <div
@@ -1314,9 +1312,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </button>
                 </form>
 
-                <div v-if="quotaLoading && !quotaLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取用户额度…
+                <div v-if="quotaLoading && !quotaLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取用户额度…" />
                 </div>
 
                 <div
@@ -1417,9 +1414,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="logsLoading && !logsLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取调用日志…
+                <div v-if="logsLoading && !logsLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取调用日志…" />
                 </div>
 
                 <div
@@ -1546,9 +1542,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   <button type="button" class="text-button" @click="clearPromptUser">清除筛选</button>
                 </p>
 
-                <div v-if="promptsLoading && !promptsLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取提示词记录…
+                <div v-if="promptsLoading && !promptsLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取提示词记录…" />
                 </div>
 
                 <div
@@ -1658,10 +1653,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 <div
                   v-if="scheduledLoading && !scheduledLoaded"
                   class="state-block"
-                  role="status"
                 >
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取定时任务…
+                  <ProLoadingIndicator label="正在读取定时任务…" />
                 </div>
 
                 <div
@@ -1742,9 +1735,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="ocrLoading && !ocrLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取 OCR 引擎…
+                <div v-if="ocrLoading && !ocrLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取 OCR 引擎…" />
                 </div>
 
                 <div
@@ -1833,9 +1825,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="statsLoading && !statsLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取调用统计…
+                <div v-if="statsLoading && !statsLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取调用统计…" />
                 </div>
 
                 <div
@@ -2144,7 +2135,13 @@ watch(activeTab, ensureTab, { immediate: true })
 }
 
 .ai-gateway__content {
+  position: relative;
   min-height: 420px;
+}
+
+.ai-gateway__panel {
+  position: relative;
+  width: 100%;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2848,17 +2845,23 @@ watch(activeTab, ensureTab, { immediate: true })
 .tab-fade-leave-active {
   transition:
     opacity 160ms var(--ease-smooth),
-    transform 160ms var(--ease-smooth);
+    transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.tab-fade-leave-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 .tab-fade-enter-from {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateX(2rem);
 }
 
 .tab-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateX(-2rem);
 }
 
 @media (max-width: 640px) {

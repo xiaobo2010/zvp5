@@ -326,6 +326,9 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
   pendingItem.value = path
   try {
     await navigate(event)
+    // Only close after the router committed the destination; guards can
+    // redirect or reject, in which case the drawer should stay usable.
+    if (sequence === navigationSequence && route.path === path) closeDrawer()
   } finally {
     if (sequence === navigationSequence) pendingItem.value = null
   }
