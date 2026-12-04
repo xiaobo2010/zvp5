@@ -461,7 +461,9 @@ def _insert_message_values(
         "conversation_oid": fields["conversation_oid"],
         "seq": seq,
         "role": fields["role"],
-        "content": fields.get("content"),
+        # 多模态消息的 content 可能是 part 数组；批量数组绑定同样不认 list/dict，
+        # 统一收敛成 JSON 文本（普通字符串原样通过）。
+        "content": _json_text(fields.get("content")),
         # 思考过程：只对 assistant 行有值；tool/user 行留 NULL。
         "reasoning": fields.get("reasoning"),
         "tool_calls": _json_text(fields.get("tool_calls")),

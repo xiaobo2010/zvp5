@@ -17,6 +17,7 @@ SQL 形状断言（编译时内联绑定值，断言实际会发给 Oracle 的�
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 from types import SimpleNamespace
@@ -828,6 +829,35 @@ def test_append_batch_sends_one_array_bound_insert() -> None:
         "UPDATE AI_CONVERSATIONS" in str(call[0]).upper() for call in session.calls
     )
     assert session.commits == 0
+
+
+def test_append_batch_serializes_json_columns_before_array_binding() -> None:
+    """批量数组绑定不认 list/dict：content/tool_calls 必须先变成 JSON 文本。"""
+    import asyncio
+
+    session = _RecordingSession(max_seq=0)
+    repo = conversations_repo.OracleAIMessagesRepo(session)
+    parts = [{"type": "text", "text": "看图"}]
+    calls = [{"id": "call_0", "type": "function", "function": {"name": "noop"}}]
+
+    asyncio.run(
+        repo.append_batch(
+            CONV,
+            [
+                _message_row("m1", "user", content=parts),
+                _message_row("m2", "assistant", tool_calls=calls),
+            ],
+        )
+    )
+
+    inserts = [
+        call for call in session.calls if "INSERT INTO AI_MESSAGES" in str(call[0]).upper()
+    ]
+    params = inserts[0][1]
+    assert params[0]["content"] == json.dumps(parts, ensure_ascii=False)
+    assert params[1]["tool_calls"] == json.dumps(calls, ensure_ascii=False)
+    assert not isinstance(params[0]["content"], (list, dict))
+    assert not isinstance(params[1]["tool_calls"], (list, dict))
 
 
 def test_append_batch_commits_once_when_it_owns_the_session(monkeypatch) -> None:
