@@ -740,7 +740,11 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   async function submitRun(
     conversationOid: string,
     content: string,
-    options: { clientMsgId?: string; streaming?: boolean } = {}
+    options: {
+      clientMsgId?: string
+      streaming?: boolean
+      attachmentOids?: string[]
+    } = {}
   ): Promise<void> {
     try {
       const result = await submitRunApi(conversationOid, content, options)

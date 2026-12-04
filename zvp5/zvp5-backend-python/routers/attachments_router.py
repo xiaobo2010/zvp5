@@ -417,6 +417,9 @@ async def upload_attachment(
     purpose = form.get("purpose") or "volunteer_order"
     if purpose not in ALLOWED_PURPOSES:
         raise HTTPException(status_code=400, detail="Invalid purpose")
+    if purpose == "agent" and "admin" not in (user.get("per") or []):
+        # agent 图片只服务管理员 ZVAgent；学生会既不能上传也不能读。
+        raise HTTPException(status_code=403, detail="Permission denied")
 
     entity_type = form.get("entity_type")
     entity_oid = form.get("entity_oid")
@@ -539,12 +542,21 @@ async def list_attachments(
         # owner」的隐式行为，否则同一个参数名会有两套语义。
         owner = user["id"]
 
+    if purpose == "agent" and "admin" not in (user.get("per") or []):
+        # agent 图片不向学生会开放（包括「按用途筛出来」这条旁路）。
+        raise HTTPException(status_code=403, detail="Permission denied")
     if ocr_status is not None and ocr_status not in OCR_STATUSES:
         raise HTTPException(status_code=400, detail="Invalid ocr_status")
     if kind is not None and kind not in FILE_KINDS:
         raise HTTPException(status_code=400, detail="Invalid kind")
 
     repo = backends.get_files_repo()
+    # ``agent`` 用途的图片默认只对管理员可见：学生会（department）即便有附件
+    # 管理权限，也看不到别人对话里上传的图片。本人自己的行不受影响（owner 过滤）。
+    is_admin = "admin" in (user.get("per") or [])
+    exclude_purpose = (
+        None if is_admin or scope != "all" else "agent"
+    )
     rows, total = await repo.list_page(
         owner,
         purpose,
@@ -557,6 +569,7 @@ async def list_attachments(
         created_to=_parse_created_bound(created_to, end=True),
         ocr_status=ocr_status,
         kind=kind,
+        exclude_purpose=exclude_purpose,
     )
 
     # ``has_ocr`` 整页一次聚合查询：逐行 ``get_ocr`` 会把每行的 CLOB 文本和

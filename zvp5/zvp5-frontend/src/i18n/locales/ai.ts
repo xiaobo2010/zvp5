@@ -345,6 +345,15 @@ export const zhCN = {
       locked: '尝试次数过多，请稍后再试',
       status: '已解锁，{min} 分钟内有效'
     },
+    images: {
+      add: '图片',
+      remove: '移除图片',
+      tooMany: '一次最多上传 {max} 张图片',
+      unsupported: '仅支持 jpeg、png、webp 图片',
+      tooLarge: '单张图片不能超过 5MB',
+      uploading: '图片还在上传，请稍候',
+      uploadFailed: '图片上传失败'
+    },
     moderation: {
       rejected: '该请求已被内容审核拦截。多次尝试将按平台封禁规则处理。'
     },

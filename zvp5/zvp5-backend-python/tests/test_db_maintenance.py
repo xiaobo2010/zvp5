@@ -21,7 +21,9 @@ from sqlalchemy.exc import DatabaseError
 from db import cache
 from services import db_maintenance
 
-NOW = datetime(2026, 11, 4, 12, 0, 0)
+# 用「此刻」而不是写死的日期：stats_stale 的阈值是 30 天，写死就会随时间
+# 自然腐坏（USERS/BIG_NO_INDEX 从“新鲜”变成“过期”），与代码无关地让 CI 变红。
+NOW = datetime.now().replace(microsecond=0)
 
 TABLES_ROWS = [
     ("USERS", 12000, 200, 120, NOW),

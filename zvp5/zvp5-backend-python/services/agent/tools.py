@@ -57,6 +57,10 @@ VOLUNTEER_TOOL_NAMES = frozenset(
         # 账号检索/班级归属：活动/时长排障要先拿到用户 oid（白名单投影）。
         "user_search",
         "user_set_class",
+        # 2026-12 产品决定：学生会保留「封号」这一项处置能力，其余平台/运维工具
+        # 一律不声明。目标护栏（不能碰自己/管理员/其他管理成员）在工具实现里。
+        "user_ban",
+        "user_unban",
     }
 )
 

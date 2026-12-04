@@ -64,7 +64,11 @@ from services.ai.routing import RouteError
 from . import context as agent_context
 from . import live as live_events
 from . import proposal, run_cache, tool_impl
-from .prompt import PROMPT_VERSION, SYSTEM_PROMPT
+from .prompt import (
+    PROMPT_VERSION,
+    system_prompt_for,
+    system_prompt_for_roles,
+)
 from .tool_impl import AgentError
 from .tools import (
     READ,
@@ -341,9 +345,10 @@ async def _call_upstream(
             api_key = await credentials.resolve_api_key(entry)
         except CredentialError as exc:
             await routing.mark_failure(key)
-            raise _attach_entry(
-                AgentError(exc.code, exc.message, exc.status_code), entry
-            ) from None
+            # 一个渠道的 key 坏了（换主密钥、被吊销）不代表同模型的其他渠道也坏。
+            # 交给下一个候选，全部失败才把最后一条错误抛出去。
+            last_error = RouteError(exc.code, exc.message, exc.status_code)
+            continue
 
         body, cache_key = prompt_cache.request_body(payload, entry)
         thinking_param.apply(body, thinking, entry)
@@ -524,9 +529,9 @@ async def _call_upstream_stream(
             api_key = await credentials.resolve_api_key(entry)
         except CredentialError as exc:
             await routing.mark_failure(key)
-            raise _attach_entry(
-                AgentError(exc.code, exc.message, exc.status_code), entry
-            ) from None
+            # 与 _call_upstream 一致：坏 key 只淘汰这个候选。
+            last_error = RouteError(exc.code, exc.message, exc.status_code)
+            continue
 
         body, cache_key = prompt_cache.request_body(
             {**payload, "stream": True}, entry
@@ -633,9 +638,20 @@ def _message_of(result: object) -> tuple[str, list[dict], str | None]:
     calls = message.get("tool_calls")
     reasoning = message.get("reasoning_content")
     thought = reasoning.strip() if isinstance(reasoning, str) else ""
+    normalized: list[dict] = []
+    if isinstance(calls, list):
+        for index, call in enumerate(calls):
+            if not isinstance(call, dict):
+                continue
+            # 非流式路径上游偶尔不给 id：这里补一个稳定 id，否则 tool 消息的
+            # ``tool_call_id`` 会是空串，下一轮回放被校验拒绝（整个会话报废）。
+            call_id = call.get("id")
+            if not isinstance(call_id, str) or not call_id:
+                call = {**call, "id": f"call_{index}"}
+            normalized.append(call)
     return (
         content if isinstance(content, str) else "",
-        [call for call in calls if isinstance(call, dict)] if isinstance(calls, list) else [],
+        normalized,
         thought or None,
     )
 
@@ -1742,7 +1758,9 @@ async def compact_history(
         }
         return rebuilt, result
 
-    rebuilt = agent_context.build_messages(SYSTEM_PROMPT, summary_text, recent, [])
+    rebuilt = agent_context.build_messages(
+        system_prompt_for_roles(roles), summary_text, recent, []
+    )
     # 场景说明与参考段也是 system：重建时必须原样带回去，否则压缩一次就把
     # 「只读」与「这些是参考内容」的护栏从上下文里抹掉了。
     # 旧摘要不带：新摘要已经是累积的（见 previous_summary），再叠一条只会白占窗口，
@@ -1992,7 +2010,7 @@ async def compact_messages(
     client_messages = _validate_messages(messages)
     scene_prompt = SCENE_PROMPTS.get(str(scene)) if scene else None
     conversation = agent_context.build_messages(
-        SYSTEM_PROMPT,
+        system_prompt_for(user),
         summary,
         client_messages,
         [],
@@ -2056,6 +2074,9 @@ async def run(
     user_oid = user["id"]
     roles = user.get("per")
     snapshot = audit.roles_snapshot(roles)
+    # 角色决定 system 段：管理员是万能运维口径，学生会仍是平台事务口径。
+    # 能力边界不在这里（那是工具注册表 + 权限闸），这里只影响「模型以什么身份说话」。
+    system_prompt = system_prompt_for_roles(roles)
     run_id = request_id or uuid4().hex
 
     # prompt 受控留存：**一次 run 只留一次**（不在每轮重复）。一次 run 的每一轮
@@ -2080,7 +2101,7 @@ async def run(
     use_context = on_summary is not None or bool(summary)
     if use_context:
         conversation: list[dict] = agent_context.build_messages(
-            SYSTEM_PROMPT,
+            system_prompt,
             summary,
             client_messages,
             [],
@@ -2088,7 +2109,7 @@ async def run(
             reference=reference,
         )
     else:
-        conversation = [{"role": "system", "content": SYSTEM_PROMPT}]
+        conversation = [{"role": "system", "content": system_prompt}]
         if scene_prompt:
             conversation.append({"role": "system", "content": scene_prompt})
         if reference:

@@ -23,11 +23,13 @@ once; an injected session is neither committed nor closed.
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Mapping, Sequence
 
 from sqlalchemy import and_, delete, func, insert, or_, select, text, update
+from sqlalchemy.exc import NotSupportedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import ai_conversations as ai_conversations_tbl
@@ -433,6 +435,19 @@ def _message_fields(item: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key not in _OWNED_MESSAGE_KEYS}
 
 
+def _json_text(value: Any) -> Any:
+    """JSON 列在**批量**插入前的显式序列化。
+
+    ``executemany`` + 数组绑定会绕过部分类型装饰器，把 list/dict 原样交给
+    python-oracledb 时它会抛 ``NotSupportedError``（DPY-3002）——整轮消息因此
+    落库失败，run 被记成 ``AI_AGENT_INTERNAL_ERROR: NotSupportedError``。
+    单条插入没有这个问题，所以这里只在批量路径统一收敛成文本。
+    """
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _insert_message_values(
     *, seq: int, created_at: datetime, **fields: Any
 ) -> dict[str, Any]:
@@ -449,7 +464,7 @@ def _insert_message_values(
         "content": fields.get("content"),
         # 思考过程：只对 assistant 行有值；tool/user 行留 NULL。
         "reasoning": fields.get("reasoning"),
-        "tool_calls": fields.get("tool_calls"),
+        "tool_calls": _json_text(fields.get("tool_calls")),
         "tool_call_id": fields.get("tool_call_id"),
         "tool_name": fields.get("tool_name"),
         "round_no": fields.get("round_no"),
@@ -838,7 +853,16 @@ class OracleAIMessagesRepo:
                         "created_at": now,
                     }
                 )
-            await session.execute(insert(ai_messages_tbl), values)
+            try:
+                # savepoint：驱动拒绝某个绑定值时只回滚这一小段，随后还能逐行重试。
+                async with session.begin_nested():
+                    await session.execute(insert(ai_messages_tbl), values)
+            except NotSupportedError:
+                # python-oracledb 的数组绑定对个别 Python 类型（DPY-3002）说不。
+                # 单条插入走的是常规绑定处理器，能正确处理；退化成逐行写，
+                # 宁可多几次往返，也不能让一整轮已经生成的回答丢掉。
+                for value in values:
+                    await session.execute(insert(ai_messages_tbl).values(**value))
             # 会话侧累加仍在同一个事务里（评审 P1-4）：消息与计数必须一起可见，
             # 否则「消息多了但 message_count 没动」会让分页与删除回执撒谎。
             await session.execute(

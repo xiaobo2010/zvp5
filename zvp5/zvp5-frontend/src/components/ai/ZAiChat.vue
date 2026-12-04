@@ -12,7 +12,7 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ElSwitch } from 'element-plus/es/components/switch/index.mjs'
 import { ElTag } from 'element-plus/es/components/tag/index.mjs'
-import { CaretLeft, CaretRight, Menu, Promotion, VideoPause, WarningFilled } from '@element-plus/icons-vue'
+import { CaretLeft, CaretRight, Close, Menu, Picture, Promotion, VideoPause, WarningFilled } from '@element-plus/icons-vue'
 import { useWindowSize } from '@vueuse/core'
 import {
   AiRequestError,
@@ -31,6 +31,8 @@ import { useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import ZSystemAuthDialog from '@/components/system/ZSystemAuthDialog.vue'
+import { upload as uploadAttachment } from '@/api/attachment/upload'
+import { getThumb } from '@/api/attachment/read'
 import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
 import type { AiConversation, AiMessage, AiModelItem, AiThinkingLevel } from '@/../types/ai'
 import type { AiConversationCompactResult } from '@/api/ai'
@@ -258,6 +260,146 @@ const renaming = ref(false)
 /** 本地暂存的用户消息：服务端落库前先显示，不让界面空等。 */
 const pendingUser = ref('')
 
+/* ---------------------------------------------------------------------------
+   管理员图片附件
+   --------------------------------------------------------------------------- */
+
+/** 只有管理员能用图片：学生会没有 agent 图片的读写权限。 */
+const isAdmin = computed(() => userStore.position.includes('admin'))
+
+/** 待发送图片：oid → 本地预览 URL（预览只活在内存里）。 */
+const pendingImageOids = ref<string[]>([])
+const pendingImagePreviews = ref<Record<string, string>>({})
+const imageInput = ref<HTMLInputElement>()
+const uploadingImages = ref(false)
+
+/** 已落库消息的缩略图：oid → Blob URL（按需拉取，卸载时释放）。 */
+const messageThumbs = ref<Record<string, string>>({})
+const thumbLoading = new Set<string>()
+
+const MAX_AGENT_IMAGES = 4
+const MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
+const AGENT_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp']
+
+/**
+ * 后端把带图消息存成 JSON 数组文本（`[text, attachment...]`）。
+ * 展示层只认这两种 part：文本与附件 oid。
+ */
+function parseUserContent(content: string): { text: string; oids: string[] } {
+  const raw = String(content || '')
+  if (!raw.startsWith('[')) {
+    return { text: raw, oids: [] }
+  }
+  try {
+    const parts = JSON.parse(raw)
+    if (!Array.isArray(parts)) {
+      return { text: raw, oids: [] }
+    }
+    // 只有「后端约定的 part 数组」才按附件消息解析；用户手打的普通文本
+    // （哪怕恰好是合法 JSON 数组，例如 ``["hello"]``）必须原样显示。
+    if (
+      !parts.every(
+        (part) =>
+          part &&
+          typeof part === 'object' &&
+          (part.type === 'text' || part.type === 'attachment')
+      )
+    ) {
+      return { text: raw, oids: [] }
+    }
+    const texts: string[] = []
+    const oids: string[] = []
+    for (const part of parts) {
+      if (part.type === 'text' && typeof part.text === 'string') texts.push(part.text)
+      if (part.type === 'attachment' && typeof part.oid === 'string') oids.push(part.oid)
+    }
+    return { text: texts.join('\n').trim(), oids }
+  } catch {
+    return { text: raw, oids: [] }
+  }
+}
+
+function userContentOf(message: AiMessage): { text: string; oids: string[] } {
+  return parseUserContent(message.content)
+}
+
+async function ensureThumb(oid: string) {
+  if (!oid || messageThumbs.value[oid] || thumbLoading.has(oid)) return
+  thumbLoading.add(oid)
+  try {
+    const blob = await getThumb(oid)
+    messageThumbs.value = { ...messageThumbs.value, [oid]: URL.createObjectURL(blob) }
+  } catch {
+    // 读不到缩略图（已删除/无权限）就不显示图片，正文照常。
+  } finally {
+    thumbLoading.delete(oid)
+  }
+}
+
+function scanMessageThumbs(list: AiMessage[]) {
+  for (const message of list) {
+    if (message.role !== 'user') continue
+    for (const oid of userContentOf(message).oids) void ensureThumb(oid)
+  }
+}
+
+watch(() => store.messages, scanMessageThumbs, { immediate: true })
+
+function pickImages() {
+  imageInput.value?.click()
+}
+
+async function onImagesPicked(event: Event) {
+  const target = event.target as HTMLInputElement
+  const files = Array.from(target.files ?? [])
+  target.value = ''
+  if (!files.length) return
+  if (pendingImageOids.value.length + files.length > MAX_AGENT_IMAGES) {
+    ElMessage.warning(t('ai.agent.images.tooMany', { max: MAX_AGENT_IMAGES }))
+    return
+  }
+  for (const file of files) {
+    if (!AGENT_IMAGE_MIMES.includes(file.type)) {
+      ElMessage.warning(t('ai.agent.images.unsupported'))
+      return
+    }
+    if (file.size > MAX_AGENT_IMAGE_BYTES) {
+      ElMessage.warning(t('ai.agent.images.tooLarge'))
+      return
+    }
+  }
+  uploadingImages.value = true
+  try {
+    const results = await uploadAttachment(files, 'agent')
+    for (let index = 0; index < results.length; index += 1) {
+      const oid = results[index]._id
+      const preview = URL.createObjectURL(files[index])
+      pendingImageOids.value = [...pendingImageOids.value, oid]
+      pendingImagePreviews.value = { ...pendingImagePreviews.value, [oid]: preview }
+    }
+  } catch (error) {
+    ElMessage.error(resolveErrorMessage(error, 'ai.agent.images.uploadFailed'))
+  } finally {
+    uploadingImages.value = false
+  }
+}
+
+function removePendingImage(oid: string) {
+  const preview = pendingImagePreviews.value[oid]
+  if (preview) URL.revokeObjectURL(preview)
+  const { [oid]: _removed, ...rest } = pendingImagePreviews.value
+  pendingImagePreviews.value = rest
+  pendingImageOids.value = pendingImageOids.value.filter((item) => item !== oid)
+}
+
+function clearPendingImages() {
+  for (const preview of Object.values(pendingImagePreviews.value)) {
+    URL.revokeObjectURL(preview)
+  }
+  pendingImagePreviews.value = {}
+  pendingImageOids.value = []
+}
+
 /** 中文输入法组字中：候选确认那一下不能当发送。 */
 const composing = ref(false)
 
@@ -336,6 +478,7 @@ const canSend = computed(
     !sending.value &&
     cooldown.value <= 0 &&
     Boolean(store.current) &&
+    !uploadingImages.value &&
     !runActive.value
 )
 
@@ -1428,6 +1571,10 @@ async function send() {
   if (!text) {
     return
   }
+  if (uploadingImages.value) {
+    ElMessage.warning(t('ai.agent.images.uploading'))
+    return
+  }
   const conversation = store.current
   if (!conversation) {
     return
@@ -1451,6 +1598,11 @@ async function send() {
   void nextTick(scrollToBottom)
 }
 
+/** 发送成功后清空待发图片（预览 URL 一并释放）。 */
+function resetComposerImages() {
+  clearPendingImages()
+}
+
 /**
  * 智能体：提交一次后台执行。
  *
@@ -1459,13 +1611,16 @@ async function send() {
  */
 async function sendAgentTurn(conversation: AiConversation, text: string, msgId: string) {
   pendingUser.value = text
+  const attachmentOids = [...pendingImageOids.value]
   try {
     await withUnlockRetry(() =>
       store.submitRun(conversation.oid, text, {
         clientMsgId: msgId,
-        streaming: streamingEnabled.value
+        streaming: streamingEnabled.value,
+        attachmentOids
       })
     )
+    resetComposerImages()
     // 提交成功：这条已经落库，下一条消息用新键。
     pendingClientMsgId.value = null
     pendingClientText.value = ''
@@ -1613,6 +1768,11 @@ onUnmounted(() => {
   }
   resizeObserver?.disconnect()
   resizeObserver = null
+  clearPendingImages()
+  for (const url of Object.values(messageThumbs.value)) {
+    URL.revokeObjectURL(url)
+  }
+  messageThumbs.value = {}
   store.stopStreaming()
   store.stopPolling()
 })
@@ -2002,12 +2162,27 @@ onUnmounted(() => {
                   />
 
                   <!-- 用户气泡保持纯文本：用户写的内容不该被当成 Markdown 执行 -->
-                  <p
-                    v-else-if="row.message!.role === 'user' && row.message!.content"
-                    class="ai-chat__text"
-                  >
-                    {{ row.message!.content }}
-                  </p>
+                  <template v-else-if="row.message!.role === 'user'">
+                    <div
+                      v-if="userContentOf(row.message!).oids.length"
+                      class="ai-chat__images"
+                    >
+                      <img
+                        v-for="oid in userContentOf(row.message!).oids"
+                        v-show="messageThumbs[oid]"
+                        :key="oid"
+                        :src="messageThumbs[oid]"
+                        class="ai-chat__image"
+                        alt=""
+                      />
+                    </div>
+                    <p
+                      v-if="userContentOf(row.message!).text"
+                      class="ai-chat__text"
+                    >
+                      {{ userContentOf(row.message!).text }}
+                    </p>
+                  </template>
 
                 <!-- 历史运行：回看这次运行的工具留痕 -->
                 <div v-if="row.message!.request_id" class="ai-agent__meta">
@@ -2063,7 +2238,16 @@ onUnmounted(() => {
             <div v-if="pendingUser" class="ai-chat__row user">
               <div class="ai-chat__who yg-text-xs yg-text-tertiary">{{ t('ai.chat.you') }}</div>
               <div class="ai-chat__bubble user">
-                <p class="ai-chat__text">{{ pendingUser }}</p>
+                <div v-if="pendingImageOids.length" class="ai-chat__images">
+                  <img
+                    v-for="oid in pendingImageOids"
+                    :key="oid"
+                    :src="pendingImagePreviews[oid]"
+                    class="ai-chat__image"
+                    alt=""
+                  />
+                </div>
+                <p v-if="pendingUser" class="ai-chat__text">{{ pendingUser }}</p>
               </div>
             </div>
 
@@ -2206,6 +2390,23 @@ onUnmounted(() => {
         </div>
 
         <div class="ai-chat__composer" :class="{ 'is-shaking': composerShaking }">
+          <div v-if="pendingImageOids.length" class="ai-chat__pending-images">
+            <div
+              v-for="oid in pendingImageOids"
+              :key="oid"
+              class="ai-chat__pending-image"
+            >
+              <img :src="pendingImagePreviews[oid]" alt="" />
+              <button
+                type="button"
+                class="ai-chat__pending-remove"
+                :aria-label="t('ai.agent.images.remove')"
+                @click="removePendingImage(oid)"
+              >
+                <ElIcon><Close /></ElIcon>
+              </button>
+            </div>
+          </div>
           <ElInput
             v-model="input"
             type="textarea"
@@ -2240,6 +2441,25 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="flex items-center gap-2">
+              <input
+                v-if="isAdmin"
+                ref="imageInput"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                class="ai-chat__image-input"
+                @change="onImagesPicked"
+              />
+              <ElButton
+                v-if="isAdmin"
+                class="yg-btn"
+                :loading="uploadingImages"
+                :disabled="pendingImageOids.length >= MAX_AGENT_IMAGES || runActive"
+                @click="pickImages"
+              >
+                <ElIcon class="mr-1"><Picture /></ElIcon>
+                {{ t('ai.agent.images.add') }}
+              </ElButton>
               <ElButton v-if="runActive" type="danger" class="yg-btn yg-btn--danger" @click="cancelRun">
                 <ElIcon class="mr-1"><VideoPause /></ElIcon>
                 {{ t('ai.chat.stop') }}
@@ -3251,5 +3471,66 @@ onUnmounted(() => {
   .ai-chat__sidebar-handle {
     transition: none;
   }
+}
+
+/* 管理员图片附件：待发预览条 + 气泡内缩略图 */
+.ai-chat__image-input {
+  display: none;
+}
+
+.ai-chat__pending-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ai-chat__pending-image {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--yg-border-subtle, rgba(0, 0, 0, 0.1));
+}
+
+.ai-chat__pending-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ai-chat__pending-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.ai-chat__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ai-chat__image {
+  max-width: 220px;
+  max-height: 180px;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
 }
 </style>

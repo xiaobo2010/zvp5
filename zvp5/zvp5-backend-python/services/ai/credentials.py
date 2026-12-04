@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import re
 import socket
 import time
@@ -35,6 +36,8 @@ from db import backends, state
 from db.repos.protocols import SHARED_OWNER_OID
 
 from . import config, crypto
+
+_logger = logging.getLogger(__name__)
 
 # 共享行的 owner 是 24 个 0 的哨兵（不用 NULL：唯一索引要把共享行一起约束住）。
 # 值从协议层取，避免两处常量各自漂移。
@@ -649,13 +652,23 @@ async def resolve_api_key(entry: dict) -> str:
         )
     try:
         # AES-GCM 作用在几十字节上，耗时在微秒级，不构成事件循环阻塞。
-        return crypto.decrypt_secret(str(token))
+        plaintext, replacement = crypto.reencrypt_if_needed(str(token))
     except ValueError:
         raise CredentialError(
             "AI_CREDENTIAL_UNREADABLE",
             "stored credential cannot be decrypted",
             502,
         ) from None
+    if replacement is not None:
+        # 用旧密钥解开 = 这条密文迟早会在删掉旧密钥时失效：立刻迁到当前密钥。
+        # 回写失败不影响本次调用（明文已经在手里），下次再试。
+        try:
+            await backends.get_ai_credentials_repo().update(
+                str(entry.get("oid") or ""), api_key_cipher=replacement
+            )
+        except Exception:  # noqa: BLE001 - 迁移是旁路，不能把可用的 key 变成 502
+            _logger.warning("ai credential re-encrypt write-back failed")
+    return plaintext
 
 
 async def _entry_secret(row: Mapping[str, Any]) -> str | None:

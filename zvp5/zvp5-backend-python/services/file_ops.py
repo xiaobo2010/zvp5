@@ -9,11 +9,12 @@
 * 输入必须是绝对路径；``os.path.realpath`` 先展开 ``..`` 与符号链接，**再**判定
   虚拟文件系统。顺序不能反：``/proc/self/../self/environ``、``/tmp/link -> /proc``
   这类只有在解析之后才看得出真实落点。
-* **根目录 jail**：只有 :data:`ALLOWED_ROOTS` 之下的路径可读写（站点根；原 ``/home``
-  分支因生产 ProtectHome=true 从未生效，已删除，见 ALLOWED_ROOTS 注释）。
-  判定同样在 ``realpath`` **之后**做，按路径段比较（``/www/zvms40`` 不会被
-  ``/www/zvms4`` 放行），于是 ``..`` 与符号链接都逃不出去。``/etc`` / ``/root`` / ``/usr`` 这些
-  以前「靠 OS 权限裁决」的路径现在直接 403。
+* **根目录 jail**：只有 :data:`ALLOWED_ROOTS` 之下的路径可读写（站点树、日志、
+  nginx/systemd 配置、``/opt`` 与 ``/srv``；原 ``/home`` 分支因生产
+  ProtectHome=true 从未生效，已删除，见 ALLOWED_ROOTS 注释）。判定同样在
+  ``realpath`` **之后**做，按路径段比较（``/www/zvms40`` 不会被 ``/www`` 放行），
+  于是 ``..`` 与符号链接都逃不出去。白名单之外的路径（如 ``/root``、``/usr``）
+  直接 403。
 * ``/proc``、``/sys`` 两个**虚拟文件系统**单独保留一条拒绝面：``/proc/self/environ``
   之类会泄露后端进程的环境变量（含数据库口令），不属于「用户文件」。按「路径段」
   匹配（``/proc`` 命中 ``/proc`` 与 ``/proc/self/environ``，但不命中 ``/procfs``）。
@@ -41,12 +42,21 @@ from typing import Awaitable, BinaryIO, Callable
 # 其余路径（``/etc``、``/root``、``/usr``、``/dev``、``/var/lib/*`` …）由 OS 权限裁决。
 VIRTUAL_FS_PREFIXES: tuple[str, ...] = ("/proc", "/sys")
 
-# 「用户文件」只有站点根一块。之外的路径一律 403——文件管理端点
-# 与 agent 的 fs_* 工具共用这里的判定，所以「谁能读全盘」这件事只在一处决定。
-# （2026-11-14 安全对齐）生产 systemd 开了 ProtectHome=true，服务对 /home 本来就
-# 不可见；与其留一个「永不生效」的第二根，不如直接从白名单删掉：契约收敛到站
-# 点根，也少一条「将来放宽 ProtectHome 时 /home 自动变成可读目录」的路径。
-ALLOWED_ROOTS: tuple[str, ...] = ("/www/zvms4",)
+# 「用户文件」的可写/可读根。2026-12 管理员 ZVAgent 改成万能运维口径后，根目录
+# 从单一旧部署树（``/www/zvms4``，重装后已不存在）扩到运维真实会碰的位置：
+# 站点树、日志、服务配置、脚本与自定义部署。文件管理端点与 agent 的 fs_* 工具
+# 共用这份判定，所以「谁能在哪个根里操作」仍然只有一处决定；凭据文件名/后缀/
+# 路径段的黑名单在上面，不随根目录放宽。
+# （systemd 仍开 ProtectHome=true，``/home`` 与 ``/root`` 不在任何根内。）
+ALLOWED_ROOTS: tuple[str, ...] = (
+    "/www",
+    "/var/log",
+    "/etc/nginx",
+    "/etc/systemd/system",
+    "/etc/cron.d",
+    "/opt",
+    "/srv",
+)
 
 # 越界错误码：路由层与前端按它分支（中文一句话在 ``detail`` 里）。
 ROOT_FORBIDDEN_CODE = "FILES_ROOT_FORBIDDEN"

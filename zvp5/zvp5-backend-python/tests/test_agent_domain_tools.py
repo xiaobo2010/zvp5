@@ -4,9 +4,10 @@
 
 1. **能力的唯一入口**：活动创建/修改/审核有专用工具，身份字段（创建人、负责人、
    审核人）不在 schema 里，只能由服务端从当前用户派生；账号供给/提权刻意不提供。
-2. **通用 DB 写不能再碰账号/义工表**：``db_insert`` / ``db_update`` /
-   ``db_delete`` / ``db_ddl`` 在 **prepare 与 impl 两处**都拒绝——后者保证本次
-   修改之前就已存在的 pending 提案、以及重放路径同样失效。
+2. **通用 DB 写仍然对学生会的表级边界**：``db_insert`` / ``db_update`` /
+   ``db_delete`` / ``db_ddl`` 对非管理员在 **prepare 与 impl 两处**都拒绝——后者
+   保证本次修改之前就已存在的 pending 提案、以及重放路径同样失效。管理员按
+   2026-12 产品决定走万能运维口径，不再受表白名单限制（仍有提案 + 双人动态码）。
 3. **审核 CAS 的缓存失效**：事务内写不提前失效，提交之后才删 key（与
    ``db.cached_repos.CachedActivitiesRepo.cas_status`` 的分工对齐）。
 """
@@ -154,20 +155,26 @@ def test_other_tables_are_not_in_the_block_list(table) -> None:
 
 
 @pytest.mark.asyncio
-async def test_db_update_prepare_refuses_users() -> None:
+async def test_db_update_prepare_refuses_users_for_non_admin() -> None:
     with pytest.raises(AgentError) as caught:
         await tools.TOOLS["db_update"].prepare(
-            ADMIN, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
+            DEPARTMENT, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
         )
     assert caught.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
     assert caught.value.status_code == 403
 
+    # 管理员：同一入口不再做表级拒绝，交给提案 + 双人动态码。
+    draft = await tools.TOOLS["db_update"].prepare(
+        ADMIN, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
+    )
+    assert draft is not None
+
 
 @pytest.mark.asyncio
-async def test_db_insert_prepare_refuses_activity_owner_forgery() -> None:
+async def test_db_insert_prepare_refuses_activity_owner_forgery_for_non_admin() -> None:
     with pytest.raises(AgentError) as caught:
         await tools.TOOLS["db_insert"].prepare(
-            ADMIN,
+            DEPARTMENT,
             table="ACTIVITIES",
             values={"NAME": "x", "CREATOR_OID": STUDENT["id"]},
         )
@@ -201,7 +208,7 @@ async def test_legacy_dml_proposal_replay_is_refused_before_any_session(
     monkeypatch.setattr(ops_tools, "session_scope", _no_session)
 
     with pytest.raises(AgentError) as caught:
-        await tools.TOOLS[name].impl(ADMIN, **kwargs)
+        await tools.TOOLS[name].impl(DEPARTMENT, **kwargs)
 
     assert caught.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
 
@@ -210,13 +217,13 @@ async def test_legacy_dml_proposal_replay_is_refused_before_any_session(
 async def test_db_ddl_prepare_and_replay_refuse_blocked_tables() -> None:
     with pytest.raises(AgentError) as prepare_exc:
         await tools.TOOLS["db_ddl"].prepare(
-            ADMIN, sql="UPDATE USERS SET ROLES = 'admin'", confirm="USERS"
+            DEPARTMENT, sql="UPDATE USERS SET ROLES = 'admin'", confirm="USERS"
         )
     assert prepare_exc.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
 
     with pytest.raises(AgentError) as replay_exc:
         await tools.TOOLS["db_ddl"].impl(
-            ADMIN, sql="DELETE FROM ACTIVITIES WHERE OID = 'x'", confirm="ACTIVITIES"
+            DEPARTMENT, sql="DELETE FROM ACTIVITIES WHERE OID = 'x'", confirm="ACTIVITIES"
         )
     assert replay_exc.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
 
@@ -224,7 +231,7 @@ async def test_db_ddl_prepare_and_replay_refuse_blocked_tables() -> None:
 def test_ddl_scan_ignores_table_names_inside_string_literals() -> None:
     """``SET CONTENT='USERS'`` 不是写 USERS 表，不能误杀。"""
     ops_tools._ensure_generic_ddl_allowed(
-        "UPDATE NOTIFICATIONS SET CONTENT = 'USERS' WHERE OID = 'x'"
+        "UPDATE NOTIFICATIONS SET CONTENT = 'USERS' WHERE OID = 'x'", DEPARTMENT
     )
 
 

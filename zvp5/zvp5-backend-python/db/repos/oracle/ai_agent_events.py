@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import Any, AsyncIterator
 
 from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.exc import NotSupportedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import ai_agent_events as ai_agent_events_tbl
@@ -323,7 +324,16 @@ class OracleAIAgentEventsRepo:
             for row in rows
         ]
         async with _session_for(self._session) as (session, owns):
-            await session.execute(stmt, payload)
+            try:
+                async with session.begin_nested():
+                    await session.execute(stmt, payload)
+            except NotSupportedError:
+                # 与消息批量插入同因：数组绑定遇到驱动不支持的 Python 类型会
+                # 抛 DPY-3002。逐行写牺牲几次往返，换整轮审计不丢。
+                for row in payload:
+                    await session.execute(
+                        insert(ai_agent_events_tbl).values(**row)
+                    )
             if owns:
                 await session.commit()
         return len(payload)

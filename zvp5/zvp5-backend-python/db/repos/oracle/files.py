@@ -219,6 +219,7 @@ def _list_conds(
     created_to: Any = None,
     ocr_status: str | None = None,
     kind: str | None = None,
+    exclude_purpose: str | None = None,
 ) -> list[Any]:
     """WHERE conditions shared by :func:`_list_page_stmt` and :func:`_count_stmt`.
 
@@ -244,6 +245,9 @@ def _list_conds(
         conds.append(files_tbl.c.owner_oid == owner_oid)
     if purpose is not None:
         conds.append(files_tbl.c.purpose == purpose)
+    if exclude_purpose is not None:
+        # 角色可见性补丁：例如 ``agent`` 用途的图片默认对学生会隐藏。
+        conds.append(files_tbl.c.purpose != exclude_purpose)
     if status is not None:
         conds.append(files_tbl.c.status == status)
     else:
@@ -276,6 +280,7 @@ def _list_page_stmt(
     created_to: Any = None,
     ocr_status: str | None = None,
     kind: str | None = None,
+    exclude_purpose: str | None = None,
 ):
     stmt = select(*_meta_columns())
     conds = _list_conds(
@@ -288,6 +293,7 @@ def _list_page_stmt(
         created_to=created_to,
         ocr_status=ocr_status,
         kind=kind,
+        exclude_purpose=exclude_purpose,
     )
     if conds:
         stmt = stmt.where(*conds)
@@ -309,6 +315,7 @@ def _count_stmt(
     created_to: Any = None,
     ocr_status: str | None = None,
     kind: str | None = None,
+    exclude_purpose: str | None = None,
 ):
     stmt = select(func.count()).select_from(files_tbl)
     conds = _list_conds(
@@ -321,6 +328,7 @@ def _count_stmt(
         created_to=created_to,
         ocr_status=ocr_status,
         kind=kind,
+        exclude_purpose=exclude_purpose,
     )
     if conds:
         stmt = stmt.where(*conds)
@@ -840,6 +848,7 @@ class OracleFilesRepo:
         created_to: Any = None,
         ocr_status: str | None = None,
         kind: str | None = None,
+        exclude_purpose: str | None = None,
     ) -> tuple[list[Row], int]:
         page_stmt = _list_page_stmt(
             owner_oid,
@@ -853,6 +862,7 @@ class OracleFilesRepo:
             created_to=created_to,
             ocr_status=ocr_status,
             kind=kind,
+            exclude_purpose=exclude_purpose,
         )
         count_stmt = _count_stmt(
             owner_oid,
@@ -864,6 +874,7 @@ class OracleFilesRepo:
             created_to=created_to,
             ocr_status=ocr_status,
             kind=kind,
+            exclude_purpose=exclude_purpose,
         )
         async with _session_for(self._session) as (session, _owns):
             total = (await session.execute(count_stmt)).scalar_one()

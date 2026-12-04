@@ -35,7 +35,7 @@ from db.oracle.session import session_scope
 from services import db_content, file_ops, ssh_bridge
 from util.dual_auth import audit_system_op
 
-from . import ops_auth, policy, ssh_exec, tool_impl
+from . import host_exec, ops_auth, policy, ssh_exec, tool_impl
 from .proposal import ProposalDraft
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
@@ -240,7 +240,7 @@ def _admin_only(user: dict) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def _ensure_generic_table_write(table: object) -> None:
+def _ensure_generic_table_write(table: object, user: dict) -> None:
     """通用行 CRUD 的目标表闸：命中 ``GENERIC_WRITE_BLOCKED_TABLES`` → 403。
 
     **prepare 与 impl 各调一次**，缺一不可：
@@ -252,12 +252,17 @@ def _ensure_generic_table_write(table: object) -> None:
 
     表名归一化交给 ``policy``（与 ``dual_auth`` 判定同一口径），这里不做第二套。
     """
+    # 管理员 = 万能运维口径（2026-12 产品决定）：通用 DML 不再做表级白名单，
+    # 账号/业务表的修改由管理员自己承担，仍然过提案 + 另一位管理员动态码 + 现查库
+    # guard。学生会仍然走下面的表级拒绝（它们连这些工具都看不到）。
+    if _admin_only(user):
+        return
     reason = policy.generic_write_blocked_reason(table)
     if reason is not None:
         raise AgentError(policy.GENERIC_WRITE_BLOCKED_CODE, reason, 403)
 
 
-def _ensure_generic_ddl_allowed(sql: str) -> None:
+def _ensure_generic_ddl_allowed(sql: str, user: dict) -> None:
     """``db_ddl`` 的语句闸：任何被保护表出现在语句里就拒。
 
     ``db_ddl`` 是一条任意 SQL，目标表可能藏在 ``WHERE ... IN (SELECT ...)`` 里，
@@ -265,6 +270,8 @@ def _ensure_generic_ddl_allowed(sql: str) -> None:
     去注释/去字符串字面量把 ``WHERE name = 'USERS'`` 这类误报排除，再做词边界
     匹配（与 ``db_content.validate_ddl_sql`` 的保护表实现同一形态）。
     """
+    if _admin_only(user):
+        return
     scannable = db_content.strip_string_literals(db_content.strip_comments(sql)).upper()
     for name in policy.GENERIC_WRITE_BLOCKED_TABLES:
         if re.search(rf"\b{name}\b", scannable):
@@ -560,7 +567,7 @@ async def _impl_fs_chmod(user: dict, path: str, mode: int) -> dict:
 
 @_translates_service_errors
 async def _prepare_db_insert(user: dict, table: str, values: dict) -> Any:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     payload = _require_object("values", values)
     columns = sorted(str(key) for key in payload)
     return _draft(
@@ -576,10 +583,12 @@ async def _prepare_db_insert(user: dict, table: str, values: dict) -> Any:
 
 @_translates_service_errors
 async def _impl_db_insert(user: dict, table: str, values: dict) -> dict:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     payload = _require_object("values", values)
     async with session_scope() as session:
-        data = await db_content.insert_row(session, table, payload)
+        data = await db_content.insert_row(
+            session, table, payload, allow_protected=_admin_only(user)
+        )
     return _cap({"kind": "row_insert", "table": table, **data})
 
 
@@ -587,7 +596,7 @@ async def _impl_db_insert(user: dict, table: str, values: dict) -> dict:
 async def _prepare_db_update(
     user: dict, table: str, key: dict, values: dict
 ) -> Any:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     key_payload = _require_object("key", key)
     value_payload = _require_object("values", values)
     return _draft(
@@ -605,17 +614,23 @@ async def _prepare_db_update(
 async def _impl_db_update(
     user: dict, table: str, key: dict, values: dict
 ) -> dict:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     key_payload = _require_object("key", key)
     value_payload = _require_object("values", values)
     async with session_scope() as session:
-        data = await db_content.update_row(session, table, key_payload, value_payload)
+        data = await db_content.update_row(
+            session,
+            table,
+            key_payload,
+            value_payload,
+            allow_protected=_admin_only(user),
+        )
     return _cap({"kind": "row_update", "table": table, **data})
 
 
 @_translates_service_errors
 async def _prepare_db_delete(user: dict, table: str, key: dict) -> Any:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     key_payload = _require_object("key", key)
     return _draft(
         f"从 {table} 删除 1 行（{', '.join(sorted(str(item) for item in key_payload))}）",
@@ -625,17 +640,19 @@ async def _prepare_db_delete(user: dict, table: str, key: dict) -> Any:
 
 @_translates_service_errors
 async def _impl_db_delete(user: dict, table: str, key: dict) -> dict:
-    _ensure_generic_table_write(table)
+    _ensure_generic_table_write(table, user)
     key_payload = _require_object("key", key)
     async with session_scope() as session:
-        data = await db_content.delete_row(session, table, key_payload)
+        data = await db_content.delete_row(
+            session, table, key_payload, allow_protected=_admin_only(user)
+        )
     return _cap({"kind": "row_delete", "table": table, **data})
 
 
 @_translates_service_errors
 async def _prepare_db_ddl(user: dict, sql: str, confirm: str | None = None) -> Any:
     # 表级边界先跑：账号/义工表连提案都不该建（旧提案确认时 impl 还会再拦一次）。
-    _ensure_generic_ddl_allowed(sql)
+    _ensure_generic_ddl_allowed(sql, user)
     # 静态闸随后：非法 SQL 连提案都不该建（否则用户要为一条注定失败的语句输码）。
     plan = db_content.validate_ddl_sql(sql, confirm)
     suffix = "（破坏性语句）" if plan["destructive"] else ""
@@ -655,9 +672,11 @@ async def _prepare_db_ddl(user: dict, sql: str, confirm: str | None = None) -> A
 @_translates_service_errors
 async def _impl_db_ddl(user: dict, sql: str, confirm: str | None = None) -> dict:
     # 旧 pending 提案/重放不会重跑 prepare：执行前必须再判一次表级边界。
-    _ensure_generic_ddl_allowed(sql)
+    _ensure_generic_ddl_allowed(sql, user)
     async with session_scope() as session:
-        data = await db_content.run_ddl(session, sql, confirm)
+        data = await db_content.run_ddl(
+            session, sql, confirm, allow_protected=_admin_only(user)
+        )
     return _cap({"kind": "sql", **data})
 
 
@@ -679,18 +698,20 @@ async def _prepare_ssh_exec(user: dict, command: str, timeout: int = 30) -> Any:
     )
 
 
-async def _audit_ssh(user: dict, command: str, result: dict) -> None:
+async def _audit_ssh(
+    user: dict, command: str, result: dict, action: str = "agent_ssh_exec"
+) -> None:
     """审计只写「命令 + 退出码」，输出正文一概不进日志（契约 §4.2）。"""
     detail = f"exit={result.get('exit_status')} cmd={redact(command)}"
     try:
         await audit_system_op(
             user.get("id") or "",
-            action="agent_ssh_exec",
+            action=action,
             detail=detail[:500],
             log_type="system_ssh_command",
         )
     except Exception:  # noqa: BLE001 - 审计是旁路，写失败不改变业务结论
-        logger.warning("agent_ssh_exec audit write failed", exc_info=True)
+        logger.warning("agent %s audit write failed", action, exc_info=True)
 
 
 def _fit_command(result: dict) -> dict:
@@ -719,6 +740,31 @@ async def _impl_ssh_exec(user: dict, command: str, timeout: int = 30) -> dict:
     result = await ssh_exec.run_once(command, timeout=float(timeout))
     await _audit_ssh(user, command, result)
     return _cap(_fit_command(result))
+
+
+# --------------------------------------------------------------------------- #
+# 写工具：本机命令
+# --------------------------------------------------------------------------- #
+
+
+@_translates_service_errors
+async def _prepare_host_exec(user: dict, command: str, timeout: int = 60) -> Any:
+    return _draft(
+        f"在本机执行命令（cwd={host_exec.cwd()}）",
+        {
+            "kind": "command",
+            "target": "local",
+            "cwd": host_exec.cwd(),
+            "command": command,
+        },
+    )
+
+
+@_translates_service_errors
+async def _impl_host_exec(user: dict, command: str, timeout: int = 60) -> dict:
+    result = await host_exec.run_once(command, timeout=float(timeout))
+    await _audit_ssh(user, command, result, action="agent_host_exec")
+    return _cap(_fit_command({**result, "target": "local"}))
 
 
 # --------------------------------------------------------------------------- #
@@ -1086,6 +1132,38 @@ _register(
         permission=_admin_only,
         impl=_impl_ssh_exec,
         prepare=_prepare_ssh_exec,
+        guard=ops_auth.ensure_system_admin,
+        dual_auth_action=WRITE_AUTH_ACTION,
+    )
+)
+
+_register(
+    ToolDef(
+        name="host_exec",
+        description=(
+            "在平台主机上以服务账号执行一条 shell 命令（≤2000 字符、≤120 秒）。"
+            "适用于 systemd/journal/磁盘/端口/部署脚本等本机运维；写操作：需另一位管理员确认。"
+        ),
+        kind=WRITE,
+        params=_params(
+            {
+                "command": {
+                    **_STR,
+                    "maxLength": host_exec.MAX_COMMAND_CHARS,
+                    "description": "要执行的命令（单条 shell 命令行）",
+                },
+                "timeout": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": int(host_exec.MAX_TIMEOUT_SECONDS),
+                    "description": "超时秒数（默认 60，最多 120）",
+                },
+            },
+            ("command",),
+        ),
+        permission=_admin_only,
+        impl=_impl_host_exec,
+        prepare=_prepare_host_exec,
         guard=ops_auth.ensure_system_admin,
         dual_auth_action=WRITE_AUTH_ACTION,
     )

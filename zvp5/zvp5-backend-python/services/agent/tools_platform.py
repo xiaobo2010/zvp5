@@ -47,6 +47,11 @@ from .tools import READ, WRITE, ToolDef, _register
 
 logger = logging.getLogger(__name__)
 
+
+def _ban_operator(user: dict) -> bool:
+    """封禁/解封：管理员 + 学生会（部门）都可；设备解封仍只给管理员。"""
+    return bool({"admin", "department"} & set(user.get("per") or []))
+
 # --------------------------------------------------------------------------- #
 # 上限：所有查询都必须是「有界」的（巡检 agent 会反复调用，不能每次都全表扫）
 # --------------------------------------------------------------------------- #
@@ -552,6 +557,12 @@ async def _assert_target_allowed(user: dict, target: dict) -> str:
         raise AgentError(
             "AI_AGENT_FORBIDDEN", "不能封禁或解封管理员账号", 403
         )
+    actor = set(user.get("per") or [])
+    if {"department", "secretary"} & perms and "admin" not in actor:
+        # 学生会只能处理普通学生；跨管理层封禁必须由管理员来。
+        raise AgentError(
+            "AI_AGENT_FORBIDDEN", "不能封禁或解封其他管理成员", 403
+        )
     return oid
 
 
@@ -960,9 +971,9 @@ _register(
             },
             ("reason",),
         ),
-        permission=_admin_only,
+        permission=_ban_operator,
         impl=_impl_user_ban,
-        guard=ops_auth.ensure_system_admin,
+        guard=ops_auth.ensure_ban_operator,
         direct=True,
     )
 )
@@ -984,9 +995,9 @@ _register(
             },
             ("reason",),
         ),
-        permission=_admin_only,
+        permission=_ban_operator,
         impl=_impl_user_unban,
-        guard=ops_auth.ensure_system_admin,
+        guard=ops_auth.ensure_ban_operator,
         direct=True,
     )
 )

@@ -229,14 +229,17 @@ export async function listMessages(
 export async function submitRun(
   conversationOid: string,
   content: string,
-  options: { clientMsgId?: string } = {}
+  options: { clientMsgId?: string; attachmentOids?: string[] } = {}
 ): Promise<AiRunSubmitResult> {
   return aiRequest<AiRunSubmitResult>({
     method: 'post',
     url: `/ai/conversations/${oid(conversationOid)}/runs`,
     data: {
       content,
-      ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {})
+      ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
+      ...(options.attachmentOids?.length
+        ? { attachment_oids: options.attachmentOids }
+        : {})
     }
   })
 }

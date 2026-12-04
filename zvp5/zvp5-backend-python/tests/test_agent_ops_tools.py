@@ -169,7 +169,14 @@ def test_platform_write_tools_are_direct_but_guarded() -> None:
         assert tool.direct is True, name
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
-        assert tool.guard is ops_auth.ensure_system_admin, name
+        # 账号封禁/解封同样对学生会的「封号」能力开放，guard 换成同时接受
+        # admin/department 的现查库闸；设备解封仍只给系统管理员。
+        expected_guard = (
+            ops_auth.ensure_ban_operator
+            if name in ("user_ban", "user_unban")
+            else ops_auth.ensure_system_admin
+        )
+        assert tool.guard is expected_guard, name
         assert name in tools.DIRECT_WRITE_TOOL_NAMES, name
 
 
@@ -187,9 +194,12 @@ def test_params_are_well_formed_json_schema() -> None:
 
 @pytest.mark.parametrize("name", sorted(OPS_TOOLS))
 def test_non_admin_is_denied_by_permission(name: str) -> None:
-    """``permission`` 是纯函数闸：department 也进不来（严格 admin）。"""
+    """``permission`` 是纯函数闸：封号两项对 department 开放，其余严格 admin。"""
     assert tools.run_allowed(_tool(name), ADMIN) is True
-    assert tools.run_allowed(_tool(name), DEPARTMENT) is False
+    if name in ("user_ban", "user_unban"):
+        assert tools.run_allowed(_tool(name), DEPARTMENT) is True
+    else:
+        assert tools.run_allowed(_tool(name), DEPARTMENT) is False
     assert tools.run_allowed(_tool(name), {"id": "x", "per": []}) is False
 
 
@@ -699,8 +709,9 @@ async def test_db_rows_clamps_request_limit(sessions, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_db_insert_impl_reports_rowcount(sessions, monkeypatch) -> None:
-    async def _insert(session, table, values):
+    async def _insert(session, table, values, *, allow_protected=False):
         assert isinstance(session, _FakeSession)
+        assert allow_protected is True  # 管理员走通用写：允许受保护表
         return {"rowcount": 1}
 
     monkeypatch.setattr(db_content, "insert_row", _insert)

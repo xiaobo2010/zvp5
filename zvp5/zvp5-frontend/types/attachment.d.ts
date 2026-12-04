@@ -1,4 +1,4 @@
-export type AttachmentPurpose = 'volunteer_order'
+export type AttachmentPurpose = 'volunteer_order' | 'agent'
 
 export type AttachmentStatus =
   | 'stored'

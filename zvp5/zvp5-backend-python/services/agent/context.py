@@ -181,21 +181,54 @@ def configured_keep_turns() -> int:
     )
 
 
+#: 多模态图片在估算里的固定 token 成本。base64 的字符数不代表上游计费：把
+#: 10MB data URL 按字符数算会直接触发一次毫无意义的压缩/预算截断。真实用量
+#: 以上游返回的 ``prompt_tokens`` 为准，这里只负责「不要让估算爆掉」。
+IMAGE_TOKEN_COST = 1024
+
+
+def _slim_for_estimate(items: list[dict]) -> list[dict]:
+    """把 ``image_url`` 的 data URL 换成固定成本标记（不改原对象）。"""
+    slim: list[dict] = []
+    for message in items:
+        content = message.get("content")
+        if not isinstance(content, list):
+            slim.append(message)
+            continue
+        parts: list[Any] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                parts.append({"type": "image_url", "image_url": {"url": "<image>"}})
+            else:
+                parts.append(part)
+        slim.append({**message, "content": parts})
+    return slim
+
+
 def estimate_tokens(messages: list[dict]) -> int:
     """``len(json.dumps(messages)) / 4`` 向上取整（与 ``usage.prompt_chars`` 同尺）。
 
     中英混排下这是**下界**（CJK 常见 1~2 字符/token），所以它只用于「还没实测
     值」时的水位估算；有实测 ``prompt_tokens`` 时调用方应优先用实测值。
+    多模态图片按 :data:`IMAGE_TOKEN_COST` 计，不按 base64 字符数。
     """
     items = _messages_of(messages)
     if not items:
         return 0
+    items = _slim_for_estimate(items)
     try:
         raw = json.dumps(items, ensure_ascii=False)
     except (TypeError, ValueError):
         # 混进不可序列化对象时退化为 repr：估算略偏大，也好过抛给调用方。
         raw = json.dumps(items, ensure_ascii=False, default=str)
-    return math.ceil(len(raw) / CHARS_PER_TOKEN)
+    images = sum(
+        1
+        for message in items
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    )
+    return math.ceil(len(raw) / CHARS_PER_TOKEN) + images * IMAGE_TOKEN_COST
 
 
 def _tool_call_ids(message: dict) -> list[str]:

@@ -86,6 +86,8 @@ class RunCreate(BaseModel):
 
     content: str = Field(min_length=1, max_length=20000)
     client_msg_id: str | None = Field(default=None, max_length=64)
+    # 管理员图片附件：只传附件 oid，图片本体留在 FILES 表；默认对学生会隐藏。
+    attachment_oids: list[str] = Field(default_factory=list, max_length=4)
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +431,7 @@ async def submit_run(
             conversation_oid=conversation_oid,
             content=payload.content,
             client_msg_id=payload.client_msg_id,
+            attachment_oids=payload.attachment_oids,
             xuehai_id=xuehai_id_from(request),
             # 刚读过的行直接交下去：submit 不必再查一遍同一条会话。
             conversation=conversation,

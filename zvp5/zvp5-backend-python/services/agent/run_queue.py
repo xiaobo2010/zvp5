@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from datetime import datetime, timedelta
@@ -77,6 +78,17 @@ RECENT_LIMIT_MAX = 10
 MAX_TOOL_CONTENT_CHARS = executor.MAX_TOOL_ERROR_CHARS
 # ``ai_runs.error_message`` 是 VARCHAR2(500)，超了是 ORA-12899。
 MAX_ERROR_MESSAGE_CHARS = 500
+
+# 管理员 ZVAgent 的图片上传：附件只存 FILES 表，消息里只留 oid；真正转成
+# ``image_url`` 是在执行前一刻（见 ``_expand_agent_images``），所以图片内容永远
+# 不会进 AI_MESSAGES / 审计日志。
+MAX_AGENT_ATTACHMENTS = 4
+MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_AGENT_IMAGES_TOTAL_BYTES = 12 * 1024 * 1024
+AGENT_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
+AGENT_IMAGE_PURPOSE = "agent"
+IMAGE_OMITTED_TEXT = "[图片已省略]"
+_ATTACHMENT_PART = "attachment"
 
 TERMINAL_STOP_REASONS = frozenset(
     {"completed", "max_iterations", "token_budget", "timeout", "cancelled", "error"}
@@ -273,6 +285,152 @@ async def _reject_unsafe(
     )
 
 
+def _is_admin(user: Mapping[str, Any]) -> bool:
+    return "admin" in set(user.get("per") or [])
+
+
+def _agent_content(text: str, attachment_oids: Sequence[str]) -> str:
+    """用户消息落库形态：纯文本，或 ``[text, attachment...]`` 的 JSON 数组。"""
+    if not attachment_oids:
+        return text
+    parts: list[dict] = [{"type": "text", "text": text}]
+    parts.extend(
+        {"type": _ATTACHMENT_PART, "oid": str(oid)} for oid in attachment_oids
+    )
+    return json.dumps(parts, ensure_ascii=False)
+
+
+async def _validate_agent_attachments(
+    user: Mapping[str, Any], attachment_oids: Sequence[str] | None
+) -> list[str]:
+    """图片附件 = 当前用户上传、``purpose=agent``、状态可读、类型与体积合规。
+
+    只允许管理员用（学生会的 agent 不声明图片能力）；返回去重后的 oid 列表。
+    """
+    if not attachment_oids:
+        return []
+    if not _is_admin(user):
+        raise AgentError(
+            "AI_AGENT_FORBIDDEN", "image attachments require an administrator", 403
+        )
+    oids = [str(oid).strip() for oid in attachment_oids if str(oid).strip()]
+    oids = list(dict.fromkeys(oids))
+    if len(oids) > MAX_AGENT_ATTACHMENTS:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENTS",
+            f"at most {MAX_AGENT_ATTACHMENTS} images per message",
+            400,
+        )
+    repo = backends.get_files_repo()
+    total = 0
+    for oid in oids:
+        row = await repo.get_meta(oid)
+        if row is None:
+            raise AgentError("AI_AGENT_NOT_FOUND", "attachment not found", 404)
+        if str(row.get("owner_oid") or "") != str(user.get("id") or ""):
+            raise AgentError(
+                "AI_AGENT_FORBIDDEN", "attachment belongs to another user", 403
+            )
+        if str(row.get("purpose") or "") != AGENT_IMAGE_PURPOSE:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS", "attachment is not an agent image", 400
+            )
+        if str(row.get("status") or "") not in ("stored", "ready", "verified"):
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS", "attachment is not readable yet", 400
+            )
+        if str(row.get("mime") or "") not in AGENT_IMAGE_MIMES:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS", "only jpeg/png/webp images are supported", 400
+            )
+        size = int(row.get("size_bytes") or 0)
+        if size > MAX_AGENT_IMAGE_BYTES:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS",
+                f"each image must be <= {MAX_AGENT_IMAGE_BYTES // (1024 * 1024)}MB",
+                400,
+            )
+        total += size
+    if total > MAX_AGENT_IMAGES_TOTAL_BYTES:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENTS",
+            f"images must total <= {MAX_AGENT_IMAGES_TOTAL_BYTES // (1024 * 1024)}MB",
+            400,
+        )
+    return oids
+
+
+async def _load_agent_image(user: Mapping[str, Any], oid: str) -> str | None:
+    """附件 oid → ``data:<mime>;base64,``；读不到/不合规返回 ``None``。"""
+    try:
+        repo = backends.get_files_repo()
+        row = await repo.get_meta(oid)
+        if row is None:
+            return None
+        if str(row.get("owner_oid") or "") != str(user.get("id") or ""):
+            return None
+        if str(row.get("purpose") or "") != AGENT_IMAGE_PURPOSE:
+            return None
+        if str(row.get("status") or "") not in ("stored", "ready", "verified"):
+            return None
+        mime = str(row.get("mime") or "")
+        if mime not in AGENT_IMAGE_MIMES:
+            return None
+        if int(row.get("size_bytes") or 0) > MAX_AGENT_IMAGE_BYTES:
+            return None
+        content = await repo.get_content(oid)
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            return None
+        encoded = base64.b64encode(bytes(content)).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+    except Exception:  # noqa: BLE001 - 图片是增强项，读失败按缺图处理
+        _logger.warning("agent image load failed for %s", oid, exc_info=True)
+        return None
+
+
+async def _expand_agent_images(
+    messages: list[dict], user: Mapping[str, Any]
+) -> list[dict]:
+    """把「最后一条 user 消息」里的附件 part 换成 ``image_url``。
+
+    历史轮次的图片不重发（base64 会让每一轮都重复计费），统一降级成占位文本；
+    当前轮的图片按总体积上限注入，超限的也降级成占位。
+    """
+    if not any(isinstance(m.get("content"), list) for m in messages):
+        return messages
+    last_user = -1
+    for index, message in enumerate(messages):
+        if message.get("role") == "user":
+            last_user = index
+    total = 0
+    out: list[dict] = []
+    for index, message in enumerate(messages):
+        content = message.get("content")
+        if not isinstance(content, list):
+            out.append(message)
+            continue
+        parts: list[dict] = []
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != _ATTACHMENT_PART:
+                parts.append(part if isinstance(part, dict) else {"type": "text", "text": str(part)})
+                continue
+            oid = str(part.get("oid") or "")
+            url = None
+            if index == last_user and oid:
+                url = await _load_agent_image(user, oid)
+                if url is not None and total + len(url) > MAX_AGENT_IMAGES_TOTAL_BYTES:
+                    url = None
+                if url is not None:
+                    total += len(url)
+            parts.append(
+                {"type": "image_url", "image_url": {"url": url}}
+                if url is not None
+                else {"type": "text", "text": IMAGE_OMITTED_TEXT}
+            )
+        out.append({**message, "content": parts})
+    return out
+
+
 async def submit(
     *,
     user: Mapping[str, Any],
@@ -284,6 +442,7 @@ async def submit(
     conversation: Mapping[str, Any] | None = None,
     reference: str | None = None,
     overrides: Mapping[str, Any] | None = None,
+    attachment_oids: Sequence[str] | None = None,
 ) -> dict:
     """把一条用户消息 + 一个 ``queued`` run 原子落库。
 
@@ -323,6 +482,7 @@ async def submit(
     text = str(content or "").strip()
     if not text:
         raise AgentError("AI_AGENT_BAD_ARGUMENTS", "content must not be empty", 400)
+    image_oids = await _validate_agent_attachments(user, attachment_oids)
 
     # 密码门在审核之前：没有解锁的人连「被审核的机会」都不该有——否则审核命中
     # 会把一次未授权的探测写进违规证据里，处罚依据就不干净了。
@@ -403,7 +563,7 @@ async def submit(
             conversation_oid=str(conversation_oid),
             owner_oid=owner_oid,
             message_oid=uuid4().hex,
-            content=text,
+            content=_agent_content(text, image_oids),
             client_msg_id=(str(client_msg_id).strip() or None) if client_msg_id else None,
             model=(str(model).strip() or None) if model else None,
         )
@@ -929,6 +1089,8 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             )
             return
         messages, summary = await _executor_messages(conversation)
+        # 图片附件在送上游前才展开成 data URL：库里与审计里只有 oid。
+        messages = await _expand_agent_images(messages, user)
         scene = conversations.scene_of(conversation)
 
         def _on_delta(round_no: int, text: str) -> None:
@@ -1907,11 +2069,37 @@ def _replay(rows: Sequence[Mapping[str, Any]]) -> list[dict]:
             # 孤立 tool（没有对应 assistant）：上游 400，直接跳过。
             index += 1
             continue
-        message = {"role": "user", "content": str(row.get("content") or "")}
+        message = {"role": "user", "content": _user_content(row.get("content"))}
         _with_seq(message, row)
         out.append(message)
         index += 1
     return out
+
+
+def _user_content(value: object) -> object:
+    """用户消息的存储值 → 回放内容。
+
+    带图片的消息落库是 JSON 数组文本（``[text, attachment...]``）；解析失败或
+    形状不对时按普通字符串处理——历史里出现一段坏 JSON 不该让整个会话不可用。
+    """
+    if isinstance(value, list):
+        return value
+    text = str(value or "")
+    if not text.startswith("["):
+        return text
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return text
+    if not isinstance(parsed, list) or not parsed:
+        return text
+    allowed = {"text", "image_url", _ATTACHMENT_PART}
+    if any(
+        not isinstance(part, dict) or part.get("type") not in allowed
+        for part in parsed
+    ):
+        return text
+    return parsed
 
 
 def _with_seq(message: dict, row: Mapping[str, Any]) -> None:

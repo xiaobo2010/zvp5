@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime
 
 from sqlalchemy.dialects import oracle
@@ -153,6 +154,14 @@ class _Session:
     async def execute(self, stmt, params=None):
         self.calls.append((stmt, params))
         return _Result(self.rowcount)
+
+    def begin_nested(self):
+        # 与 AsyncSession.savepoint 同形：async with session.begin_nested()
+        @contextlib.asynccontextmanager
+        async def _nested():
+            yield self
+
+        return _nested()
 
     async def commit(self) -> None:
         self.commits += 1

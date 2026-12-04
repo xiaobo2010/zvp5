@@ -16,7 +16,7 @@ import settings
 from db import backends
 from services.agent import executor, tools
 from services.agent import context as agent_context
-from services.agent.prompt import SYSTEM_PROMPT
+from services.agent.prompt import ADMIN_SYSTEM_PROMPT
 from services.agent.tool_impl import AgentError
 from services.ai import config as ai_config
 from services.ai import credentials, prompt_audit, providers, rate_limit, routing
@@ -379,7 +379,7 @@ async def test_server_system_prompt_is_prepended(monkeypatch, env) -> None:
     await _run(model=MODEL)
 
     messages = upstream.payloads[0]["messages"]
-    assert messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert messages[0] == {"role": "system", "content": ADMIN_SYSTEM_PROMPT}
     assert messages[1] == {"role": "user", "content": "查一下图书馆志愿"}
     # 前缀稳定：tools 按 name 排序（缓存前缀的一部分）。
     names = [spec["function"]["name"] for spec in upstream.payloads[0]["tools"]]
@@ -1305,7 +1305,7 @@ async def test_compaction_runs_once_rebuilds_the_conversation_and_is_not_budgete
     before = upstream.payloads[0]["messages"]
     after = upstream.payloads[2]["messages"]
     assert len(after) < len(before)
-    assert after[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert after[0] == {"role": "system", "content": ADMIN_SYSTEM_PROMPT}
     assert after[1]["role"] == "system"
     assert "摘要正文" in after[1]["content"]
     assert [message["role"] for message in after[2:]] == ["user", "assistant", "tool"]
@@ -1512,7 +1512,7 @@ async def test_legacy_call_without_on_summary_never_touches_the_context_module(
 
     assert result["content"] == "ok"
     messages = upstream.payloads[0]["messages"]
-    assert messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert messages[0] == {"role": "system", "content": ADMIN_SYSTEM_PROMPT}
     assert messages[1] == {"role": "user", "content": "hi"}
 
 

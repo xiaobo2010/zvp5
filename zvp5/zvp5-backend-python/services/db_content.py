@@ -367,7 +367,9 @@ def _summarize(statement: str, verb: str, target: str | None) -> str:
     return statement[:500]
 
 
-def validate_ddl_sql(sql: str, confirm: str | None) -> dict[str, Any]:
+def validate_ddl_sql(
+    sql: str, confirm: str | None, *, allow_protected: bool = False
+) -> dict[str, Any]:
     """``/ddl`` 的静态闸：返回执行计划，或抛 :class:`DbContentError`。
 
     返回的 ``sql`` 已去掉结尾分号（Oracle 不需要），内部若有分号直接拒——
@@ -423,7 +425,7 @@ def validate_ddl_sql(sql: str, confirm: str | None) -> dict[str, Any]:
     target = _target_table(scannable, verb)
     upper = scannable.upper()
 
-    if verb not in _READONLY_VERBS:
+    if verb not in _READONLY_VERBS and not allow_protected:
         for name in _PROTECTED_TABLES:
             # 词边界扫全句而不是只看目标表：``INSERT INTO dual_auth_uses ...``
             # 的目标表就是它，但 ``DELETE FROM x WHERE y IN (SELECT ... FROM
@@ -914,14 +916,16 @@ def _check_key(key: dict[str, Any], primary_key: list[str]) -> list[tuple[str, A
     return [(name, provided[name]) for name in primary_key]
 
 
-async def _writable_table(session: Any, raw_name: str) -> str:
+async def _writable_table(
+    session: Any, raw_name: str, *, allow_protected: bool = False
+) -> str:
     """行 CRUD 的表闸：自保护表一律 403（契约 §4.4.2 的「任何 DML」部分）。
 
     行 CRUD 也是 DML：``DELETE /table/DUAL_AUTH_USES/rows`` 能删掉重放记录，
     效果与 ``DELETE FROM dual_auth_uses`` 完全一样，所以必须走同一道闸。
     """
     table = validate_identifier(raw_name, what="表名")
-    if table in _PROTECTED_TABLES:
+    if table in _PROTECTED_TABLES and not allow_protected:
         raise DbContentError(
             403, f"{table.lower()} 属于系统保护表，禁止通过该接口修改"
         )
@@ -932,9 +936,11 @@ async def _writable_table(session: Any, raw_name: str) -> str:
 
 
 async def _column_names_checked(
-    session: Any, raw_name: str
+    session: Any, raw_name: str, *, allow_protected: bool = False
 ) -> tuple[str, dict[str, str]]:
-    table = await _writable_table(session, raw_name)
+    table = await _writable_table(
+        session, raw_name, allow_protected=allow_protected
+    )
     return table, await _table_columns(session, table)
 
 
@@ -950,9 +956,15 @@ def _assignments(prefix: str, items: list[tuple[str, Any]]) -> tuple[str, dict[s
 
 
 async def insert_row(
-    session: Any, raw_name: str, values: dict[str, Any]
+    session: Any,
+    raw_name: str,
+    values: dict[str, Any],
+    *,
+    allow_protected: bool = False,
 ) -> dict[str, Any]:
-    table, known = await _column_names_checked(session, raw_name)
+    table, known = await _column_names_checked(
+        session, raw_name, allow_protected=allow_protected
+    )
     items = _split_columns(values, known, what="插入列")
 
     columns = ", ".join(quote_identifier(name) for name, _ in items)
@@ -970,9 +982,16 @@ async def insert_row(
 
 
 async def update_row(
-    session: Any, raw_name: str, key: dict[str, Any], values: dict[str, Any]
+    session: Any,
+    raw_name: str,
+    key: dict[str, Any],
+    values: dict[str, Any],
+    *,
+    allow_protected: bool = False,
 ) -> dict[str, Any]:
-    table, known = await _column_names_checked(session, raw_name)
+    table, known = await _column_names_checked(
+        session, raw_name, allow_protected=allow_protected
+    )
     primary_key = await _primary_key(session, table)
     key_items = _check_key(key, primary_key)
     value_items = _split_columns(values, known, what="更新列")
@@ -991,10 +1010,16 @@ async def update_row(
 
 
 async def delete_row(
-    session: Any, raw_name: str, key: dict[str, Any]
+    session: Any,
+    raw_name: str,
+    key: dict[str, Any],
+    *,
+    allow_protected: bool = False,
 ) -> dict[str, Any]:
     # 删除只需要表名与主键；不必再拉整份列清单。
-    table = await _writable_table(session, raw_name)
+    table = await _writable_table(
+        session, raw_name, allow_protected=allow_protected
+    )
     primary_key = await _primary_key(session, table)
     key_items = _check_key(key, primary_key)
 
@@ -1088,15 +1113,23 @@ async def run_query(session: Any, sql: str, *, limit: int = 100) -> dict[str, An
 # --------------------------------------------------------------------------- #
 
 
-async def run_ddl(session: Any, sql: str, confirm: str | None = None) -> dict[str, Any]:
+async def run_ddl(
+    session: Any,
+    sql: str,
+    confirm: str | None = None,
+    *,
+    allow_protected: bool = False,
+) -> dict[str, Any]:
     """执行单条 DDL/DML 并提交（契约 §4.4/§4.5）。
 
     ``committed`` 恒为 ``true``：Oracle 的 DDL 隐式提交，这里再显式 commit 一次
     只是把 DML 也收进同一语义；前端必须明确告诉用户「已提交、不可回滚」。
     """
-    plan = validate_ddl_sql(sql, confirm)
+    plan = validate_ddl_sql(sql, confirm, allow_protected=allow_protected)
     if plan["verb"] in _DML_VERBS:
-        await _writable_table(session, plan["target"])
+        await _writable_table(
+            session, plan["target"], allow_protected=allow_protected
+        )
 
     result = await _execute_user_sql(session, plan["sql"])
     await session.commit()

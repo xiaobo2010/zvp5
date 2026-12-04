@@ -40,7 +40,9 @@ MAX_REENCODE_SIDE = 2560  # longest side after normalization (design §5 step 6)
 THUMB_SIDE = 320  # thumbnail longest side (design §5 step 7)
 JPEG_QUALITY = 85
 
-ALLOWED_PURPOSES = {"volunteer_order"}  # v1 whitelist (design §3.1 / P3-1)
+# ``agent`` = 管理员 ZVAgent 对话里上传的图片。它不绑定业务实体，也不进入义工
+# 附件列表；读取权限见 :func:`can_read_attachment`（默认对学生会隐藏）。
+ALLOWED_PURPOSES = {"volunteer_order", "agent"}  # v1 whitelist (design §3.1 / P3-1)
 
 # Decompression-bomb hard ceiling: real pixel limit enforced by Pillow.
 Image.MAX_IMAGE_PIXELS = 64_000_000
@@ -414,6 +416,10 @@ async def can_read_attachment(user: dict, row: dict, class_id: str | None) -> bo
         return True
 
     per = user.get("per") or []
+    # ``agent`` 用途的图片默认只对管理员可见：学生会（department）即使有管理附件
+    # 的权限也看不到别人对话里上传的图片。管理员始终可见（便于共同排障）。
+    if str(row.get("purpose") or "") == "agent":
+        return "admin" in per
     if "admin" in per or "department" in per:
         return True
 
