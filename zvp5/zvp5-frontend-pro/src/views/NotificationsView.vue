@@ -5,6 +5,7 @@ import { CanaryApiError, fetchNotices, isLoggedIn } from '@/api/canary'
 import type { CanaryNotice } from '@/api/canary'
 import { renderMarkdown } from '@/utils/markdown'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 
 const router = useRouter()
 
@@ -150,10 +151,8 @@ onMounted(() => {
       v-else-if="loading && !notices.length"
       class="empty-state glass-card surface-enter"
       :style="{ '--i': 1 }"
-      role="status"
-      aria-live="polite"
     >
-      <p class="empty-title">正在加载通知</p>
+      <ProLoadingIndicator label="正在加载通知" />
       <p class="empty-description">正在从 canary 同步最新公告…</p>
     </div>
 
@@ -202,9 +201,11 @@ onMounted(() => {
             />
           </svg>
         </button>
-        <Transition name="notice-expand">
+        <Transition name="expand">
           <div v-if="expandedId === notice.id" class="notice-body">
-            <div class="notice-content" v-html="renderMarkdown(notice.content)"></div>
+            <div class="expand__inner">
+              <div class="notice-content" v-html="renderMarkdown(notice.content)"></div>
+            </div>
           </div>
         </Transition>
       </article>
@@ -571,9 +572,13 @@ onMounted(() => {
 }
 
 .notice-body {
-  padding: 0 var(--space-5) var(--space-5);
+  padding: 0;
   position: relative;
   z-index: 1;
+}
+
+.notice-body > .expand__inner {
+  padding: 0 var(--space-5) var(--space-5);
 }
 
 .notice-content {
@@ -662,25 +667,8 @@ onMounted(() => {
   color: var(--color-text-primary);
 }
 
-.notice-expand-enter-active,
-.notice-expand-leave-active {
-  transition:
-    opacity var(--duration-base) var(--ease-smooth),
-    max-height var(--duration-base) var(--ease-smooth);
-  overflow: hidden;
-}
-
-.notice-expand-enter-from,
-.notice-expand-leave-to {
-  opacity: 0;
-  max-height: 0;
-}
-
-.notice-expand-enter-to,
-.notice-expand-leave-from {
-  opacity: 1;
-  max-height: 500px;
-}
+/* Long notices use the shared `.expand-*` grid transition so they cannot
+   clip at a fixed max-height. */
 
 @media (max-width: 767px) {
   .notifications-page {
@@ -696,7 +684,7 @@ onMounted(() => {
     padding: var(--space-4);
   }
 
-  .notice-body {
+  .notice-body > .expand__inner {
     padding: 0 var(--space-4) var(--space-4);
   }
 }

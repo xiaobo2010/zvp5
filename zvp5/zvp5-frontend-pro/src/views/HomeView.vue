@@ -13,6 +13,7 @@ import type { CanaryActivity, CanaryTime, CanaryUser } from '@/api/canary'
 import { fetchPendingReviews, fetchRecentAgentRuns, fetchSuspiciousLogs, LOG_TYPE_LABELS } from '@/api/home'
 import { ApiError } from '@/api/http'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import VolunteerStack from '@/components/VolunteerStack.vue'
 import { mapActivity, useVolunteerStackExpansion } from '@/components/volunteerStack'
 import { renderMarkdown } from '@/utils/markdown'
@@ -616,8 +617,8 @@ onUnmounted(() => {
     </section>
 
     <!-- First fetch -->
-    <div v-else-if="loading" class="skeleton-layout" role="status" aria-live="polite">
-      <span class="sr-only">正在加载首页数据…</span>
+    <div v-else-if="loading" class="skeleton-layout">
+      <ProLoadingIndicator class="skeleton-layout__status" label="正在加载首页数据…" />
 
       <section class="identity-row visible" aria-hidden="true">
         <article class="identity-card">
@@ -1939,6 +1940,16 @@ onUnmounted(() => {
 }
 
 /* Skeleton loading */
+.skeleton-layout__status {
+  margin-bottom: var(--space-5);
+}
+
+/* The Designer indicator owns the only loading motion; the structural
+   placeholder stays static instead of competing with it. */
+.skeleton-layout .skeleton-block {
+  animation: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

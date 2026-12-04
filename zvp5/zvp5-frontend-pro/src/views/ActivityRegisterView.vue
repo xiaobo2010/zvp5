@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -572,6 +573,10 @@ watch(mode, () => {
             </option>
           </select>
         </div>
+        <ProLoadingIndicator
+          v-if="activitiesLoading && !activities.length"
+          label="正在加载活动列表…"
+        />
         <BubbleFeedback v-if="activitiesError" class="glass-feedback--error" role="alert">{{ activitiesError }}</BubbleFeedback>
         <BubbleFeedback v-else-if="!activitiesLoading && !activities.length">
           没有找到可登记的活动。请先在「创建义工」中新建活动。
@@ -656,7 +661,10 @@ watch(mode, () => {
           </div>
 
           <BubbleFeedback v-if="membersError" class="glass-feedback--error" role="alert">{{ membersError }}</BubbleFeedback>
-          <p v-else-if="membersLoading" class="message">正在加载成员…</p>
+          <ProLoadingIndicator
+            v-else-if="membersLoading && !editRows.length"
+            label="正在加载成员…"
+          />
            <BubbleFeedback v-else-if="!editRows.length">这个活动还没有录入成员。</BubbleFeedback>
 
           <div v-else class="member-rows">

@@ -9,6 +9,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AdminWriteVerification from '@/components/AdminWriteVerification.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { ApiError, currentUserId } from '@/api/http'
 import { fetchGroups } from '@/api/admin-manage'
 import {
@@ -997,9 +998,8 @@ watch(userId, (next, previous) => {
         </div>
       </header>
 
-      <div v-if="profileLoading" class="detail-state" role="status">
-        <span class="detail-spinner" aria-hidden="true"></span>
-        正在读取用户资料…
+      <div v-if="profileLoading" class="detail-state">
+        <ProLoadingIndicator label="正在读取用户资料…" />
       </div>
 
       <div v-else-if="profileError" class="detail-state detail-state--error" role="alert">
@@ -1265,9 +1265,8 @@ watch(userId, (next, previous) => {
             </span>
           </div>
 
-          <div v-if="activitiesLoading && !activitiesLoaded" class="detail-state" role="status">
-            <span class="detail-spinner" aria-hidden="true"></span>
-            正在读取活动记录…
+          <div v-if="activitiesLoading && !activitiesLoaded" class="detail-state">
+            <ProLoadingIndicator label="正在读取活动记录…" />
           </div>
 
           <div

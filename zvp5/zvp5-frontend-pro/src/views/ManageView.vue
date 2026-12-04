@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AnimatedTabs from '@/components/AnimatedTabs.vue'
 import type { AnimatedTabItem } from '@/components/AnimatedTabs.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import AdminWriteVerification from '@/components/AdminWriteVerification.vue'
 import { ApiError, readableError } from '@/api/http'
 import {
@@ -1433,14 +1434,15 @@ watch(activeTab, ensureTab, { immediate: true })
         <AnimatedTabs v-model="activeTab" :items="tabs" aria-label="平台管理分区" />
       </div>
 
-      <Transition name="tab-fade" mode="out-in">
-        <div
-          :key="activeTab"
-          class="manage__content"
-          role="tabpanel"
-          :aria-label="currentTabLabel"
-          :aria-busy="panelBusy"
-        >
+      <div class="manage__content-shell">
+        <Transition name="tab-fade">
+          <div
+            :key="activeTab"
+            class="manage__content"
+            role="tabpanel"
+            :aria-label="currentTabLabel"
+            :aria-busy="panelBusy"
+          >
           <!-- 概览 -->
           <template v-if="activeTab === 'overview'">
             <section class="panel">
@@ -1462,9 +1464,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </div>
               </div>
 
-              <div v-if="overviewLoading && !overviewLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取平台概况…
+              <div v-if="overviewLoading && !overviewLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取平台概况…" />
               </div>
 
               <template v-else>
@@ -1618,9 +1619,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 <button type="submit" class="primary-button" :disabled="usersLoading">搜索</button>
               </form>
 
-              <div v-if="usersLoading && !usersLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取用户列表…
+              <div v-if="usersLoading && !usersLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取用户列表…" />
               </div>
 
               <div v-else-if="usersError && !usersLoaded" class="state-block state-block--error" role="alert">
@@ -1708,9 +1708,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </div>
               </div>
 
-              <div v-if="themesLoading && !themesLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取主题统计…
+              <div v-if="themesLoading && !themesLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取主题统计…" />
               </div>
 
               <div
@@ -1829,9 +1828,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </button>
               </form>
 
-              <div v-if="groupsLoading && !groupsLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取班级列表…
+              <div v-if="groupsLoading && !groupsLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取班级列表…" />
               </div>
 
               <div v-else-if="groupsError && !groupsLoaded" class="state-block state-block--error" role="alert">
@@ -1876,11 +1874,13 @@ watch(activeTab, ensureTab, { immediate: true })
                       </div>
                     </div>
 
-                    <section
-                      v-if="expandedGroupId === group._id"
-                      class="group-members"
-                      :aria-label="`${group.name || '班级'}成员`"
-                    >
+                    <Transition name="expand">
+                      <div v-if="expandedGroupId === group._id" class="group-members-shell">
+                        <div class="expand__inner">
+                          <section
+                            class="group-members"
+                            :aria-label="`${group.name || '班级'}成员`"
+                          >
                       <div class="group-members__head">
                         <div>
                           <h3 class="group-members__title">
@@ -1969,9 +1969,8 @@ watch(activeTab, ensureTab, { immediate: true })
                         </div>
                       </form>
 
-                      <div v-if="groupMembersLoading && !groupMembers.length" class="state-block" role="status">
-                        <span class="spinner" aria-hidden="true"></span>
-                        正在读取班级成员…
+                      <div v-if="groupMembersLoading && !groupMembers.length" class="state-block">
+                        <ProLoadingIndicator label="正在读取班级成员…" />
                       </div>
                       <div
                         v-else-if="groupMembersError && !groupMembers.length"
@@ -2035,8 +2034,11 @@ watch(activeTab, ensureTab, { immediate: true })
                             </button>
                           </div>
                         </div>
-                      </template>
-                    </section>
+                        </template>
+                          </section>
+                        </div>
+                      </div>
+                    </Transition>
                   </li>
                 </ul>
                 <p class="panel__footnote">
@@ -2188,10 +2190,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 <div
                   v-if="notificationsLoading && !notificationsLoaded"
                   class="state-block"
-                  role="status"
                 >
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取通知列表…
+                  <ProLoadingIndicator label="正在读取通知列表…" />
                 </div>
 
                 <div
@@ -2261,11 +2261,16 @@ watch(activeTab, ensureTab, { immediate: true })
                           </button>
                         </div>
                       </div>
-                      <div
-                        v-if="notificationExpandedId === notice.id"
-                        class="markdown-body notice-card__body"
-                        v-html="notificationHtml(notice)"
-                      ></div>
+                      <Transition name="expand">
+                        <div v-if="notificationExpandedId === notice.id" class="notice-card__body-wrap">
+                          <div class="expand__inner">
+                            <div
+                              class="markdown-body notice-card__body"
+                              v-html="notificationHtml(notice)"
+                            ></div>
+                          </div>
+                        </div>
+                      </Transition>
                     </li>
                   </ul>
                 </template>
@@ -2293,9 +2298,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </div>
               </div>
 
-              <div v-if="rolesLoading && !rolesLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取角色策略…
+              <div v-if="rolesLoading && !rolesLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取角色策略…" />
               </div>
 
               <div v-else-if="rolesError && !rolesLoaded" class="state-block state-block--error" role="alert">
@@ -2408,9 +2412,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 <button type="submit" class="primary-button" :disabled="logsLoading">搜索</button>
               </form>
 
-              <div v-if="logsLoading && !logsLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取日志…
+              <div v-if="logsLoading && !logsLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取日志…" />
               </div>
 
               <div v-else-if="logsError && !logsLoaded" class="state-block state-block--error" role="alert">
@@ -2493,9 +2496,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </div>
               </div>
 
-              <div v-if="settingsLoading && !settingsLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取系统设置…
+              <div v-if="settingsLoading && !settingsLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取系统设置…" />
               </div>
 
               <div v-else-if="settingsError && !settingsLoaded" class="state-block state-block--error" role="alert">
@@ -2650,9 +2652,8 @@ watch(activeTab, ensureTab, { immediate: true })
                   </div>
                 </div>
 
-                <div v-if="banLoading && !banLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取封禁数据…
+                <div v-if="banLoading && !banLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取封禁数据…" />
                 </div>
 
                 <template v-else>
@@ -2706,9 +2707,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 <BubbleFeedback v-if="banRecordsError" class="inline-note glass-feedback--error" role="alert">
                   {{ banRecordsError }}
                 </BubbleFeedback>
-                <div v-if="banLoading && !banLoaded" class="state-block" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  正在读取封禁记录…
+                <div v-if="banLoading && !banLoaded" class="state-block">
+                  <ProLoadingIndicator label="正在读取封禁记录…" />
                 </div>
                 <template v-else>
                   <p v-if="!banRecords.length" class="empty-inline">没有匹配的封禁记录。</p>
@@ -2783,9 +2783,8 @@ watch(activeTab, ensureTab, { immediate: true })
                 </div>
               </div>
 
-              <div v-if="attachmentsLoading && !attachmentsLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取附件列表…
+              <div v-if="attachmentsLoading && !attachmentsLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取附件列表…" />
               </div>
 
               <div
@@ -2826,7 +2825,8 @@ watch(activeTab, ensureTab, { immediate: true })
             </section>
           </template>
         </div>
-      </Transition>
+        </Transition>
+      </div>
     </div>
   </div>
 </template>
@@ -2959,6 +2959,11 @@ watch(activeTab, ensureTab, { immediate: true })
 .manage__tabs {
   margin-bottom: var(--space-4);
   min-width: 0;
+}
+
+.manage__content-shell {
+  position: relative;
+  min-height: 420px;
 }
 
 .manage__content {
@@ -4342,17 +4347,23 @@ select.input:focus-visible {
 .tab-fade-leave-active {
   transition:
     opacity 160ms var(--ease-smooth),
-    transform 160ms var(--ease-smooth);
+    transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.tab-fade-leave-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 .tab-fade-enter-from {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateX(2rem);
 }
 
 .tab-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateX(-2rem);
 }
 
 @media (max-width: 640px) {

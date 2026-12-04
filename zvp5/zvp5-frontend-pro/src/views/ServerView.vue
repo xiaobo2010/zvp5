@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import AnimatedTabs from '@/components/AnimatedTabs.vue'
 import type { AnimatedTabItem } from '@/components/AnimatedTabs.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { ApiError, currentUserId, readableError } from '@/api/http'
 import {
   disableMaintenance,
@@ -986,9 +987,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="overviewLoading && !lastRefreshed" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取服务状态…
+              <div v-if="overviewLoading && !lastRefreshed" class="state-block">
+                <ProLoadingIndicator label="正在读取服务状态…" />
               </div>
 
               <template v-else>
@@ -1077,9 +1077,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="maintenanceLoading && !maintenanceStatus" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取维护状态…
+              <div v-if="maintenanceLoading && !maintenanceStatus" class="state-block">
+                <ProLoadingIndicator label="正在读取维护状态…" />
               </div>
 
               <div
@@ -1228,9 +1227,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="dbLoading && !dbStatus" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取数据库状态…
+              <div v-if="dbLoading && !dbStatus" class="state-block">
+                <ProLoadingIndicator label="正在读取数据库状态…" />
               </div>
 
               <div v-else-if="!dbStatus" class="state-block state-block--error" role="alert">
@@ -1426,9 +1424,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="totpLoading && !totpData" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取动态码…
+              <div v-if="totpLoading && !totpData" class="state-block">
+                <ProLoadingIndicator label="正在读取动态码…" />
               </div>
 
               <div v-else-if="!totpData" class="state-block state-block--error" role="alert">
@@ -1548,9 +1545,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="sshLoading && !sshData" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取 SSH 目标…
+              <div v-if="sshLoading && !sshData" class="state-block">
+                <ProLoadingIndicator label="正在读取 SSH 目标…" />
               </div>
 
               <div v-else-if="!sshData" class="state-block state-block--error" role="alert">
@@ -1658,9 +1654,8 @@ onBeforeUnmount(() => {
                 </template>
               </nav>
 
-              <div v-if="filesLoading && !filesLoaded" class="state-block" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                正在读取目录…
+              <div v-if="filesLoading && !filesLoaded" class="state-block">
+                <ProLoadingIndicator label="正在读取目录…" />
               </div>
 
               <div v-else-if="filesError && !filesLoaded" class="state-block state-block--error" role="alert">
@@ -1753,9 +1748,8 @@ onBeforeUnmount(() => {
                     />
                   </div>
 
-                  <div v-if="schemaLoading && !schemaLoaded" class="state-block state-block--compact" role="status">
-                    <span class="spinner" aria-hidden="true"></span>
-                    正在读取表清单…
+                  <div v-if="schemaLoading && !schemaLoaded" class="state-block state-block--compact">
+                    <ProLoadingIndicator label="正在读取表清单…" />
                   </div>
 
                   <div
@@ -1811,9 +1805,8 @@ onBeforeUnmount(() => {
                       </span>
                     </div>
 
-                    <div v-if="rowsLoading && !rowsData" class="state-block" role="status">
-                      <span class="spinner" aria-hidden="true"></span>
-                      正在读取表数据…
+                    <div v-if="rowsLoading && !rowsData" class="state-block">
+                      <ProLoadingIndicator label="正在读取表数据…" />
                     </div>
 
                     <div v-else-if="rowsError" class="state-block state-block--error" role="alert">
@@ -3278,7 +3271,7 @@ onBeforeUnmount(() => {
 .tab-fade-leave-active {
   transition:
     opacity 160ms var(--ease-smooth),
-    transform 160ms var(--ease-smooth);
+    transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .tab-fade-leave-active {
@@ -3291,12 +3284,12 @@ onBeforeUnmount(() => {
 
 .tab-fade-enter-from {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateX(2rem);
 }
 
 .tab-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateX(-2rem);
 }
 
 @media (max-width: 900px) {

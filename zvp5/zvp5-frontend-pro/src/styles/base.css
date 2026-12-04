@@ -151,6 +151,32 @@ html {
   }
 }
 
+/* Expand / collapse -------------------------------------------------------
+   The transition element is a one-row grid; the inner wrapper clips its own
+   content while the row grows from 0fr to 1fr. This avoids hard-coded
+   max-heights (which clip long notices) and prevents height collapse flashes. */
+.expand-enter-active,
+.expand-leave-active {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--duration-base) var(--ease-settle),
+    opacity var(--duration-fast) var(--ease-smooth);
+  overflow: hidden;
+}
+
+.expand-enter-from,
+.expand-leave-to {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.expand-enter-active > .expand__inner,
+.expand-leave-active > .expand__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* Mobile GPUs pay a lot for wide backdrop blurs; keep the same material at a
    smaller radius instead of dropping the effect or disabling glass entirely. */
 @media (max-width: 767px) {
@@ -166,6 +192,11 @@ html {
 
   .surface-enter {
     animation: none;
+  }
+
+  .expand-enter-active,
+  .expand-leave-active {
+    transition: none;
   }
 
   *,
