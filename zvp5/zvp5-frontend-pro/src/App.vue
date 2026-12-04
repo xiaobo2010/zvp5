@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { RouterView } from 'vue-router'
 import AmbientCanvas from '@/components/AmbientCanvas.vue'
 import SiteNav from '@/components/SiteNav.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { useAmbientPalette } from '@/composables/appearance'
+import { routeLoading } from '@/composables/pageTransition'
 
 const palette = useAmbientPalette()
 </script>
@@ -10,9 +13,17 @@ const palette = useAmbientPalette()
   <div class="pro-app" :class="`palette-${palette}`">
     <AmbientCanvas :phase="palette" />
     <SiteNav />
-    <main id="main">
+    <main id="main" data-page-surface :aria-busy="routeLoading ? 'true' : undefined">
       <RouterView />
     </main>
+    <Transition name="route-loading">
+      <div
+        v-if="routeLoading"
+        class="pro-route-loading"
+      >
+        <ProLoadingIndicator label="正在加载页面…" />
+      </div>
+    </Transition>
   </div>
 </template>
 

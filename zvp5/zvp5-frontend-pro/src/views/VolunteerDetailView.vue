@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { isLoggedIn } from '@/api/canary'
 import { ApiError } from '@/api/http'
 import { currentRoles } from '@/api/permissions'
@@ -363,13 +364,11 @@ onBeforeUnmount(() => {
     <div
       v-else-if="loading && !activity"
       class="detail-skeleton glass-card"
-      role="status"
-      aria-live="polite"
-      aria-label="正在加载活动详情"
     >
-      <div class="skeleton-line skeleton-line--title"></div>
-      <div class="skeleton-line"></div>
-      <div class="skeleton-line skeleton-line--short"></div>
+      <ProLoadingIndicator label="正在加载活动详情" />
+      <div class="skeleton-line skeleton-line--title" aria-hidden="true"></div>
+      <div class="skeleton-line" aria-hidden="true"></div>
+      <div class="skeleton-line skeleton-line--short" aria-hidden="true"></div>
     </div>
 
     <template v-else-if="activity">
@@ -458,11 +457,9 @@ onBeforeUnmount(() => {
         <div
           v-else-if="membersLoading && !members.length"
           class="roster-skeleton"
-          role="status"
-          aria-live="polite"
-          aria-label="正在加载参与名单"
         >
-          <div v-for="n in 4" :key="n" class="skeleton-line"></div>
+          <ProLoadingIndicator label="正在加载参与名单" />
+          <div v-for="n in 4" :key="n" class="skeleton-line" aria-hidden="true"></div>
         </div>
 
         <div v-else-if="!members.length" class="roster__empty">
@@ -935,6 +932,12 @@ onBeforeUnmount(() => {
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.12) 50%, rgba(0, 0, 0, 0.08) 100%);
   background-size: 200% 100%;
   animation: skeleton-pulse 2s ease-in-out infinite;
+}
+
+/* ProLoadingIndicator owns loading motion/status; keep placeholders static. */
+.detail-skeleton .skeleton-line,
+.roster-skeleton .skeleton-line {
+  animation: none;
 }
 
 .skeleton-line--title { width: 62%; }

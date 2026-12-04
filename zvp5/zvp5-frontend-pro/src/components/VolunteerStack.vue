@@ -148,10 +148,25 @@ function handleCardKeydown(event: KeyboardEvent, id: string) {
   border-color: var(--palette-edge, #dce9f5);
   border-color: color-mix(in srgb, var(--accent-ink) 22%, #fff);
   box-shadow: var(--glass-rim), 0 3px 12px #102c471f;
+  interpolate-size: allow-keywords;
   transition:
     transform 280ms var(--ease-settle),
     border-color var(--duration-fast) var(--ease-settle),
     box-shadow 280ms var(--ease-settle);
+}
+
+@supports (interpolate-size: allow-keywords) {
+  .activity-card::details-content {
+    block-size: 0;
+    overflow: hidden;
+    transition:
+      block-size 280ms var(--ease-settle),
+      content-visibility 280ms allow-discrete;
+  }
+
+  .activity-card[open]::details-content {
+    block-size: auto;
+  }
 }
 
 .activity-card + .activity-card { margin-block-start: calc(-1 * var(--card-overlap)); }
@@ -439,6 +454,10 @@ function handleCardKeydown(event: KeyboardEvent, id: string) {
   .activity-card__details {
     transition: none;
     animation: none;
+  }
+
+  .activity-card::details-content {
+    transition: none;
   }
 }
 </style>

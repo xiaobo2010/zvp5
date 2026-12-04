@@ -1,0 +1,78 @@
+/* Route surface -----------------------------------------------------------
+   Only the page content participates in the route transition. The Pro shell
+   (ambient canvas + drawer handle) keeps its own stable snapshot. */
+
+[data-page-surface] {
+  view-transition-name: pro-page;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-group(root) {
+  animation: none;
+}
+
+::view-transition-group(pro-page) {
+  animation: none;
+  overflow: clip;
+}
+
+::view-transition-old(pro-page),
+::view-transition-new(pro-page) {
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(pro-page) {
+  animation: pro-page-out 300ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+::view-transition-new(pro-page) {
+  animation: pro-page-in 300ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes pro-page-out {
+  to { transform: translateX(-100%); }
+}
+
+@keyframes pro-page-in {
+  from { transform: translateX(100%); }
+}
+
+/* Delayed route-pending affordance. It sits above the page but below the
+   drawer handle, and never intercepts pointer/keyboard focus. */
+.pro-route-loading {
+  position: fixed;
+  top: clamp(12px, 4vh, 32px);
+  left: 50%;
+  z-index: 900;
+  translate: -50% 0;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+}
+
+.route-loading-enter-active,
+.route-loading-leave-active {
+  transition: opacity 160ms var(--ease-smooth);
+}
+
+.route-loading-enter-from,
+.route-loading-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(pro-page),
+  ::view-transition-new(pro-page) {
+    animation: none;
+  }
+
+  .route-loading-enter-active,
+  .route-loading-leave-active {
+    transition: none;
+  }
+}

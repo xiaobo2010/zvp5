@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, readableError } from '@/api/http'
 import { fetchAiPromptDetail } from '@/api/admin-ai'
 import type { AiPromptDetail, AiPromptRecord } from '@/api/admin-ai'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 
 /**
  * Single retained prompt, opened from the AI-gateway 审阅 tab.
@@ -265,9 +266,8 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <div v-if="detailLoading" class="prompt-detail__state" role="status">
-          <span class="prompt-detail__spinner" aria-hidden="true"></span>
-          正在读取正文（本次读取会写入访问审计）…
+        <div v-if="detailLoading" class="prompt-detail__state">
+          <ProLoadingIndicator label="正在读取正文（本次读取会写入访问审计）…" />
         </div>
 
         <div

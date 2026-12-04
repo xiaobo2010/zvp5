@@ -19,6 +19,7 @@ import type { CanaryNotice, CanaryUser } from '@/api/canary'
 import { renderMarkdown } from '@/utils/markdown'
 import AppearanceSettings from '@/components/AppearanceSettings.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
+import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 
 const router = useRouter()
 const themePickerUrl = themePageBase === '/'
@@ -248,9 +249,8 @@ onUnmounted(() => {
     <AppearanceSettings />
 
     <!-- Loading state -->
-    <section v-if="loading" class="glass-card state-card surface-enter" :style="{ '--i': 0 }" role="status" aria-live="polite">
-      <span class="state-spinner" aria-hidden="true"></span>
-      <p class="state-title">正在加载个人资料</p>
+    <section v-if="loading" class="glass-card state-card surface-enter" :style="{ '--i': 0 }" aria-live="polite">
+      <ProLoadingIndicator label="正在加载个人资料" />
       <p class="state-description">正在从 canary 同步账号信息…</p>
     </section>
 
@@ -335,11 +335,8 @@ onUnmounted(() => {
         <div
           v-if="noticesLoading && !notices.length"
           class="empty-state"
-          role="status"
-          aria-live="polite"
         >
-          <p class="empty-state__title">正在加载通知</p>
-          <p class="empty-state__description">正在获取最新的站内公告…</p>
+          <ProLoadingIndicator label="正在加载通知…" />
         </div>
         <div v-else-if="noticesError" class="empty-state" role="alert">
           <p class="empty-state__title">通知加载失败</p>
@@ -383,9 +380,13 @@ onUnmounted(() => {
                 />
               </svg>
             </button>
-            <div v-if="openNoticeId === notice.id" class="notice-body">
-              <div class="notice-markdown" v-html="renderMarkdown(notice.content)"></div>
-            </div>
+            <Transition name="expand">
+              <div v-if="openNoticeId === notice.id" class="notice-body">
+                <div class="expand__inner">
+                  <div class="notice-markdown" v-html="renderMarkdown(notice.content)"></div>
+                </div>
+              </div>
+            </Transition>
           </li>
         </ul>
         <div v-else class="empty-state">
@@ -914,10 +915,14 @@ onUnmounted(() => {
 }
 
 .notice-body {
-  padding: 0 var(--space-4) var(--space-4);
+  padding: 0;
   font-size: var(--font-size-callout);
   line-height: var(--line-height-relaxed);
   color: var(--color-text-secondary);
+}
+
+.notice-body > .expand__inner {
+  padding: 0 var(--space-4) var(--space-4);
 }
 
 .notice-markdown {
@@ -1049,21 +1054,6 @@ onUnmounted(() => {
 
 .state-card .liquid-btn {
   margin-top: var(--space-2);
-}
-
-.state-spinner {
-  width: 32px;
-  height: 32px;
-  border: 3px solid rgba(0, 113, 227, 0.18);
-  border-top-color: var(--color-brand);
-  border-radius: 50%;
-  animation: state-spin 0.9s linear infinite;
-}
-
-@keyframes state-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* Action buttons section */
@@ -1249,7 +1239,7 @@ onUnmounted(() => {
     padding: var(--space-3);
   }
 
-  .notice-body {
+  .notice-body > .expand__inner {
     padding: 0 var(--space-3) var(--space-3);
   }
 }
@@ -1269,8 +1259,5 @@ onUnmounted(() => {
     transition: none;
   }
 
-  .state-spinner {
-    animation: none;
-  }
 }
 </style>

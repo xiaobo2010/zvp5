@@ -90,6 +90,7 @@ jobs:
           cache-dependency-path: |
             zvp5/zvp5-frontend/pnpm-lock.yaml
             zvp5/zvp5-frontend-art/pnpm-lock.yaml
+            zvp5/zvp5-frontend-pro/pnpm-lock.yaml
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Run unit tests
@@ -114,6 +115,11 @@ jobs:
         run: |
           pnpm run design:sync
           pnpm exec vite build --base=/themes/art/
+      - name: Check and build Canary Pro theme
+        working-directory: zvp5/zvp5-frontend-pro
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build --base=/themes/canary-pro/
       - name: Upload frontend build
         uses: actions/upload-artifact@v7
         with:
@@ -380,8 +386,7 @@ jobs:
           race_origin="$(node -e 'process.stdout.write(new URL(process.argv[1]).origin)' "$VITE_API_RACE_BASE")"
           grep -F "$race_origin" dist/index.html >/dev/null
 
-      # 生产也发整站主题：清单里的 Pro 从 v5-canary-pro 分支构建并并入
-      # frontend-dist/themes/<id>/。只构建根 canary 会让生产永远缺主题入口。
+      # 按清单构建整站主题并放入 frontend-dist/themes/<id>/。
       - name: Build theme apps (full branch frontends)
         shell: bash
         run: |

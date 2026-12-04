@@ -2,6 +2,7 @@ import { themePageBase } from './composables/themePageBase'
 import { createApp } from 'vue'
 
 import App from './App.vue'
+import { installPageTransition } from './composables/pageTransition'
 import router from './router'
 import './styles/base.css'
 
@@ -62,5 +63,6 @@ function installTouchPressFeedback() {
 }
 
 installTouchPressFeedback()
+installPageTransition(router)
 
 createApp(App).use(router).mount('#app')
