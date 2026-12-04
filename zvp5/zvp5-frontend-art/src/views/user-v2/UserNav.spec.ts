@@ -176,6 +176,15 @@ describe('UserNav 站内通知入口', () => {
 })
 
 describe('UserNav 账号菜单', () => {
+  it('导航栏不再提供独立的我的入口，个人资料统一收进头像菜单', async () => {
+    const wrapper = await mountNav()
+
+    const labels = wrapper.findAll('.yg-glass-nav__item').map((item) => item.attributes('aria-label'))
+    expect(labels).not.toContain('nav.profile')
+
+    wrapper.unmount()
+  })
+
   it('导航末尾提供账号入口，带无障碍标签与头像首字', async () => {
     const wrapper = await mountNav()
 
@@ -189,13 +198,27 @@ describe('UserNav 账号菜单', () => {
     wrapper.unmount()
   })
 
-  it('展开后提供密码修改与退出登录两项', async () => {
+  it('展开后提供我的资料、密码修改与退出登录三项', async () => {
     const wrapper = await mountNav()
 
     const items = await openAccountMenu(wrapper)
-    expect(items).toHaveLength(2)
-    expect(items[0].text()).toContain('nav.reset')
-    expect(items[1].text()).toContain('nav.logout')
+    expect(items).toHaveLength(3)
+    expect(items[0].text()).toContain('nav.profileDetails')
+    expect(items[1].text()).toContain('nav.reset')
+    expect(items[2].text()).toContain('nav.logout')
+
+    wrapper.unmount()
+  })
+
+  it('我的资料关闭账号菜单并跳转个人资料页', async () => {
+    const wrapper = await mountNav()
+    const items = await openAccountMenu(wrapper)
+
+    await items[0].trigger('click')
+    await flushPromises()
+
+    expect(pushSpy).toHaveBeenCalledWith('/me')
+    expect(wrapper.find('.el-popover-stub__body').exists()).toBe(false)
 
     wrapper.unmount()
   })
@@ -205,7 +228,7 @@ describe('UserNav 账号菜单', () => {
     const items = await openAccountMenu(wrapper)
 
     vi.mocked(modifyPasswordDialogs).mockRejectedValueOnce(new Error('cancel'))
-    await items[0].trigger('click')
+    await items[1].trigger('click')
     await flushPromises()
 
     expect(modifyPasswordDialogs).toHaveBeenCalledTimes(1)
@@ -220,7 +243,7 @@ describe('UserNav 账号菜单', () => {
     const items = await openAccountMenu(wrapper)
 
     confirmSpy.mockResolvedValueOnce('confirm')
-    await items[1].trigger('click')
+    await items[2].trigger('click')
     await flushPromises()
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
@@ -235,7 +258,7 @@ describe('UserNav 账号菜单', () => {
     const items = await openAccountMenu(wrapper)
 
     confirmSpy.mockRejectedValueOnce(new Error('cancel'))
-    await items[1].trigger('click')
+    await items[2].trigger('click')
     await flushPromises()
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)

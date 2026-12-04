@@ -1,6 +1,7 @@
 export const zhCN = {
   home: '首页',
   profile: '我的',
+  profileDetails: '我的资料',
   activity: '义工列表',
   notifications: '站内通知',
   manage: '平台管理',

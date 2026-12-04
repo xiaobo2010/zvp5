@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  Avatar,
+  User,
   HomeFilled,
   Sunny,
   Moon,
@@ -101,13 +101,6 @@ const navs = computed<NavItem[]>(() => [
       path.startsWith('/group') ||
       (path.startsWith('/user/') && path !== '/user/login') ||
       path.startsWith('/manage')
-  },
-  {
-    icon: Avatar,
-    name: 'profile',
-    path: '/me',
-    show: true,
-    judge: (path) => path.startsWith('/me')
   },
   {
     // 站内通知收件箱。管理员不显示：他们已经有 /manage/notifications 的
@@ -518,7 +511,18 @@ async function logout() {
   }
 }
 
+async function openProfile() {
+  accountMenuOpen.value = false
+  await router.push('/me')
+}
+
 const accountItems = computed(() => [
+  {
+    key: 'profile',
+    icon: User,
+    label: t('nav.profileDetails', '我的资料'),
+    action: openProfile
+  },
   {
     key: 'reset',
     icon: Lock,

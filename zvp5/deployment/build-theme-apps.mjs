@@ -19,6 +19,7 @@
  * 用法：
  *   node zvp5/deployment/build-theme-apps.mjs              # 完整构建
  *   node zvp5/deployment/build-theme-apps.mjs --validate    # 只校验清单，不碰 git/产物
+ *   node zvp5/deployment/build-theme-apps.mjs --finalize    # 只给已存在的产物注入主题引导/生成清单
  */
 
 import { execFileSync } from 'node:child_process'
@@ -45,7 +46,7 @@ const MAIN_DIST = path.join(REPO_ROOT, 'zvp5', 'zvp5-frontend', 'dist')
 /** 主题 id 的唯一定义：小写字母/数字开头，后续小写字母/数字/连字符。 */
 const THEME_ID_RE = /^[a-z0-9][a-z0-9-]*$/
 /** 主题引导/清单的缓存版本；改脚本或引导文案时同步递增。 */
-const SWITCHER_VERSION = '20261129'
+const SWITCHER_VERSION = '20261204'
 
 class ThemeBuildError extends Error {}
 
@@ -241,12 +242,18 @@ function finalizeApp(theme, apiBase) {
     html = html.replace('</head>', `  ${meta}\n  </head>`)
   }
   const stylesheet = `<link rel="stylesheet" href="/theme-switcher.css?v=${SWITCHER_VERSION}">`
-  if (!html.includes('theme-switcher.css')) {
+  const existingStylesheet = /<link\b[^>]*href="[^"]*theme-switcher\.css[^"]*"[^>]*>/i
+  if (existingStylesheet.test(html)) {
+    html = html.replace(existingStylesheet, stylesheet)
+  } else {
     html = html.replace('</head>', `  ${stylesheet}\n  </head>`)
   }
 
   const script = `<script src="/theme-switcher.js?v=${SWITCHER_VERSION}" defer></script>`
-  if (!html.includes('theme-switcher.js')) {
+  const existingScript = /<script\b[^>]*src="[^"]*theme-switcher\.js[^"]*"[^>]*>\s*<\/script>/i
+  if (existingScript.test(html)) {
+    html = html.replace(existingScript, script)
+  } else {
     if (!html.includes('</body>')) {
       fail(`${theme.id}: index.html has no </body> to inject the theme switcher`)
     }
@@ -290,6 +297,7 @@ function writeRuntimeManifest(manifest) {
 
 function main() {
   const validateOnly = process.argv.includes('--validate')
+  const finalizeOnly = process.argv.includes('--finalize')
   const manifest = loadManifest()
   log(
     `manifest ok: ${manifest.themes.length} theme(s), default=${manifest.default}, ` +
@@ -311,6 +319,18 @@ function main() {
   }
   const apiBase = apiBaseRaw.replace(/\/+$/, '')
   const buildEnv = { ...process.env, VITE_API_BASE: apiBase }
+
+  if (finalizeOnly) {
+    const defaultTheme = manifest.themes.find((theme) => theme.id === manifest.default)
+    finalizeApp(defaultTheme, apiBase)
+    for (const theme of manifest.themes.filter((item) => item.base !== '/')) {
+      const target = path.join(MAIN_DIST, theme.base.replace(/^\//, ''), 'index.html')
+      if (existsSync(target)) finalizeApp(theme, apiBase)
+    }
+    writeRuntimeManifest(manifest)
+    log('finalized existing theme artifacts without rebuilding')
+    return
+  }
 
   // 子应用对这两个基址的校验比根应用严：一旦出现在环境里就必须是绝对 HTTPS URL。
   // 生产是同源部署（VITE_API_BASE=/api），把相对基址当默认值塞进去会让主题构建
