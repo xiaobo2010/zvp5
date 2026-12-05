@@ -925,6 +925,7 @@ html.dark {
 }
 
 .yg-glass-account-menu {
+  padding: var(--yg-space-1);
   border-color: var(--yg-art-line);
   border-radius: var(--yg-radius-lg);
   background: var(--yg-bg-surface-raised);
@@ -935,13 +936,39 @@ html.dark {
   display: flex;
   align-items: center;
   gap: var(--yg-space-2);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--yg-space-3);
+  border: 0;
   border-radius: var(--yg-radius-sm);
+  background: transparent;
   color: var(--yg-text-secondary);
+  font: inherit;
+  font-size: var(--yg-font-size-sm);
+  text-align: left;
+  cursor: pointer;
 }
 
-.yg-glass-account-menu__item:hover {
+.yg-glass-account-menu__item:hover,
+.yg-glass-account-menu__item:focus-visible {
   color: var(--yg-text-primary);
   background: var(--yg-bg-hover);
+  outline: none;
+}
+
+.yg-glass-account-menu__item--logout,
+.yg-glass-account-menu__item--logout:hover,
+.yg-glass-account-menu__item--logout:focus-visible {
+  color: var(--yg-text-danger);
+}
+
+.yg-glass-account-menu__item--logout:hover,
+.yg-glass-account-menu__item--logout:focus-visible {
+  background: var(--yg-color-danger-soft);
+}
+
+.yg-glass-account-menu .el-popper__arrow {
+  display: none;
 }
 
 /* ---------- Time panel, when used ---------- */
@@ -1150,8 +1177,8 @@ html.dark {
 .yg-glass-account-menu__list {
   display: grid;
   gap: var(--yg-space-1);
-  min-width: 168px;
-  padding: var(--yg-space-2);
+  width: 100%;
+  padding: 0;
 }
 
 .yg-glass-nav__theme-icon {

@@ -194,6 +194,7 @@ describe('UserNav 账号菜单', () => {
     expect(account.attributes('aria-haspopup')).toBe('menu')
     expect(wrapper.find('.z-pilot-plate').attributes('aria-hidden')).toBe('true')
     expect(wrapper.find('.z-pilot-plate__type').text()).toBe('张')
+    expect(wrapper.findComponent({ name: 'ElPopover' }).props('width')).toBe('240px')
 
     wrapper.unmount()
   })

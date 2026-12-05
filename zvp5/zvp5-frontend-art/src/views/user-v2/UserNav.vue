@@ -609,7 +609,7 @@ const accountItems = computed(() => [
         v-model:visible="accountMenuOpen"
         :placement="accountPlacement"
         trigger="click"
-        width="200px"
+        width="240px"
         :popper-options="accountPopperOptions"
         popper-class="yg-glass-account-menu"
       >

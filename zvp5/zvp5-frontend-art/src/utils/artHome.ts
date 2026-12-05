@@ -11,15 +11,11 @@ import art10 from '@/assets/art-home/art-10.jpg'
 import art11 from '@/assets/art-home/art-11.jpg'
 import art12 from '@/assets/art-home/art-12.jpg'
 import art13 from '@/assets/art-home/art-13.jpg'
-import art14 from '@/assets/art-home/art-14.jpg'
 import art15 from '@/assets/art-home/art-15.jpg'
 import art16 from '@/assets/art-home/art-16.jpg'
-import art17 from '@/assets/art-home/art-17.jpg'
 import art18 from '@/assets/art-home/art-18.jpg'
 import art19 from '@/assets/art-home/art-19.jpg'
-import art20 from '@/assets/art-home/art-20.jpg'
 import art21 from '@/assets/art-home/art-21.jpg'
-import art22 from '@/assets/art-home/art-22.jpg'
 import art23 from '@/assets/art-home/art-23.jpg'
 
 export interface ArtPiece {
@@ -41,15 +37,11 @@ export const ART_PIECES: ArtPiece[] = [
   { id: 'art-11', src: art11 },
   { id: 'art-12', src: art12 },
   { id: 'art-13', src: art13 },
-  { id: 'art-14', src: art14 },
   { id: 'art-15', src: art15 },
   { id: 'art-16', src: art16 },
-  { id: 'art-17', src: art17 },
   { id: 'art-18', src: art18 },
   { id: 'art-19', src: art19 },
-  { id: 'art-20', src: art20 },
   { id: 'art-21', src: art21 },
-  { id: 'art-22', src: art22 },
   { id: 'art-23', src: art23 }
 ]
 

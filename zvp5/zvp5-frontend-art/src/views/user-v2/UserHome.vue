@@ -40,6 +40,7 @@ const totalHours = computed(() =>
     Number(user.time.socialPractice || 0)
   ).toLocaleString('zh-CN', { maximumFractionDigits: 1 })
 )
+const MAX_CANVAS_EDGE = 1600
 let picture: HTMLImageElement | null = null
 let source: ImageData | null = null
 let displayed: ImageData | null = null
@@ -68,10 +69,14 @@ function loadArtwork() {
     const target = canvas.value
     const ctx = target?.getContext('2d')
     if (!alive || ticket !== sequence || !target || !ctx) return
-    // Bound both axes on tablets, including narrow portrait originals.
-    const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight))
+    // Keep gallery sources at their native resolution where possible. The old
+    // 768px cap upscaled every artwork to a full-screen canvas and made all
+    // details visibly soft; 1600px still protects future oversized sources.
+    const scale = Math.min(1, MAX_CANVAS_EDGE / Math.max(image.naturalWidth, image.naturalHeight))
     target.width = Math.max(1, Math.round(image.naturalWidth * scale))
     target.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(image, 0, 0, target.width, target.height)
     try {
       source = ctx.getImageData(0, 0, target.width, target.height)
