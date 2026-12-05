@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import type { Activity } from '@/../types/v2'
+import { ElAutocomplete } from 'element-plus/es/components/autocomplete/index.mjs'
 import VolunteerRegister from './VolunteerRegister.vue'
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }))
@@ -37,13 +38,8 @@ vi.mock('@/utils/studentIndex', async (importOriginal) => {
   }
 })
 
-it('saves valid rows, retains each identified issue, and keeps the rest editable', async () => {
-  localStorage.clear()
-  mocks.read.mockResolvedValue({
-    members: [{ member: 'two', mode: 'on-campus', duration: 1 }],
-    total: 1
-  })
-  const wrapper = mount(VolunteerRegister, {
+function mountRegistration() {
+  return mount(VolunteerRegister, {
     props: {
       visible: true,
       account: 'manager',
@@ -56,6 +52,15 @@ it('saves valid rows, retains each identified issue, and keeps the rest editable
       }
     }
   })
+}
+
+it('saves valid rows, retains each identified issue, and keeps the rest editable', async () => {
+  localStorage.clear()
+  mocks.read.mockResolvedValue({
+    members: [{ member: 'two', mode: 'on-campus', duration: 1 }],
+    total: 1
+  })
+  const wrapper = mountRegistration()
   await flushPromises()
   await wrapper
     .get('textarea')
@@ -91,5 +96,36 @@ it('saves valid rows, retains each identified issue, and keeps the rest editable
   expect(wrapper.text()).toContain('存在同名同学')
   expect(wrapper.text()).toContain('未找到该学号与姓名')
   expect(wrapper.findAll('tbody tr')).toHaveLength(5)
+  wrapper.unmount()
+})
+
+it('fills the name from an exact ID and lets the user disambiguate matching names', async () => {
+  localStorage.clear()
+  const wrapper = mountRegistration()
+  await flushPromises()
+  const [id, name] = wrapper.findAllComponents(ElAutocomplete)
+  await id.get('input').setValue('0001')
+  await id.get('input').trigger('blur')
+  await vi.waitFor(() => expect(name.get('input').element.value).toBe('小张'))
+
+  await id.get('input').setValue('')
+  await name.get('input').setValue('重名')
+  await name.get('input').trigger('blur')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(id.get('input').element.value).toBe('')
+  await name.get('input').trigger('focus')
+  await name.get('input').setValue('重')
+  await vi.waitFor(() => {
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options.some((option) => option.textContent?.includes('0003'))).toBe(true)
+    const selected = options.find((option) => option.textContent?.includes('0004'))
+    expect(selected).toBeDefined()
+  })
+  const selected = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+    option.textContent?.includes('0004')
+  )!
+  selected.click()
+  await vi.waitFor(() => expect(id.get('input').element.value).toBe('0004'))
+  expect(name.get('input').element.value).toBe('重名')
   wrapper.unmount()
 })

@@ -39,6 +39,7 @@ const props = withDefaults(
     selectTarget?: string
     selectedMax?: number
     select?: boolean
+    externalSearch?: boolean
   }>(),
   {
     role: 'mine',
@@ -332,6 +333,7 @@ watch(isPointerSwiping, (swiping) => {
         <ElTableColumn fixed="right">
           <template #header>
             <ElInput
+              v-if="!externalSearch"
               v-model="searchWord"
               size="small"
               :prefix-icon="Search"

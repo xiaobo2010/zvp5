@@ -3,11 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
 import { ElDialog } from 'element-plus/es/components/dialog/index.mjs'
+import { ElAutocomplete } from 'element-plus/es/components/autocomplete/index.mjs'
 import api from '@/api'
 import type { Activity, ActivityMember } from '@/../types/v2'
 import { useUserStore } from '@/stores/user'
 import {
   loadStudentIndex,
+  lookupStudent,
   matchStudentRow,
   normalizePersonName,
   normalizeStudentId,
@@ -33,6 +35,7 @@ const { t } = useI18n()
 const limit = 100
 const modes = ['on-campus', 'off-campus', 'social-practice'] as const
 type Mode = ActivityMember['mode']
+type StudentField = 'id' | 'name'
 interface InputRow extends ImportedVolunteerRow {
   number: number
 }
@@ -207,13 +210,34 @@ function clearIssue(number: number) {
   submissionProblems.value.delete(number)
 }
 
-function chooseStudent(row: InputRow, event: Event) {
-  const oid = (event.target as HTMLSelectElement).value
-  const student = checks.value.matches.get(row.number)?.find((entry) => entry.oid === oid)
-  if (!student) return
+function fillStudent(row: InputRow, student: StudentRecord) {
   row.studentId = student.studentId
   row.name = student.name
   clearIssue(row.number)
+}
+
+function studentSuggestions(query: string, field: StudentField) {
+  const { exact, candidates } = lookupStudent(students.value, query, field)
+  const ordered = exact ? [exact, ...candidates] : candidates
+  return ordered.slice(0, 8).map((student) => ({
+    value: field === 'id' ? student.studentId : student.name,
+    student
+  }))
+}
+
+function fillExactStudent(row: InputRow, field: StudentField) {
+  if (locked.value) return
+  const query = field === 'id' ? row.studentId : row.name
+  const other = field === 'id' ? row.name : row.studentId
+  if (other.trim()) return
+  const { exact } = lookupStudent(students.value, query, field)
+  if (exact) fillStudent(row, exact)
+}
+
+function chooseStudent(row: InputRow, event: Event) {
+  const oid = (event.target as HTMLSelectElement).value
+  const student = checks.value.matches.get(row.number)?.find((entry) => entry.oid === oid)
+  if (student) fillStudent(row, student)
 }
 
 function removeRow(number: number) {
@@ -436,22 +460,41 @@ function issue(row: InputRow) {
             <tr v-for="row in rows" :key="row.number">
               <td>{{ row.number }}</td>
               <td>
-                <input
+                <ElAutocomplete
                   v-model="row.studentId"
                   :aria-label="`第 ${row.number} 行学号`"
-                  class="yg-input"
+                  class="student-autocomplete"
+                  inputmode="numeric"
                   :disabled="locked"
+                  :trigger-on-focus="false"
+                  :fetch-suggestions="(query) => studentSuggestions(query, 'id')"
                   @input="clearIssue(row.number)"
-                />
+                  @blur="fillExactStudent(row, 'id')"
+                  @select="(item) => fillStudent(row, item.student)"
+                >
+                  <template #default="{ item }">
+                    {{ item.student.name }} · {{ item.student.studentId }}
+                    <small v-if="item.student.className">{{ item.student.className }}</small>
+                  </template>
+                </ElAutocomplete>
               </td>
               <td>
-                <input
+                <ElAutocomplete
                   v-model="row.name"
                   :aria-label="`第 ${row.number} 行姓名`"
-                  class="yg-input"
+                  class="student-autocomplete"
                   :disabled="locked"
+                  :trigger-on-focus="false"
+                  :fetch-suggestions="(query) => studentSuggestions(query, 'name')"
                   @input="clearIssue(row.number)"
-                />
+                  @blur="fillExactStudent(row, 'name')"
+                  @select="(item) => fillStudent(row, item.student)"
+                >
+                  <template #default="{ item }">
+                    {{ item.student.name }} · {{ item.student.studentId }}
+                    <small v-if="item.student.className">{{ item.student.className }}</small>
+                  </template>
+                </ElAutocomplete>
                 <select
                   v-if="checks.matches.has(row.number)"
                   class="yg-input"
@@ -569,7 +612,8 @@ function issue(row: InputRow) {
   padding: 0.35rem;
   border-bottom: 1px solid var(--yg-border-subtle);
 }
-.batch-table .yg-input {
+.batch-table .yg-input,
+.student-autocomplete {
   min-width: 6rem;
   width: 100%;
 }

@@ -414,6 +414,8 @@ export const viteBaseConfig = {
   build: {
     rollupOptions: {
       output: {
+        // Keep generated hashes clear of words that look like executable path probes at the edge.
+        hashCharacters: 'hex' as const,
         // 只做粗粒度拆分：vue 全家桶自成 chunk；其余交给 rollup 默认的
         // 按入口/动态导入切分，避免过度碎片化。
         // 注意不要给 element-plus 单独 manualChunks：那会把所有懒加载路由

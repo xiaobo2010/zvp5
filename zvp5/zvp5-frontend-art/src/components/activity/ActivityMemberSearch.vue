@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import ZActivityMode from '@/components/tags/ZActivityMode.vue'
@@ -10,9 +10,8 @@ import { resolveErrorMessage } from '@/utils/errorMessage'
 import { useUserStore } from '@/stores/user'
 import { hasRegisterRole } from '@/views/activity/registerAccess'
 
-const props = defineProps<{ account: string }>()
+const props = defineProps<{ account: string; keyword: string }>()
 const user = useUserStore()
-const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const userPageSize = 8
@@ -29,10 +28,7 @@ interface Result {
   error: string
 }
 
-const keyword = computed(() =>
-  typeof route.query.member === 'string' ? route.query.member.trim() : ''
-)
-const input = ref(keyword.value)
+const keyword = computed(() => props.keyword.trim())
 const page = ref(1)
 const total = ref(0)
 const results = ref<Result[]>([])
@@ -52,10 +48,6 @@ onBeforeUnmount(() => {
 
 function canEdit() {
   return active && user.isLogin && user._id === props.account && hasRegisterRole(user.position)
-}
-
-function search() {
-  void router.replace({ query: { ...route.query, member: input.value.trim() } })
 }
 
 async function loadRecords(result: Result, request: number) {
@@ -115,8 +107,7 @@ async function loadUsers() {
 
 watch(
   keyword,
-  (value) => {
-    input.value = value
+  () => {
     page.value = 1
     void loadUsers()
   },
@@ -200,18 +191,8 @@ async function remove(result: Result, activity: Result['records'][number]) {
 </script>
 
 <template>
-  <section class="yg-card member-search" aria-label="搜索义工成员">
-    <form class="search-controls" @submit.prevent="search">
-      <input
-        v-model="input"
-        maxlength="64"
-        class="yg-input"
-        aria-label="姓名或学号"
-        placeholder="输入姓名或学号"
-        :disabled="Boolean(saving)"
-      />
-      <button class="yg-btn yg-btn--primary" :disabled="Boolean(saving)" type="submit">搜索</button>
-    </form>
+  <section class="yg-card member-search" aria-labelledby="member-results-heading">
+    <h2 id="member-results-heading">成员登记</h2>
     <p v-if="busy" role="status">正在读取登记记录…</p>
     <div v-else-if="error" role="alert">
       {{ error }} <button class="yg-btn yg-btn--ghost" @click="loadUsers">重试</button>
@@ -235,11 +216,15 @@ async function remove(result: Result, activity: Result['records'][number]) {
           <template v-for="result in results" :key="result.person._id">
             <tr v-for="activity in result.records" :key="activity.mine._id">
               <td>
-                <RouterLink :to="{ name: 'activity-view', params: { id: activity._id } }">{{
-                  activity.name
-                }}</RouterLink>
+                <button
+                  type="button"
+                  class="activity-title-button"
+                  @click="router.push({ name: 'activity-view', params: { id: activity._id } })"
+                >
+                  {{ activity.name }}<span aria-hidden="true">›</span>
+                </button>
               </td>
-              <td>{{ String(result.person.id ?? '') }}</td>
+              <td class="record-number">{{ String(result.person.id ?? '') }}</td>
               <td>{{ result.person.name }}</td>
               <td>
                 <input
@@ -254,7 +239,7 @@ async function remove(result: Result, activity: Result['records'][number]) {
                   :disabled="Boolean(saving)"
                   @keydown.enter.prevent="changeDuration(activity)"
                 />
-                <span v-else>{{ activity.mine.duration }} h</span>
+                <span v-else class="record-number">{{ activity.mine.duration }} 小时</span>
               </td>
               <td><ZActivityMode :mode="activity.mine.mode" /></td>
               <td>
@@ -284,7 +269,7 @@ async function remove(result: Result, activity: Result['records'][number]) {
                     修改时长
                   </button>
                   <button
-                    class="yg-btn yg-btn--ghost"
+                    class="yg-btn yg-btn--ghost remove-button"
                     :disabled="Boolean(saving) || result.busy"
                     @click="remove(result, activity)"
                   >
@@ -337,8 +322,17 @@ async function remove(result: Result, activity: Result['records'][number]) {
 <style scoped>
 .member-search {
   display: grid;
-  gap: 0.75rem;
-  padding: 1rem;
+  gap: 0.8rem;
+  padding: 1rem 1.15rem;
+}
+.member-search h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.member-search p {
+  margin: 0;
+  color: var(--yg-text-secondary);
 }
 .search-controls {
   display: flex;
@@ -348,6 +342,8 @@ async function remove(result: Result, activity: Result['records'][number]) {
 }
 .search-table {
   overflow-x: auto;
+  border: 1px solid var(--yg-border-subtle);
+  border-radius: 0.75rem;
 }
 .search-table table {
   width: 100%;
@@ -357,11 +353,49 @@ async function remove(result: Result, activity: Result['records'][number]) {
 .search-table th,
 .search-table td {
   text-align: left;
-  padding: 0.5rem;
+  padding: 0.65rem 0.8rem;
   border-bottom: 1px solid var(--yg-border-subtle);
 }
-.search-table a {
-  color: var(--yg-text-link);
+.search-table th {
+  background: var(--el-fill-color-light);
+  color: var(--yg-text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.search-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.search-table tbody tr:hover {
+  background: var(--el-fill-color-lighter);
+}
+.activity-title-button {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.25rem 0.4rem;
+  margin-inline-start: -0.4rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.activity-title-button:hover,
+.activity-title-button:focus-visible {
+  background: var(--el-fill-color);
+}
+.activity-title-button span {
+  color: var(--yg-text-secondary);
+}
+.record-number {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.remove-button:hover {
+  color: var(--el-color-danger);
 }
 .search-error {
   color: var(--el-color-danger);

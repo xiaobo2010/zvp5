@@ -66,7 +66,7 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
   })
   mocks.confirm.mockResolvedValue(undefined)
   const wrapper = mount(ActivityMemberSearch, {
-    props: { account: 'manager' },
+    props: { account: 'manager', keyword: '小林' },
     global: { plugins: [router], stubs: { ZActivityMode: true } }
   })
   await flushPromises()
@@ -90,14 +90,17 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
   expect(wrapper.text()).toContain('更多活动甲')
 
   const lastRow = wrapper.findAll('tbody tr').find((row) => row.text().includes('活动乙'))!
-  await lastRow.get('button').trigger('click')
+  await lastRow
+    .findAll('button')
+    .find((button) => button.text() === '修改时长')!
+    .trigger('click')
   await lastRow.get('input').setValue('3.5')
   await lastRow.get('input').trigger('keydown.enter')
   await flushPromises()
   expect(mocks.modify).toHaveBeenCalledWith('record-活动乙', '活动乙', 3.5, 'on-campus', {
     silent: true
   })
-  expect(lastRow.text()).toContain('3.5 h')
+  expect(lastRow.text()).toContain('3.5 小时')
   await lastRow
     .findAll('button')
     .find((button) => button.text() === '移除')

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import ArtHeader from '@/components/art/ArtHeader.vue'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
-import { computed, watch, defineAsyncComponent } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ElInput } from 'element-plus/es/components/input/index.mjs'
+import { Search } from '@element-plus/icons-vue'
+import { computed, watch, defineAsyncComponent, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ZActivityList } from '@/components'
 import { useHeaderStore } from '@/stores/header'
 import { useI18n } from 'vue-i18n'
@@ -35,7 +37,26 @@ const tab = computed(() => {
   if (mode === 'campus' && canManage.value) return mode
   return canManage.value ? 'recent' : 'mine'
 })
-const searchMembers = computed(() => canManage.value && route.query.member !== undefined)
+const legacyMemberQuery = computed(() =>
+  canManage.value && typeof route.query.member === 'string' ? route.query.member.trim() : ''
+)
+const keyword = computed(
+  () =>
+    legacyMemberQuery.value ||
+    (typeof route.query.search === 'string' ? route.query.search.trim() : '')
+)
+const input = ref(keyword.value)
+watch(keyword, (value) => (input.value = value))
+
+const searchKind = computed(() => {
+  if (!canManage.value) return 'activity'
+  if (legacyMemberQuery.value || /^[0-9]+$/.test(keyword.value)) return 'member'
+  if (/^[\p{Script=Han}·]{1,4}$/u.test(keyword.value)) return 'both'
+  return 'activity'
+})
+const listRole = computed(() =>
+  tab.value === 'recent' ? (keyword.value ? 'campus' : undefined) : tab.value
+)
 const recent = computed(() => {
   if (tab.value !== 'recent') return []
   // Re-read history when this account enters the recent tab.
@@ -69,16 +90,11 @@ function moveTo(mode: string) {
   void router.replace({ name: 'activity-mode', params: { mode } })
 }
 
-function toggleSearch() {
-  if (searchMembers.value && tab.value === 'recent') {
-    moveTo('campus')
-    return
-  }
-  void router.replace({
-    query: searchMembers.value
-      ? { search: route.query.search }
-      : { member: '', search: route.query.search }
-  })
+function submitSearch() {
+  const search = input.value.normalize('NFKC').trim()
+  input.value = search
+  if (search === keyword.value && route.query.member === undefined) return
+  void router.replace({ query: search ? { search } : {} })
 }
 </script>
 
@@ -86,62 +102,91 @@ function toggleSearch() {
   <div class="art-page">
     <ArtHeader catalogue="02" eyebrow="Activity" :title="t('nav.activity')" />
 
-    <nav class="phx-tabs" aria-label="义工活动范围">
-      <span class="phx-tabs__label" aria-hidden="true">Scope</span>
-      <button
-        v-for="pane in panes"
-        :key="pane.value"
-        type="button"
-        class="phx-tab"
-        :class="{ 'is-active': tab === pane.value && !searchMembers }"
-        :aria-current="tab === pane.value && !searchMembers ? 'page' : undefined"
-        @click="moveTo(pane.value)"
-      >
-        <span class="phx-tab__fill" aria-hidden="true"></span>
-        <ElIcon class="phx-tab__icon" aria-hidden="true"><component :is="pane.icon" /></ElIcon>
-        <span class="phx-tab__text">{{ pane.label }}</span>
-      </button>
-    </nav>
-
-    <div v-if="canManage" class="activity-search-actions">
-      <button
-        v-if="tab === 'recent' && !searchMembers"
-        class="yg-btn yg-btn--ghost"
-        @click="moveTo('campus')"
-      >
-        按活动名称搜索
-      </button>
-      <button v-else-if="searchMembers" class="yg-btn yg-btn--ghost" @click="toggleSearch">
-        按活动名称搜索
-      </button>
-      <button v-if="!searchMembers" class="yg-btn yg-btn--ghost" @click="toggleSearch">
-        按姓名或学号搜索
-      </button>
+    <div class="activity-toolbar">
+      <nav class="phx-tabs" aria-label="义工活动范围">
+        <button
+          v-for="pane in panes"
+          :key="pane.value"
+          type="button"
+          class="phx-tab"
+          :class="{ 'is-active': tab === pane.value }"
+          :aria-current="tab === pane.value ? 'page' : undefined"
+          @click="moveTo(pane.value)"
+        >
+          <span class="phx-tab__fill" aria-hidden="true"></span>
+          <ElIcon class="phx-tab__icon" aria-hidden="true"><component :is="pane.icon" /></ElIcon>
+          <span class="phx-tab__text">{{ pane.label }}</span>
+        </button>
+      </nav>
+      <form class="activity-search" role="search" @submit.prevent="submitSearch">
+        <ElInput
+          v-model="input"
+          :placeholder="canManage ? '搜索活动、姓名或学号' : '搜索活动名称'"
+          :aria-label="canManage ? '搜索活动、姓名或学号' : '搜索活动名称'"
+          :prefix-icon="Search"
+          :autofocus="route.query.member === ''"
+          maxlength="64"
+          clearable
+          @clear="submitSearch"
+        />
+        <button type="submit" class="yg-btn yg-btn--ghost">搜索</button>
+      </form>
     </div>
-    <ActivityMemberSearch v-if="searchMembers" :key="user._id" :account="user._id" />
-    <section v-else-if="tab === 'recent'" class="yg-card recent-activities">
+    <ActivityMemberSearch
+      v-if="keyword && searchKind !== 'activity'"
+      :key="user._id"
+      :account="user._id"
+      :keyword="keyword"
+    />
+    <section v-if="tab === 'recent' && !keyword" class="yg-card recent-activities">
       <p v-if="!recent.length">打开义工活动详情后，活动会显示在这里。</p>
       <ul v-else>
         <li v-for="activity in recent" :key="activity.id">
-          <RouterLink :to="{ name: 'activity-view', params: { id: activity.id } }">
-            {{ activity.name }}
-          </RouterLink>
-          <time :datetime="new Date(activity.visitedAt).toISOString()">
-            {{ dayjs(activity.visitedAt).format('YYYY-MM-DD HH:mm') }}
-          </time>
+          <button
+            type="button"
+            class="recent-entry"
+            @click="router.push({ name: 'activity-view', params: { id: activity.id } })"
+          >
+            <span class="recent-name">{{ activity.name }}</span>
+            <time :datetime="new Date(activity.visitedAt).toISOString()">
+              {{ dayjs(activity.visitedAt).format('YYYY-MM-DD HH:mm') }}
+            </time>
+            <span aria-hidden="true">›</span>
+          </button>
         </li>
       </ul>
     </section>
-    <ZActivityList v-else class="phx-list" :role="tab" :key="tab" />
+    <ZActivityList
+      v-else-if="listRole && searchKind !== 'member'"
+      :key="JSON.stringify([listRole, keyword, user._id])"
+      class="phx-list"
+      :role="listRole"
+      external-search
+    >
+      <template v-if="keyword" #title>活动名称</template>
+    </ZActivityList>
   </div>
 </template>
 
 <style scoped>
-.activity-search-actions {
+.activity-toolbar,
+.activity-search {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
-  margin-bottom: 0.75rem;
+}
+.activity-toolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-block-end: 0.75rem;
+}
+.activity-toolbar .phx-tabs {
+  margin-block-end: 0;
+  min-width: 0;
+}
+.activity-search {
+  flex: 0 1 21rem;
+  margin-inline-start: auto;
 }
 .recent-activities {
   padding: 1rem;
@@ -151,18 +196,34 @@ function toggleSearch() {
   padding: 0;
   list-style: none;
 }
-.recent-activities li {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  padding: 0.7rem 0;
-  border-bottom: 1px solid var(--yg-border-subtle);
+.recent-activities li + li {
+  border-top: 1px solid var(--yg-border-subtle);
 }
-.recent-activities a {
-  color: var(--yg-text-link);
+.recent-entry {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.recent-entry:hover,
+.recent-entry:focus-visible {
+  background: var(--el-fill-color-light);
+}
+.recent-name {
+  flex: 1 1 auto;
+  font-weight: 650;
+  overflow-wrap: anywhere;
 }
 .recent-activities time {
   color: var(--yg-text-secondary);
+  white-space: nowrap;
 }
 </style>
