@@ -46,6 +46,29 @@ html.dark {
   --phx-spring: var(--yg-art-ease);
 }
 
+/* Server / database / AI admin surfaces still consume the legacy --phi-*
+   tokens.  Map those tokens for Art as well, otherwise the server shell renders
+   with missing panel, ink and accent values instead of the gallery palette. */
+.yg-art,
+.yg-art-portals {
+  --phi-frame: var(--yg-art-line);
+  --phi-ink: var(--yg-text-primary);
+  --phi-ink-2: var(--yg-text-secondary);
+  --phi-ink-3: var(--yg-text-tertiary);
+  --phi-panel: var(--yg-art-paper);
+  --phi-panel-hi: var(--yg-art-paper-soft);
+  --phi-accent: var(--yg-art-accent);
+  --phi-accent-ink: var(--yg-color-primary-strong);
+  --phi-accent-soft: var(--yg-art-accent-soft);
+  --phi-accent-glow: color-mix(in srgb, var(--yg-art-accent) 30%, transparent);
+  --phi-line: color-mix(in srgb, var(--yg-art-line) 72%, transparent);
+  --phi-line-strong: var(--yg-art-line);
+  --phi-sunken: color-mix(in srgb, var(--yg-bg-surface) 70%, var(--yg-art-paper));
+  --phi-shadow: color-mix(in srgb, var(--yg-text-primary) 12%, transparent);
+  --phi-breathe: transparent;
+  --phi-hud: var(--yg-font-mono);
+}
+
 .yg-phi,
 .yg-art {
   min-height: 100%;
@@ -62,6 +85,211 @@ html.dark {
 .yg-art .yg-card {
   border-color: var(--yg-art-line);
   box-shadow: var(--yg-shadow-sm);
+}
+
+/* ---------- Art server console ---------- */
+.yg-art .server-shell {
+  background: transparent;
+}
+
+.yg-art .server-shell > .z-hex-grid,
+.yg-art .manage-shell > .z-hex-grid {
+  display: none;
+}
+
+.yg-art .server-head__title,
+.yg-art .server-shell .el-page-header__content {
+  color: var(--yg-text-primary);
+  font-family: var(--yg-art-serif);
+  font-weight: var(--yg-font-weight-semibold);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.yg-art .server-shell .el-segmented {
+  padding: var(--yg-space-1);
+  border: 1px solid var(--yg-art-line);
+  border-radius: var(--yg-radius-pill);
+  background: var(--yg-art-paper);
+  box-shadow: var(--yg-shadow-sm);
+}
+
+.yg-art .server-shell .el-segmented__item,
+.yg-art .server-shell .el-segmented__item-selected {
+  border-radius: var(--yg-radius-pill);
+}
+
+.yg-art .server-shell .el-segmented__item {
+  color: var(--yg-text-secondary);
+}
+
+.yg-art .server-shell .el-segmented__item.is-selected {
+  color: var(--yg-color-primary-strong);
+}
+
+.yg-art .server-shell .el-segmented__item-selected {
+  background: var(--yg-art-accent-soft);
+  box-shadow: none;
+}
+
+.yg-art .server-head__back {
+  color: var(--yg-text-tertiary);
+}
+
+.yg-art .server-head__back:hover {
+  color: var(--yg-art-accent);
+}
+
+.yg-art .server-rail {
+  display: none;
+}
+
+.yg-art .server-tabs {
+  gap: var(--yg-space-2);
+  padding: var(--yg-space-2);
+  border: 1px solid var(--yg-art-line);
+  background: color-mix(in srgb, var(--yg-art-paper) 92%, transparent);
+  box-shadow: var(--yg-shadow-sm);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.yg-art .server-tabs__pill {
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: var(--yg-radius-pill);
+  color: var(--yg-text-secondary);
+}
+
+.yg-art .server-tabs__pill:hover {
+  border-color: var(--yg-art-line);
+  color: var(--yg-text-primary);
+  background: color-mix(in srgb, var(--yg-art-accent) 7%, transparent);
+}
+
+.yg-art .server-tabs__pill.is-active {
+  border-color: color-mix(in srgb, var(--yg-art-accent) 35%, transparent);
+  color: var(--yg-color-primary-strong);
+  background: var(--yg-art-accent-soft);
+  box-shadow: none;
+}
+
+.yg-art .server-tabs__seg-icon {
+  margin-top: var(--yg-space-1);
+}
+
+.yg-art .server-tabs__seg-item {
+  color: var(--yg-text-secondary);
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+.yg-art .phi-srv .yg-card,
+.yg-art .phi-srv .el-card {
+  border: 1px solid var(--yg-art-line);
+  border-radius: var(--yg-radius-lg);
+  background: linear-gradient(
+    180deg,
+    var(--yg-art-paper-soft),
+    var(--yg-art-paper)
+  );
+  box-shadow: var(--yg-shadow-sm);
+  clip-path: none;
+  overflow: hidden;
+}
+
+.yg-art .phi-srv .yg-card__header,
+.yg-art .phi-srv .el-card__header {
+  border-bottom-color: color-mix(in srgb, var(--yg-art-line) 70%, transparent);
+}
+
+.yg-art .phi-srv .yg-card__title,
+.yg-art .phi-srv .el-card__header .font-medium {
+  color: var(--yg-text-primary);
+  font-family: var(--yg-art-serif);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.yg-art .phi-srv-strip {
+  border: 1px solid var(--yg-art-line);
+  border-radius: var(--yg-radius-lg);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--yg-art-gold) 6%, transparent),
+      transparent 44%
+    ),
+    linear-gradient(180deg, var(--yg-art-paper-soft), var(--yg-art-paper));
+  box-shadow: var(--yg-shadow-sm);
+  clip-path: none;
+}
+
+.yg-art .phi-srv-strip--danger {
+  border-color: color-mix(in srgb, var(--yg-color-danger) 38%, var(--yg-art-line));
+}
+
+.yg-art .phi-srv-hex {
+  border: 1px solid color-mix(in srgb, var(--phi-hex-c) 38%, var(--yg-art-line));
+  border-radius: var(--yg-radius-md);
+  background: color-mix(in srgb, var(--yg-art-paper) 88%, var(--phi-hex-c));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
+  clip-path: none;
+}
+
+.yg-art .phi-srv-hex::before,
+.yg-art .phi-srv-hex::after {
+  content: none;
+}
+
+.yg-art .phi-srv-hex__value {
+  padding: 0 var(--yg-space-2);
+  color: color-mix(in srgb, var(--phi-hex-c) 72%, var(--yg-text-primary));
+  text-shadow: none;
+}
+
+.yg-art .phi-srv-hex--lg {
+  width: 92px;
+  height: 56px;
+}
+
+.yg-art .phi-srv-unit__label,
+.yg-art .phi-srv-tag,
+.yg-art .phi-srv-subtitle,
+.yg-art .phi-srv-rail {
+  letter-spacing: 0.1em;
+}
+
+.yg-art .phi-srv-unit__hint {
+  color: var(--yg-text-primary);
+}
+
+.yg-art .phi-srv-unit__hint--muted,
+.yg-art .phi-srv-dim,
+.yg-art .phi-srv-notes {
+  color: var(--yg-text-tertiary);
+}
+
+.yg-art .phi-srv-code {
+  border: 1px solid var(--yg-art-line);
+  border-radius: var(--yg-radius-md);
+  background: var(--yg-art-paper-soft);
+  color: var(--yg-text-primary);
+  clip-path: none;
+}
+
+.yg-art .phi-srv-alert {
+  border-radius: var(--yg-radius-lg);
+  background: var(--yg-color-danger-soft);
+}
+
+.yg-art .phi-srv-alert--warn {
+  background: var(--yg-color-warning-soft);
+}
+
+.yg-art .phi-srv-skel__line {
+  border-radius: var(--yg-radius-sm);
+  animation: none;
 }
 
 /* Route transitions: opacity only, so low-end devices avoid layout work. */

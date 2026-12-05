@@ -40,10 +40,20 @@ import {
 const { t } = useI18n()
 
 const DEFAULT_PAGE_SIZE = 200
-// 后端只放行这两个根,页面的快捷入口与手输校验都以此为唯一口径
-// 2026-11-14 安全对齐:后端 ALLOWED_ROOTS 已收敛到 /www/zvms4(生产 systemd
-// ProtectHome=true 使 /home 分支从未生效),前端快捷目录同步收敛。
-const QUICK_DIRS = ['/www/zvms4']
+// 与后端 ALLOWED_ROOTS 保持同一口径。生产部署根已经从 /www/zvms4 迁到
+// /www/zvp5；快捷入口同时保留运维常用的父目录和配置/日志目录，初始页仍
+// 直接落在平台部署树，避免先看到一圈无关目录。
+const DEFAULT_ROOT = '/www/zvp5'
+const QUICK_DIRS = [
+  DEFAULT_ROOT,
+  '/www',
+  '/var/log',
+  '/etc/nginx',
+  '/etc/systemd/system',
+  '/etc/cron.d',
+  '/opt',
+  '/srv'
+]
 
 // 竖屏判定与 App.vue / UserNav.vue 同阈值(宽高比 ≤ 6/5):
 // 竖屏底部是悬浮药丸导航,左侧目录栏会让表格只剩几十像素,必须改为上下排布。
@@ -53,8 +63,8 @@ const isPortrait = useMediaQuery('(max-aspect-ratio: 6/5)')
 // 窄屏表格总宽装不下,固定列会像盖子一样压在修改时间上。
 const wideTable = useMediaQuery('(min-width: 1280px)')
 
-const currentPath = ref('/www/zvms4')
-const pathInput = ref('/www/zvms4')
+const currentPath = ref(DEFAULT_ROOT)
+const pathInput = ref(DEFAULT_ROOT)
 const entries = ref<FileEntry[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -147,7 +157,7 @@ async function load() {
   }
 }
 
-// 与后端同一判定:/www/zvms4 放行、/www/zvms40 不放行(前缀必须落在分隔符边界上)
+// 与后端同一判定:/www 放行、/www-old 不放行(前缀必须落在分隔符边界上)
 function isAllowedPath(path: string): boolean {
   return QUICK_DIRS.some((root) => path === root || path.startsWith(`${root}/`))
 }
