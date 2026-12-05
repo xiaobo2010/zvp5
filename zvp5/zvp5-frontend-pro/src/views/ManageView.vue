@@ -44,6 +44,11 @@ import {
 import { renderMarkdown } from '@/utils/markdown'
 import { currentRoles } from '@/api/permissions'
 import { useSessionStore } from '@/shared/stores/session'
+import {
+  formatAdminSettingValue,
+  plainSettingText,
+  presentAdminSettings
+} from '@/utils/settingsPresentation'
 
 const route = useRoute()
 const router = useRouter()
@@ -776,10 +781,10 @@ const FALLBACK_FEATURE_KEYS = [
 
 const FEATURE_LABELS: Record<string, string> = {
   'ai.chat': 'AI 对话',
-  'ai.ocr': 'OCR 识别',
-  'ai.agent': 'AI 代理',
+  'ai.ocr': '文字识别',
+  'ai.agent': 'AI 助手',
   'ai.schedule': 'AI 定时任务',
-  'ai.keys': 'AI 凭据管理',
+  'ai.keys': '自助接入密钥',
   'activity.stats': '活动统计',
   'attachment.manage': '附件管理',
   'export.time': '导出时长',
@@ -801,7 +806,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 const ROLE_ORDER = ['admin', 'department', 'secretary', 'student', 'auditor']
 const QUOTA_LABELS: Record<string, string> = {
-  af: 'AI 额度',
+  af: 'AI 使用次数',
   schedule: '定时任务'
 }
 
@@ -895,8 +900,8 @@ async function loadThemes() {
 
 const SETTING_GROUP_ORDER = ['ai', 'ops']
 const SETTING_GROUP_LABELS: Record<string, string> = {
-  ai: 'AI 网关',
-  ops: '运维与配额'
+  ai: 'AI 功能',
+  ops: '系统限制'
 }
 
 interface SettingDraft {
@@ -972,7 +977,10 @@ function isSettingDirty(item: AdminSettingItem): boolean {
   if (!draft) return false
   if (item.type === 'bool') return draft.bool !== (item.value === true)
   if (item.type === 'int' || item.type === 'float') {
-    return draft.text.trim() !== String(item.value ?? '').trim()
+    const text = draft.text.trim()
+    const current = Number(item.value)
+    if (!text || !Number.isFinite(current)) return text !== String(item.value ?? '').trim()
+    return Number(text) !== current
   }
   if (item.type === 'str') return draft.text !== String(item.value ?? '')
   return false
@@ -995,14 +1003,7 @@ function seedSettingDrafts() {
 }
 
 function settingValueText(value: unknown): string {
-  if (value === null || value === undefined) return '—'
-  if (typeof value === 'string') return value || '（空字符串）'
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
+  return formatAdminSettingValue(value)
 }
 
 function settingTypeText(item: AdminSettingItem): string {
@@ -1010,9 +1011,9 @@ function settingTypeText(item: AdminSettingItem): string {
   if (item.type === 'int') return '整数'
   if (item.type === 'float') return '小数'
   if (item.type === 'str') return '文本'
-  if (item.type === 'list') return '列表（只读）'
-  if (item.type === 'dict') return '字典（只读）'
-  return `${item.type}（只读）`
+  if (item.type === 'list') return '多项选择（只读）'
+  if (item.type === 'dict') return '分组信息（只读）'
+  return `${plainSettingText(item.type)}（只读）`
 }
 
 function settingRangeText(item: AdminSettingItem): string {
@@ -1030,7 +1031,8 @@ async function loadSettings() {
   settingsLoading.value = true
   settingsError.value = ''
   try {
-    settings.value = await fetchSystemSettings()
+    const data = await fetchSystemSettings()
+    settings.value = { ...data, items: presentAdminSettings(data.items) }
     seedSettingDrafts()
     settingsLoaded.value = true
   } catch (reason) {
@@ -2555,7 +2557,6 @@ watch(activeTab, ensureTab, { immediate: true })
                               未保存
                             </span>
                           </div>
-                          <span class="setting-row__key">{{ item.key }}</span>
                           <p v-if="item.description" class="setting-row__description">
                             {{ item.description }}
                           </p>
@@ -2589,7 +2590,7 @@ watch(activeTab, ensureTab, { immediate: true })
                               class="input setting-row__input"
                               type="number"
                               :step="item.type === 'float' ? 'any' : '1'"
-                              inputmode="numeric"
+                              :inputmode="item.type === 'float' ? 'decimal' : 'numeric'"
                               :min="item.min ?? undefined"
                               :max="item.max ?? undefined"
                               :aria-label="item.label"

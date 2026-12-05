@@ -226,6 +226,8 @@ html.dark .yg-glass-nav__indicator {
 }
 
 .yg-glass-nav__item .el-icon {
+  width: 22px;
+  height: 22px;
   font-size: 22px;
 }
 

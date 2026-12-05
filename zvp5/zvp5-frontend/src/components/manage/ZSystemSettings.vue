@@ -44,6 +44,7 @@ import {
   type RoleQuotaRow,
   type SettingDraftValue
 } from './settingsLogic'
+import { presentSettings } from './settingsPresentation'
 
 const { t } = useI18n()
 
@@ -71,7 +72,9 @@ const hasChanges = computed(() => changes.value.length > 0)
 const words = computed<FormatWords>(() => ({
   on: t('manage.settings.on'),
   off: t('manage.settings.off'),
-  empty: t('manage.settings.emptyValue')
+  empty: t('manage.settings.emptyValue'),
+  role: roleLabel,
+  kind: kindLabel
 }))
 
 function sectionTitle(group: string): string {
@@ -119,7 +122,7 @@ async function load() {
   forbidden.value = false
   try {
     const data = await listSettings()
-    items.value = Array.isArray(data?.items) ? data.items : []
+    items.value = Array.isArray(data?.items) ? presentSettings(data.items) : []
     defaults.value = data?.defaults ?? {}
     resetDrafts()
   } catch (error) {
@@ -192,6 +195,10 @@ function updateNumber(item: SystemSettingItem, value: number | undefined) {
   drafts[item.key] = typeof value === 'number' && Number.isFinite(value) ? value : (item.min ?? 0)
 }
 
+function isNumberControl(item: SystemSettingItem): boolean {
+  return resolveControlKind(item) === 'number'
+}
+
 function updateBool(item: SystemSettingItem, value: boolean | string | number) {
   drafts[item.key] = value === true || value === 'true' || value === 1
 }
@@ -245,7 +252,7 @@ function defaultText(item: SystemSettingItem): string {
 
 /** 悬浮提示里带配置键与最后修改信息，避免每项都堆一行小字。 */
 function itemMetaText(item: SystemSettingItem): string {
-  const parts = [item.key]
+  const parts: string[] = []
   const time = item.updated_at ? dayjs(item.updated_at).format('YYYY-MM-DD HH:mm') : ''
   if (time && item.updated_by) {
     parts.push(t('manage.settings.updatedAt', { time, actor: item.updated_by }))
@@ -497,7 +504,7 @@ onMounted(() => {
               </ElTooltip>
             </div>
             <p v-if="item.description" class="setting-row__desc">{{ item.description }}</p>
-            <p v-if="item.type === 'int' && (item.min !== null || item.max !== null)" class="setting-row__hint">
+            <p v-if="isNumberControl(item) && (item.min !== null || item.max !== null)" class="setting-row__hint">
               {{ t('manage.settings.range', { min: item.min ?? '—', max: item.max ?? '—' }) }}
             </p>
             <p v-if="item.type === 'text' && item.max !== null" class="setting-row__hint">
@@ -506,12 +513,14 @@ onMounted(() => {
           </div>
 
           <div class="setting-row__control">
-            <!-- int -->
+            <!-- int / float -->
             <ElInputNumber
-              v-if="item.type === 'int'"
+              v-if="isNumberControl(item)"
               :model-value="numberValue(item)"
               :min="item.min ?? undefined"
               :max="item.max ?? undefined"
+              :precision="item.type === 'float' ? 6 : undefined"
+              :step="item.type === 'float' ? 0.01 : 1"
               :size="controlSize"
               class="w-full"
               @update:model-value="(value: number | undefined) => updateNumber(item, value)"
