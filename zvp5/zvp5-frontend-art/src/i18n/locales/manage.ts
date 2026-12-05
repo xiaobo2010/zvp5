@@ -243,8 +243,8 @@ export const zhCN = {
     updatedAtOnly: '{time} 修改',
     updatedBy: '由 {actor} 修改',
     groups: {
-      ai: 'AI 网关',
-      ops: '运维阈值',
+      ai: 'AI 功能',
+      ops: '系统限制',
       security: '安全防护',
       other: '其他设置'
     },
@@ -261,8 +261,9 @@ export const zhCN = {
       removeRow: '删除该行',
       empty: '还没有角色额度行',
       kinds: {
-        ocr: 'OCR 识别',
-        chat: '对话'
+        ocr: '文字识别',
+        chat: 'AI 对话',
+        af: 'AI 使用次数'
       }
     },
     flatDict: {
@@ -357,24 +358,24 @@ export const zhCN = {
     features: {
       ai: {
         chat: {
-          label: 'LLM 对话',
-          hint: '允许在 ZVAgent 里发起多轮对话'
+          label: 'AI 对话',
+          hint: '允许使用 AI 助手进行多轮对话'
         },
         ocr: {
-          label: '文字识别(OCR)',
+          label: '文字识别',
           hint: '允许上传图片做文字识别与取词'
         },
         agent: {
-          label: 'ZVAgent',
-          hint: '允许使用可自主调用工具的 ZVAgent 模式'
+          label: 'AI 助手',
+          hint: '允许使用可自动处理任务的 AI 助手'
         },
         schedule: {
           label: 'AI 定时任务',
           hint: '允许创建按时间自动执行的 AI 任务'
         },
         keys: {
-          label: '自助 API Key',
-          hint: '允许自己创建与吊销 API Key'
+          label: '自助接入密钥',
+          hint: '允许自己创建与停用接入密钥'
         }
       },
       activity: {
@@ -386,7 +387,7 @@ export const zhCN = {
       attachment: {
         manage: {
           label: '附件审核',
-          hint: '审核学生上传的证明材料与 OCR 结果'
+          hint: '审核学生上传的证明材料与文字识别结果'
         }
       },
       export: {
@@ -428,8 +429,8 @@ export const zhCN = {
     },
     quotas: {
       af: {
-        label: 'AF 额度',
-        hint: '每月统一额度：对话与 OCR 记在同一个池子'
+        label: 'AI 使用次数',
+        hint: '每月统一使用次数：对话与文字识别共用'
       },
       schedule: {
         label: 'AI 定时任务条数',
@@ -755,7 +756,7 @@ export const zhCN = {
   attachments: {
     title: '附件管理',
     subtitle:
-      '核查学生上传的附件：看原图与 OCR 文本，再决定通过还是驳回。裁决与删除都会写进审计时间线。',
+      '核查学生上传的附件：看原图与文字识别文本，再决定通过还是驳回。裁决与删除都会写进审计时间线。',
     refresh: '刷新',
     resetFilters: '清空筛选',
     filters: '筛选',
@@ -777,8 +778,8 @@ export const zhCN = {
       purposeAll: '全部用途',
       status: '状态',
       statusAll: '全部状态',
-      ocrStatus: 'OCR 状态',
-      ocrStatusAll: '全部 OCR 状态',
+      ocrStatus: '文字识别状态',
+      ocrStatusAll: '全部文字识别状态',
       kind: '类型',
       kindAll: '全部类型',
       owner: '上传者',
@@ -847,8 +848,8 @@ export const zhCN = {
       original: '原图',
       imageLoading: '原图加载中…',
       imageFailed: '原图加载失败，可能是文件已被清理。',
-      ocrText: 'OCR 文本',
-      noOcr: '该附件没有 OCR 结果',
+      ocrText: '文字识别文本',
+      noOcr: '该附件没有文字识别结果',
       lines: '识别行',
       noLines: '没有可逐行对照的识别结果',
       noBox: '无坐标',

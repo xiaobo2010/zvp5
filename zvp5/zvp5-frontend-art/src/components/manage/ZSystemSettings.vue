@@ -44,6 +44,7 @@ import {
   type RoleQuotaRow,
   type SettingDraftValue
 } from './settingsLogic'
+import { presentSettings } from './settingsPresentation'
 
 const { t } = useI18n()
 
@@ -71,7 +72,9 @@ const hasChanges = computed(() => changes.value.length > 0)
 const words = computed<FormatWords>(() => ({
   on: t('manage.settings.on'),
   off: t('manage.settings.off'),
-  empty: t('manage.settings.emptyValue')
+  empty: t('manage.settings.emptyValue'),
+  role: roleLabel,
+  kind: kindLabel
 }))
 
 function sectionTitle(group: string): string {
@@ -119,7 +122,7 @@ async function load() {
   forbidden.value = false
   try {
     const data = await listSettings()
-    items.value = Array.isArray(data?.items) ? data.items : []
+    items.value = Array.isArray(data?.items) ? presentSettings(data.items) : []
     defaults.value = data?.defaults ?? {}
     resetDrafts()
   } catch (error) {
@@ -249,7 +252,7 @@ function defaultText(item: SystemSettingItem): string {
 
 /** 悬浮提示里带配置键与最后修改信息，避免每项都堆一行小字。 */
 function itemMetaText(item: SystemSettingItem): string {
-  const parts = [item.key]
+  const parts: string[] = []
   const time = item.updated_at ? dayjs(item.updated_at).format('YYYY-MM-DD HH:mm') : ''
   if (time && item.updated_by) {
     parts.push(t('manage.settings.updatedAt', { time, actor: item.updated_by }))

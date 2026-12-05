@@ -410,6 +410,8 @@ export interface FormatWords {
   on: string
   off: string
   empty: string
+  role?: (role: string) => string
+  kind?: (kind: string) => string
 }
 
 export function formatSettingValue(value: SettingValue, words: FormatWords): string {
@@ -440,7 +442,7 @@ export function formatSettingValue(value: SettingValue, words: FormatWords): str
     return entries
       .map(
         ([key, entry]) =>
-          `${key} ${formatSettingValue(entry as unknown as SettingValue, words)}`
+          `${words.kind?.(key) ?? key} ${formatSettingValue(entry as unknown as SettingValue, words)}`
       )
       .join('，')
   }
@@ -448,9 +450,11 @@ export function formatSettingValue(value: SettingValue, words: FormatWords): str
     .map(([role, limits]) => {
       const kinds = Object.entries(limits ?? {})
       if (!kinds.length) {
-        return `${role}：${words.empty}`
+        return `${words.role?.(role) ?? role}：${words.empty}`
       }
-      return `${role}：${kinds.map(([kind, limit]) => `${kind} ${limit}`).join('，')}`
+      return `${words.role?.(role) ?? role}：${kinds
+        .map(([kind, limit]) => `${words.kind?.(kind) ?? kind} ${limit}`)
+        .join('，')}`
     })
     .join('，')
 }

@@ -365,6 +365,19 @@ describe('分组与展示', () => {
     expect(formatSettingValue(['admin', 'student'], WORDS)).toBe('admin、student')
     expect(formatSettingValue({ admin: { ocr: 10 } }, WORDS)).toBe('admin：ocr 10')
   })
+
+  it('角色与能力名可以换成界面上的普通中文名称', () => {
+    expect(
+      formatSettingValue(
+        { admin: { af: 100 } } as unknown as SystemSettingItem['value'],
+        {
+          ...WORDS,
+          role: (role) => (role === 'admin' ? '管理员' : role),
+          kind: (kind) => (kind === 'af' ? 'AI 使用次数' : kind)
+        }
+      )
+    ).toBe('管理员：AI 使用次数 100')
+  })
 })
 
 describe('深比较', () => {

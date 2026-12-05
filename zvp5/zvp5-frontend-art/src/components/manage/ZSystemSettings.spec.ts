@@ -300,8 +300,10 @@ describe('设置页', () => {
 
     expect(wrapper.text()).toContain('manage.settings.groups.ai')
     expect(wrapper.text()).toContain('manage.settings.groups.ops')
-    expect(wrapper.text()).toContain('每分钟请求上限')
-    expect(wrapper.text()).toContain('单用户每分钟最多发起多少次 AI 请求')
+    expect(wrapper.text()).toContain('每人每分钟 AI 使用次数')
+    expect(wrapper.text()).toContain('文字识别和对话每分钟最多可使用几次')
+    expect(wrapper.text()).toContain('文字识别')
+    expect(wrapper.text()).not.toContain('OCR')
     expect(wrapper.text()).toContain('日志保留天数')
   })
 
@@ -335,7 +337,7 @@ describe('设置页', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    const row = wrapper.findAll('.setting-row').find((item) => item.text().includes('上下文压缩阈值'))
+    const row = wrapper.findAll('.setting-row').find((item) => item.text().includes('对话过长时自动整理'))
     expect(row).toBeDefined()
     const input = row!.find('.el-input-number-stub')
     expect((input.element as HTMLInputElement).value).toBe('0.7')
