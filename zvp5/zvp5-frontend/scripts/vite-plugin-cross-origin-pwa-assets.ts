@@ -7,15 +7,24 @@ function staticAssetPath(base: string, relativePath: string): string {
 }
 
 /**
- * Move the generated manifest link and all Workbox precache entries to the
- * configured static origin. The Service Worker registration itself must stay
- * on the page origin, so only this post-processing is cross-origin.
+ * Workbox must fetch precached entries with CORS when they live on another
+ * origin. Move only Vite's hashed `assets/` files there; the SPA shell, PWA
+ * manifest, and icons stay on the page origin so they do not require CORS.
+ */
+export function rewritePrecacheAssetUrls(sw: string, staticBase: string): string {
+  if (staticBase === '/') return sw
+  return sw.replace(
+    /url:"(assets\/[^"]+)"/g,
+    (_match, relativePath: string) => `url:"${staticAssetPath(staticBase, relativePath)}"`
+  )
+}
+
+/**
+ * Move Workbox's hashed precache entries to the configured static origin.
+ * `sw.js` itself is still served from the page origin.
  *
- * vite 8 (rolldown) 下插件顺序变了：本插件即便是 transformIndexHtml 的 post
- * 钩子，也会早于 vite-plugin-pwa 注入 manifest link 执行，替换会静默落空。
- * 因此在 generateBundle 里改 emit 出来的 index.html 资源（此时所有
- * transformIndexHtml 都已跑完），sw.js 仍由 pwa 在 closeBundle 落盘，继续用
- * fs 改写。
+ * vite 8 (rolldown) emits `sw.js` in closeBundle, after index transforms, so
+ * rewrite the final file on disk.
  */
 export function crossOriginPwaAssets(staticBase: string): Plugin {
   let outDir = 'dist'
@@ -26,18 +35,6 @@ export function crossOriginPwaAssets(staticBase: string): Plugin {
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir)
     },
-    generateBundle(_options, bundle) {
-      if (staticBase === '/') return
-      for (const asset of Object.values(bundle)) {
-        if (asset.type !== 'asset' || !asset.fileName.endsWith('index.html')) continue
-        const source = String(asset.source)
-        if (!source.includes('href="/manifest.webmanifest"')) continue
-        asset.source = source.replace(
-          'href="/manifest.webmanifest"',
-          `href="${staticAssetPath(staticBase, 'manifest.webmanifest')}"`
-        )
-      }
-    },
     closeBundle: {
       order: 'post',
       async handler() {
@@ -45,11 +42,7 @@ export function crossOriginPwaAssets(staticBase: string): Plugin {
 
         const swPath = path.join(outDir, 'sw.js')
         const sw = await fs.readFile(swPath, 'utf8')
-        const rewritten = sw.replace(
-          /url:"((?!https?:|\/\/|\/)[^"]+)"/g,
-          (_match, relativePath: string) => `url:"${staticAssetPath(staticBase, relativePath)}"`
-        )
-        await fs.writeFile(swPath, rewritten)
+        await fs.writeFile(swPath, rewritePrecacheAssetUrls(sw, staticBase))
       }
     }
   }

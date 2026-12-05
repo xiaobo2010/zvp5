@@ -93,6 +93,17 @@ beforeEach(() => {
 })
 
 describe('ZActivityList', () => {
+  it('labels activity search as spanning every page', async () => {
+    mineMock.mockResolvedValue({ activities: [row()], total: 1 })
+
+    const wrapper = mountList()
+    await flushPromises()
+
+    expect(wrapper.find('input[placeholder="搜索全部页"]').exists()).toBe(true)
+
+    await unmount(wrapper)
+  })
+
   it('shows the status of a pending activity in the 我的活动 list', async () => {
     mineMock.mockResolvedValue({
       activities: [row({ status: 'pending' }), row({ _id: 'other-oid' })],

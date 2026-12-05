@@ -162,7 +162,15 @@ function confirmPage() {
 
 watch(pageSize, confirmPage)
 watch(activePage, confirmPage)
-watch(query, confirmPage)
+watch(query, () => {
+  // Search runs over the whole filtered collection on the server. Start at
+  // page 1 so matches on later pages are not hidden by the previous page.
+  if (activePage.value !== 1) {
+    activePage.value = 1
+    return
+  }
+  confirmPage()
+})
 
 const openExport = ref(false)
 
@@ -336,6 +344,8 @@ watch(isPointerSwiping, (swiping) => {
               v-if="!externalSearch"
               v-model="searchWord"
               size="small"
+              placeholder="搜索全部页"
+              aria-label="搜索全部活动，不限当前页"
               :prefix-icon="Search"
               @blur="query = searchWord"
               @keydown.enter="query = searchWord"

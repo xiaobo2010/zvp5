@@ -171,7 +171,12 @@ function loadManifest() {
 
 function run(command, args, options = {}) {
   log(`$ ${[command, ...args].join(' ')}${options.cwd ? `  (cwd: ${options.cwd})` : ''}`)
-  return execFileSync(command, args, { stdio: 'inherit', ...options })
+  return execFileSync(command, args, {
+    stdio: 'inherit',
+    // Windows command shims such as pnpm.cmd need cmd.exe to be launched.
+    shell: process.platform === 'win32',
+    ...options
+  })
 }
 
 function git(args, options = {}) {
@@ -369,8 +374,12 @@ function main() {
 
   const commandExists = (name) => {
     try {
-      // 用位置参数传 name，避免把清单里的命令名拼进 shell 字符串。
-      execFileSync('sh', ['-c', 'command -v "$1"', 'sh', name], { stdio: 'ignore' })
+      if (process.platform === 'win32') {
+        execFileSync('where.exe', [name], { stdio: 'ignore' })
+      } else {
+        // 用位置参数传 name，避免把清单里的命令名拼进 shell 字符串。
+        execFileSync('sh', ['-c', 'command -v "$1"', 'sh', name], { stdio: 'ignore' })
+      }
       return true
     } catch {
       return false

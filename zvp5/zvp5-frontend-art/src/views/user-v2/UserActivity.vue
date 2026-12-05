@@ -118,7 +118,12 @@ function submitSearch() {
           <span class="phx-tab__text">{{ pane.label }}</span>
         </button>
       </nav>
-      <form class="activity-search" role="search" @submit.prevent="submitSearch">
+      <form
+        class="activity-search"
+        role="search"
+        aria-describedby="activity-search-scope"
+        @submit.prevent="submitSearch"
+      >
         <ElInput
           v-model="input"
           :placeholder="canManage ? '搜索活动、姓名或学号' : '搜索活动名称'"
@@ -130,6 +135,9 @@ function submitSearch() {
           @clear="submitSearch"
         />
         <button type="submit" class="yg-btn yg-btn--ghost">搜索</button>
+        <p id="activity-search-scope" class="activity-search__scope">
+          活动搜索覆盖当前栏目的全部活动，不受当前页限制。
+        </p>
       </form>
     </div>
     <ActivityMemberSearch
@@ -169,8 +177,7 @@ function submitSearch() {
 </template>
 
 <style scoped>
-.activity-toolbar,
-.activity-search {
+.activity-toolbar {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -185,8 +192,19 @@ function submitSearch() {
   min-width: 0;
 }
 .activity-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
   flex: 0 1 21rem;
   margin-inline-start: auto;
+}
+.activity-search__scope {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--yg-text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.35;
 }
 .recent-activities {
   padding: 1rem;

@@ -277,12 +277,9 @@ export const viteBaseConfig = {
         // 被换回 Canary（正是“刷新回旧版”）。主题子应用必须走网络，由各自的
         // index.html 决定加载哪套前端。
         navigateFallbackDenylist: [/^\/themes\//],
-        ...(staticBase === '/'
-          ? {}
-          : {
-              modifyURLPrefix: { '': staticBase },
-              navigateFallback: staticAssetPath(staticBase, 'index.html')
-            }),
+        // The shell stays on the page origin. Hashed assets are rewritten to
+        // VITE_STATIC_BASE after Workbox emits sw.js.
+        navigateFallback: 'index.html',
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,
