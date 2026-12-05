@@ -1,4 +1,65 @@
-export type VolunteerSheetRow = [string, string, string]
+export type VolunteerSheetRow = [string, string, string, string?]
+
+export interface ImportedVolunteerRow {
+  studentId: string
+  name: string
+  duration: string
+  mode: string
+}
+
+const fieldAliases = [
+  ['学号', '编号', 'id', 'studentid'],
+  ['姓名', '名字', 'name'],
+  ['时长', '小时', 'duration', 'hours'],
+  ['类型', '计时类型', '模式', 'type', 'mode']
+]
+
+function headerColumns(row: string[]): number[] | undefined {
+  const labels = row.map((cell) => cell.toLowerCase().replace(/\s+/g, ''))
+  const columns = fieldAliases.map((aliases) => labels.findIndex((label) => aliases.includes(label)))
+  if (columns.filter((column) => column >= 0).length >= 2) return columns
+}
+
+function parseDelimitedLine(line: string, delimiter: string): string[] {
+  const cells: string[] = []
+  let value = ''
+  let quoted = false
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]
+    if (char === '"') {
+      if (quoted && line[index + 1] === '"') {
+        value += '"'
+        index++
+      } else {
+        quoted = !quoted
+      }
+    } else if (char === delimiter && !quoted) {
+      cells.push(value.trim())
+      value = ''
+    } else {
+      value += char
+    }
+  }
+  cells.push(value.trim())
+  return cells
+}
+
+export function parseVolunteerDelimited(text: string): ImportedVolunteerRow[] {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/).filter((line) => line.trim())
+  if (!lines.length) return []
+  const delimiter = lines.some((line) => line.includes('\t')) ? '\t' : ','
+  const rows = lines.map((line) => parseDelimitedLine(line, delimiter))
+  const first = rows[0]
+  const header = headerColumns(first)
+  const reversed = !isNumericStart(first[0] ?? '') && isNumericStart(first[1] ?? '')
+  const columns = header ?? (reversed ? [1, 0, 2, 3] : [0, 1, 2, 3])
+  return (header ? rows.slice(1) : rows).map((row) => ({
+    studentId: row[columns[0]] ?? '',
+    name: row[columns[1]] ?? '',
+    duration: row[columns[2]] ?? '',
+    mode: row[columns[3]] ?? ''
+  }))
+}
 
 const HEADER_WORDS = new Set(['学号', '编号', '姓名', '时长', '小时', 'duration', 'name', 'id'])
 
@@ -68,6 +129,14 @@ export function normalizeVolunteerSheetRows(matrix: unknown[][]): VolunteerSheet
   }
 
   const populatedRows = rows.filter((row) => row.some(Boolean))
+  const columns = headerColumns(populatedRows[0] ?? [])
+  if (columns) {
+    return populatedRows.slice(1).map((row) => {
+      const output: VolunteerSheetRow = [row[columns[0]] ?? '', row[columns[1]] ?? '', row[columns[2]] ?? '']
+      if (row[columns[3]]) output.push(row[columns[3]])
+      return output
+    })
+  }
   const data =
     populatedRows.length && isHeader(populatedRows[0]) ? populatedRows.slice(1) : populatedRows
 
@@ -75,10 +144,18 @@ export function normalizeVolunteerSheetRows(matrix: unknown[][]): VolunteerSheet
     const first = row[0] ?? ''
     const second = row[1] ?? ''
     const duration = row[2] ?? ''
-    if (isNumericStart(first) && !isNumericStart(second)) return [first, second, duration]
-    if (!isNumericStart(first) && isNumericStart(second)) return [second, first, duration]
+    const mode = row[3]
+    const result: VolunteerSheetRow = ['', first || second, duration]
+    if (isNumericStart(first) && !isNumericStart(second)) {
+      result[0] = first
+      result[1] = second
+    } else if (!isNumericStart(first) && isNumericStart(second)) {
+      result[0] = second
+      result[1] = first
+    }
     // 无法确认学号时保留姓名，交给现有学生匹配和校验逻辑处理。
-    return ['', first || second, duration]
+    if (mode) result.push(mode)
+    return result
   })
 }
 

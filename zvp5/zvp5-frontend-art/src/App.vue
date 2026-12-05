@@ -481,6 +481,7 @@ const isArtRoute = computed(() => {
 // 页头动画重播、滚动位置和列表状态丢失、分段滑块的位移也要从 0 重新开始。
 // 这里把同一视图的不同末段归一到同一个 key，让外壳常驻，只替换内部面板。
 const VIEW_FAMILY: Record<string, string> = {
+  activity: '/activities',
   'activity-mode': '/activities',
   'manage-action': '/manage',
   'ai-action': '/ai',

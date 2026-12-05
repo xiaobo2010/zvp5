@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import * as XLSX from 'xlsx'
-import { normalizeVolunteerSheetRows, parseVolunteerXlsx } from './volunteerSheet'
+import { normalizeVolunteerSheetRows, parseVolunteerDelimited, parseVolunteerXlsx } from './volunteerSheet'
 
 describe('volunteer sheet rows', () => {
+  it('keeps custom student IDs and counting types when headers identify the columns', () => {
+    expect(normalizeVolunteerSheetRows([
+      ['姓名', '学号', '计时类型', '时长'],
+      ['张三', 'A-001', '校外义工', '1.5']
+    ])).toEqual([['A-001', '张三', '1.5', '校外义工']])
+    expect(parseVolunteerDelimited('姓名,学号,时长,模式\n"张三",0001,2,校外义工')).toEqual([
+      { studentId: '0001', name: '张三', duration: '2', mode: '校外义工' }
+    ])
+  })
   it('accepts student id then name then duration', () => {
     expect(
       normalizeVolunteerSheetRows([

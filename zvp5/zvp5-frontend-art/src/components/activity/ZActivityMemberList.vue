@@ -14,11 +14,12 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
 import { useDebounceFn, useWindowSize } from '@vueuse/core'
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 
 const user = useUserStore()
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const { height } = useWindowSize()
 const open = ref(false)
@@ -80,19 +81,23 @@ watch(
 function goRegister() {
   const id = activity.value._id
   if (!id) return
-  // 活动详情的「义工登记」直接进添加栏；带上 activity，编辑器打开即定位到该活动。
-  void router.push({ path: '/activity/register/create', query: { activity: id } })
+  void router.push({
+    name: 'activity-view',
+    params: { id },
+    query: route.name === 'activity-view' ? route.query : {},
+    hash: '#batch-register'
+  })
 }
 
 let requestId = 0
 
 async function refreshMembers() {
+  const current = ++requestId
   if (!canReadMembers.value) {
     members.value = []
     size.value = 0
     return
   }
-  const current = ++requestId
   pageLoading.value = true
   try {
     const { members: membersResult, total } = await api.activity.member.reads_v3(
@@ -108,6 +113,8 @@ async function refreshMembers() {
       modified.value = false
       emits('refresh')
     }
+  } catch {
+    if (current === requestId) members.value = []
   } finally {
     if (current === requestId) pageLoading.value = false
   }
@@ -123,7 +130,8 @@ function refreshFromFirstPage() {
 
 const debouncedRefresh = useDebounceFn(refreshFromFirstPage, 300)
 
-refreshMembers()
+watch(canReadMembers, refreshMembers, { immediate: true })
+defineExpose({ refreshMembers })
 
 const loading = ref('')
 
@@ -229,7 +237,7 @@ watch(search, debouncedRefresh)
           :data="members"
           stripe
           :height="mode === 'inline' ? undefined : max"
-          row-key="member"
+          row-key="_id"
           @selection-change="handleSelectionChange"
         >
           <ElTableColumn v-if="selectable" type="selection" width="55" reserve-selection />
@@ -267,8 +275,11 @@ watch(search, debouncedRefresh)
             class="no-print"
           >
             <template #header>
-              <ElButton type="primary" round size="small" :icon="EditPen" @click="goRegister">
-                {{ t('nav.register') }}
+              <ElButton
+                v-if="activity.status === 'pending' || activity.status === 'effective'"
+                type="primary" round size="small" :icon="EditPen" @click="goRegister"
+              >
+                批量登记
               </ElButton>
             </template>
             <template #default="scope">

@@ -76,7 +76,7 @@ const navs = computed<NavItem[]>(() => [
   {
     icon: MdiEye,
     name: 'activity',
-    path: '/activities/mine',
+    path: '/activities',
     show: true,
     judge: (path) =>
       (path.startsWith('/activity') &&
@@ -87,10 +87,9 @@ const navs = computed<NavItem[]>(() => [
   {
     icon: EditPen,
     name: 'register',
-    path: '/activity/register',
+    path: '/activity/create',
     show: user.position.includes('admin') || user.position.includes('department'),
-    /* 添加/修改义工共用一个选择入口；编辑子路由也保持同一条导航高亮。 */
-    judge: (path) => path.startsWith('/activity/register')
+    judge: (path) => path.startsWith('/activity/create')
   },
   {
     icon: Management,

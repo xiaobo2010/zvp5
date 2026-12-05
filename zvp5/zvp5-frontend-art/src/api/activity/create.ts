@@ -4,13 +4,11 @@ import type { ErrorResponseInstance } from '@/../types'
 import dayjs from 'dayjs'
 
 export async function createActivity(activity: Activity) {
-  /// @ts-ignore
-  delete activity._id
-  activity.date = dayjs(activity.date).toISOString()
+  const { _id, ...data } = activity
   const result = (
     await axios('/v1/activities', {
       method: 'post',
-      data: activity
+      data: { ...data, date: dayjs(data.date).toISOString() }
     })
   ).data as { id: string } | ErrorResponseInstance
   if ('status' in result) {

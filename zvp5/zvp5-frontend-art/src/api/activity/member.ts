@@ -15,7 +15,7 @@ import type { ActivityMember, NewActivityMember } from '@/../types/v2'
 export async function insertMany(
   aid: string,
   members: NewActivityMember[],
-  options: { overwrite?: boolean; rejectExisting?: boolean; timeout?: number } = {}
+  options: { overwrite?: boolean; rejectExisting?: boolean; timeout?: number; suppressErrorToast?: boolean } = {}
 ): Promise<void> {
   await axios(`/v1/activities/${aid}/members`, {
     method: 'post',
@@ -24,7 +24,8 @@ export async function insertMany(
       options.overwrite || options.rejectExisting
         ? { overwrite: Boolean(options.overwrite), reject_existing: Boolean(options.rejectExisting) }
         : undefined,
-    timeout: options.timeout
+    timeout: options.timeout,
+    ...(options.suppressErrorToast && { suppressErrorToast: true })
   })
 }
 
@@ -74,7 +75,7 @@ export async function reads_v3(
   page: number,
   size: number,
   query: string,
-  options: { timeout?: number } = {}
+  options: { timeout?: number; fresh?: boolean } = {}
 ) {
   return (
     await axios(`/v1/activities/${aid}/members`, {
@@ -84,7 +85,8 @@ export async function reads_v3(
         size,
         query
       },
-      timeout: options.timeout
+      timeout: options.timeout,
+      ...(options.fresh && { freshRead: true, suppressErrorToast: true })
     })
   ).data as {
     members: (ActivityMember & { member_name: string })[]

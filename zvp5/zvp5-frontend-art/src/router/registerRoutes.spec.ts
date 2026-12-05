@@ -10,13 +10,18 @@ vi.mock('@/api', () => ({ default: {} }))
 import router, { registerEntryTarget, resolveRouterBase } from './index'
 
 describe('register routes', () => {
-  it('keeps /activity/register as the operation chooser', () => {
+  it('opens the create form child on the navigation URL', () => {
+    expect(router.resolve('/activity/create').name).toBe('activity-create-home')
+  })
+
+  it('keeps /activity/register available as a legacy URL', () => {
     const resolved = router.resolve('/activity/register')
 
     expect(resolved.name).toBe('activity-register')
+    expect(resolved.matched[resolved.matched.length - 1]?.redirect).toBeTypeOf('function')
   })
 
-  it.each(['create', 'edit'] as const)('resolves /activity/register/%s to the editor', (mode) => {
+  it.each(['create', 'edit'] as const)('keeps /activity/register/%s available for redirection', (mode) => {
     const resolved = router.resolve(`/activity/register/${mode}?activity=act-1`)
 
     expect(resolved.name).toBe('activity-register-mode')
@@ -30,32 +35,35 @@ describe('register routes', () => {
 })
 
 describe('registerEntryTarget', () => {
-  it('deep-links an activity straight to the create mode and keeps every query param', () => {
+  it('opens registration on the activity detail and preserves the other query params', () => {
     const target = registerEntryTarget({ activity: 'act-1', session: 'sess-1' })
 
     expect(target).toEqual({
-      name: 'activity-register-mode',
-      params: { mode: 'create' },
-      query: { activity: 'act-1', session: 'sess-1' },
+      name: 'activity-view',
+      params: { id: 'act-1' },
+      query: { session: 'sess-1' },
+      hash: '#batch-register',
       replace: true
     })
   })
 
-  it('leaves plain /activity/register on the chooser', () => {
-    expect(registerEntryTarget({})).toBeNull()
+  it('starts the new activity form when no legacy activity is specified', () => {
+    expect(registerEntryTarget({})).toMatchObject({ name: 'activity-create-home' })
   })
 
-  it('ignores blank activity values', () => {
-    expect(registerEntryTarget({ activity: '   ' })).toBeNull()
-    expect(registerEntryTarget({ activity: null })).toBeNull()
-    expect(registerEntryTarget({ activity: ['', '  '] })).toBeNull()
+  it('sends edit bookmarks to the member list or member search', () => {
+    expect(registerEntryTarget({ activity: 'act-1' }, true)).toMatchObject({
+      name: 'activity-view', hash: '#members'
+    })
+    expect(registerEntryTarget({}, true)).toMatchObject({ name: 'activity', query: { member: '' } })
   })
 
   it('takes the first usable value from a repeated activity query', () => {
     expect(registerEntryTarget({ activity: ['', 'act-2'] })).toMatchObject({
-      params: { mode: 'create' },
-      query: { activity: ['', 'act-2'] }
+      params: { id: 'act-2' },
+      query: {}
     })
+    expect(registerEntryTarget({ activity: ['', '  '] })).toMatchObject({ name: 'activity-create-home' })
   })
 })
 describe('resolveRouterBase', () => {

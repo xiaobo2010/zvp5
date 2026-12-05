@@ -36,6 +36,7 @@ const apiRaceBase = (import.meta.env.VITE_API_RACE_BASE ?? '').trim().replace(/\
 declare module 'axios' {
   export interface AxiosRequestConfig {
     suppressErrorToast?: boolean
+    freshRead?: boolean
   }
 }
 
@@ -73,7 +74,7 @@ const axiosInstance = axios.create({
  * 封禁响应头解析已抽到 utils/ban.ts(登录页也要用),此处只负责写 store。
  */
 function isCacheableGet(config?: InternalAxiosRequestConfig) {
-  if (!config || config.method !== 'get') {
+  if (!config || config.method !== 'get' || config.freshRead) {
     return false
   }
   const responseType = config.responseType
@@ -153,7 +154,7 @@ function flightKey(config: InternalAxiosRequestConfig): string {
  * 进度回调、非 JSON/文本 响应一律不参与——合并它们会改变既有语义。
  */
 function canSingleFlight(config: InternalAxiosRequestConfig, callerSignal: unknown): boolean {
-  if ((config as CachedConfig).__bypassCache) {
+  if (config.freshRead || (config as CachedConfig).__bypassCache) {
     return false
   }
   if (String(config.method ?? 'get').toLowerCase() !== 'get') {

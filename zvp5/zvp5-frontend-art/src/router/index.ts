@@ -10,18 +10,22 @@ import { ensureLocaleForPath } from '@/i18n'
 import { decodeJwt } from 'jose'
 import { useUserStore } from '@/stores/user'
 
-// 登记入口页的分流：带 activity 的深链（活动详情、旧书签）直达「添加义工」，
-// 并把整份 query 原样带走，避免 activity/session 等参数在分流时丢失。
-export function registerEntryTarget(query: LocationQuery): RouteLocationRaw | null {
+export function registerEntryTarget(query: LocationQuery, edit = false): RouteLocationRaw {
   const raw = query.activity
   const activity = Array.isArray(raw)
     ? raw.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
     : raw
-  if (typeof activity !== 'string' || !activity.trim()) return null
+  const { activity: _activity, ...rest } = query
+  if (typeof activity !== 'string' || !activity.trim()) {
+    return edit
+      ? { name: 'activity', query: { ...rest, member: '' }, replace: true }
+      : { name: 'activity-create-home', query: rest, replace: true }
+  }
   return {
-    name: 'activity-register-mode',
-    params: { mode: 'create' },
-    query,
+    name: 'activity-view',
+    params: { id: activity.trim() },
+    query: rest,
+    hash: edit ? '#members' : '#batch-register',
     replace: true
   }
 }
@@ -105,18 +109,14 @@ const router = createRouter({
       ]
     },
     {
-      // 登记入口：先选「添加义工」还是「修改义工」，再进入同一个编辑器。
-      // 旧深链 /activity/register?activity=ID 在 beforeEnter 里直达添加模式并保留 query。
       path: '/activity/register',
       name: 'activity-register',
-      component: () => import('../views/activity/VolunteerRegisterEntry.vue'),
-      beforeEnter: (to) => registerEntryTarget(to.query) ?? true
+      redirect: (to) => registerEntryTarget(to.query)
     },
     {
-      // 登记编辑器：URL 是模式的唯一事实来源，create/edit 各自可分享、可前进后退。
       path: '/activity/register/:mode(create|edit)',
       name: 'activity-register-mode',
-      component: () => import('../views/activity/VolunteerRegister.vue')
+      redirect: (to) => registerEntryTarget(to.query, to.params.mode === 'edit')
     },
     {
       path: '/activities',

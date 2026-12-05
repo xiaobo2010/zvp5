@@ -12,6 +12,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    ActivityMemberSearch: typeof import('./src/components/activity/ActivityMemberSearch.vue')['default']
     ArtHeader: typeof import('./src/components/art/ArtHeader.vue')['default']
     ArtPanel: typeof import('./src/components/art/ArtPanel.vue')['default']
     DbPerfTrendChart: typeof import('./src/components/server/DbPerfTrendChart.vue')['default']
@@ -116,6 +117,7 @@ declare module 'vue' {
 
 // For TSX support
 declare global {
+  const ActivityMemberSearch: typeof import('./src/components/activity/ActivityMemberSearch.vue')['default']
   const ArtHeader: typeof import('./src/components/art/ArtHeader.vue')['default']
   const ArtPanel: typeof import('./src/components/art/ArtPanel.vue')['default']
   const DbPerfTrendChart: typeof import('./src/components/server/DbPerfTrendChart.vue')['default']

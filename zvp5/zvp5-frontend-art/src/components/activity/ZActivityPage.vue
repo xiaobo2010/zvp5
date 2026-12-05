@@ -7,7 +7,7 @@ import {
   ZActivityStatus,
   ZActivityMode
 } from '..'
-import { computed, onMounted, ref, toRefs, withDefaults } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, toRefs, withDefaults } from 'vue'
 import { useWindowSize } from '@vueuse/core'
 import { ElPageHeader } from 'element-plus/es/components/page-header/index.mjs'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
@@ -18,7 +18,7 @@ import { ElResult } from 'element-plus/es/components/result/index.mjs'
 import { ArrowLeft, ArrowRight, Clock, Location, Plus, Timer, Edit } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { StreamlineUserEdit } from '@/icons'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import dayjs from '@/plugins/dayjs'
@@ -26,9 +26,13 @@ import api from '@/api'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import { ZActivityDetails } from '.'
 import { displayStatus } from '@/utils/activityStatus'
+import { hasRegisterRole } from '@/views/activity/registerAccess'
+import { rememberActivity } from '@/utils/recentActivities'
 
 const user = useUserStore()
 const router = useRouter()
+const route = useRoute()
+const VolunteerRegister = defineAsyncComponent(() => import('@/views/activity/VolunteerRegister.vue'))
 const { width, height } = useWindowSize()
 const { t } = useI18n()
 
@@ -58,6 +62,42 @@ const mine = ref<ActivityMember>()
 const activity = ref<Activity>()
 const membersCount = ref(0)
 const error = ref('')
+const membersSection = ref<HTMLElement>()
+const memberList = ref<InstanceType<typeof ZActivityMemberList>>()
+const canManage = computed(() => user.isLogin && hasRegisterRole(user.position))
+const canRegister = computed(() => canManage.value && (
+  activity.value?.status === 'pending' || activity.value?.status === 'effective'
+))
+const batchOpened = ref(false)
+const batchVisible = computed(() => canRegister.value && route.hash === '#batch-register')
+const account = user._id
+let visitRecorded = false
+
+watch([canManage, activity], ([manager, loaded]) => {
+  if (manager && loaded && !visitRecorded && account === user._id) {
+    rememberActivity(account, loaded)
+    visitRecorded = true
+  }
+})
+
+watch(batchVisible, (visible) => {
+  if (visible) batchOpened.value = true
+}, { immediate: true })
+
+watch([() => route.hash, () => activity.value?._id, canManage], ([hash, id, manager]) => {
+  if (manager && id && hash === '#members') membersSection.value?.scrollIntoView?.()
+}, { flush: 'post', immediate: true })
+
+function closeBatch() {
+  if (route.hash === '#batch-register') {
+    void router.replace({ hash: '#members' })
+  }
+}
+
+function refreshAfterRegistration() {
+  void getInfo()
+  void memberList.value?.refreshMembers()
+}
 
 const mineStatus = computed(() =>
   displayStatus({ status: activity.value?.status, mine: mine.value })
@@ -135,12 +175,22 @@ watch(height, () => {
         :members-count="membersCount"
         show-members-inline
       />
-      <ZActivityMemberList
-        class="py-2"
-        mode="inline"
+      <section id="members" ref="membersSection" class="py-2">
+        <ZActivityMemberList
+          ref="memberList"
+          mode="inline"
+          :activity="activity"
+          :members-count="membersCount"
+          @refresh="getInfo"
+        />
+      </section>
+      <VolunteerRegister
+        v-if="canRegister && batchOpened"
         :activity="activity"
-        :members-count="membersCount"
-        @refresh="getInfo"
+        :account="account"
+        :visible="batchVisible"
+        @close="closeBatch"
+        @registered="refreshAfterRegistration"
       />
       <!--<p class="text-gray-500 dark:text-gray-400 px-4 py-2" style="white-space: pre-wrap">
         {{ activity?.description }}
