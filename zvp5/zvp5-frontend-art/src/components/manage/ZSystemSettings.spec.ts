@@ -312,6 +312,37 @@ describe('设置页', () => {
     expect(buttonByText(wrapper, 'manage.settings.save').attributes('disabled')).toBeDefined()
   })
 
+  it('float 设置回填到数字控件，原值不会被标成待保存', async () => {
+    vi.mocked(listSettings).mockResolvedValue({
+      items: [
+        {
+          key: 'ai.context_compact_ratio',
+          value: 0.7,
+          type: 'float',
+          group: 'ai',
+          label: '上下文压缩阈值',
+          description: '0~1 的小数',
+          min: null,
+          max: null,
+          options: null,
+          updated_at: null,
+          updated_by: null
+        }
+      ],
+      defaults: { 'ai.context_compact_ratio': 0.8 }
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = wrapper.findAll('.setting-row').find((item) => item.text().includes('上下文压缩阈值'))
+    expect(row).toBeDefined()
+    const input = row!.find('.el-input-number-stub')
+    expect((input.element as HTMLInputElement).value).toBe('0.7')
+    expect(wrapper.text()).not.toContain('manage.settings.pending')
+    expect(buttonByText(wrapper, 'manage.settings.save').attributes('disabled')).toBeDefined()
+  })
+
   it('改了值才出现待保存标记，并解除保存按钮的禁用', async () => {
     const wrapper = mountPage()
     await flushPromises()

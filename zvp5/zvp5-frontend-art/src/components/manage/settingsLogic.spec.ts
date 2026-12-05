@@ -54,8 +54,9 @@ function makeItem(overrides: Partial<SystemSettingItem> = {}): SystemSettingItem
 }
 
 describe('类型 → 控件分支', () => {
-  it('int 用数字控件，bool 用开关，str 用文本框', () => {
+  it('int / float 用数字控件，bool 用开关，str 用文本框', () => {
     expect(resolveControlKind(makeItem({ type: 'int' }))).toBe('number')
+    expect(resolveControlKind(makeItem({ type: 'float' }))).toBe('number')
     expect(resolveControlKind(makeItem({ type: 'bool' }))).toBe('switch')
     expect(resolveControlKind(makeItem({ type: 'str' }))).toBe('text')
     expect(resolveControlKind(makeItem({ type: 'text' }))).toBe('text')
@@ -92,6 +93,20 @@ describe('草稿与存储值的互转', () => {
     const draft = draftFromValue(item, 60)
     expect(draft).toBe(60)
     expect(storedFromDraft(item, draft)).toBe(60)
+  })
+
+  it('float 的草稿保持数字，回填后不会因字符串化被误判为改动', () => {
+    const item = makeItem({
+      key: 'ai.context_compact_ratio',
+      type: 'float',
+      value: 0.7,
+      min: null,
+      max: null
+    })
+    const draft = draftFromValue(item, item.value)
+    expect(draft).toBe(0.7)
+    expect(storedFromDraft(item, draft)).toBe(0.7)
+    expect(computeChanges([item], { [item.key]: draft })).toEqual([])
   })
 
   it('list 的草稿是字符串数组', () => {

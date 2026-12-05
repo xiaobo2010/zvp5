@@ -919,6 +919,12 @@ html.dark {
   background: var(--yg-art-accent-soft);
 }
 
+.yg-glass-nav__item .el-icon {
+  width: 22px;
+  height: 22px;
+  font-size: 22px;
+}
+
 .yg-glass-nav__indicator {
   display: none;
 }

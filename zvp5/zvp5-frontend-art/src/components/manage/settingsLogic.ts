@@ -101,6 +101,7 @@ function toStringList(value: unknown): string[] {
 export function resolveControlKind(item: SystemSettingItem): SettingControlKind {
   switch (item.type) {
     case 'int':
+    case 'float':
       return 'number'
     case 'bool':
       return 'switch'

@@ -192,6 +192,10 @@ function updateNumber(item: SystemSettingItem, value: number | undefined) {
   drafts[item.key] = typeof value === 'number' && Number.isFinite(value) ? value : (item.min ?? 0)
 }
 
+function isNumberControl(item: SystemSettingItem): boolean {
+  return resolveControlKind(item) === 'number'
+}
+
 function updateBool(item: SystemSettingItem, value: boolean | string | number) {
   drafts[item.key] = value === true || value === 'true' || value === 1
 }
@@ -497,7 +501,7 @@ onMounted(() => {
               </ElTooltip>
             </div>
             <p v-if="item.description" class="setting-row__desc">{{ item.description }}</p>
-            <p v-if="item.type === 'int' && (item.min !== null || item.max !== null)" class="setting-row__hint">
+            <p v-if="isNumberControl(item) && (item.min !== null || item.max !== null)" class="setting-row__hint">
               {{ t('manage.settings.range', { min: item.min ?? '—', max: item.max ?? '—' }) }}
             </p>
             <p v-if="item.type === 'text' && item.max !== null" class="setting-row__hint">
@@ -506,12 +510,14 @@ onMounted(() => {
           </div>
 
           <div class="setting-row__control">
-            <!-- int -->
+            <!-- int / float -->
             <ElInputNumber
-              v-if="item.type === 'int'"
+              v-if="isNumberControl(item)"
               :model-value="numberValue(item)"
               :min="item.min ?? undefined"
               :max="item.max ?? undefined"
+              :precision="item.type === 'float' ? 6 : undefined"
+              :step="item.type === 'float' ? 0.01 : 1"
               :size="controlSize"
               class="w-full"
               @update:model-value="(value: number | undefined) => updateNumber(item, value)"
