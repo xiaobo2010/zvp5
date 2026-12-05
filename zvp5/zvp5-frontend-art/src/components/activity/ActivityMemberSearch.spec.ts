@@ -1,7 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createI18n } from 'vue-i18n'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ActivityMemberSearch from './ActivityMemberSearch.vue'
+import { zhCN as activityMessages } from '@/i18n/locales/activity'
 
 const mocks = vi.hoisted(() => ({
   users: vi.fn(),
@@ -20,7 +22,6 @@ vi.mock('@/api', () => ({
 vi.mock('@/stores/user', () => ({
   useUserStore: () => ({ isLogin: true, _id: 'manager', position: ['department'] })
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/tags/ZActivityMode.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/utils/errorMessage', () => ({ resolveErrorMessage: () => '请求失败' }))
 vi.mock('element-plus/es/components/message-box/index.mjs', () => ({
@@ -55,22 +56,40 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
     size: 2
   })
   mocks.records.mockImplementation(async (member: string, page: number) => {
-    if (member === 'student-2') return { activities: [record('活动乙', member)], total: 1 }
+    if (member === 'student-2') {
+      return {
+        activities: [
+          record('活动乙', member),
+          ...Array.from({ length: 7 }, (_, index) => record(`活动乙 ${index}`, member))
+        ],
+        total: 8
+      }
+    }
     return {
       activities:
         page === 1
-          ? Array.from({ length: 15 }, (_, index) => record(`活动甲 ${index}`, member))
-          : [record('更多活动甲', member)],
-      total: 16
+          ? Array.from({ length: 8 }, (_, index) => record(`活动甲 ${index}`, member))
+          : [record('不应读取的下一页', member)],
+      total: 8
     }
   })
   mocks.confirm.mockResolvedValue(undefined)
   const wrapper = mount(ActivityMemberSearch, {
-    props: { account: 'manager', keyword: '小林' },
-    global: { plugins: [router], stubs: { ZActivityMode: true } }
+    props: { account: 'manager', keyword: '小林', scope: { tab: 'campus' } },
+    global: {
+      plugins: [
+        router,
+        createI18n({
+          legacy: false,
+          locale: 'zh-CN',
+          messages: { 'zh-CN': { activity: activityMessages } }
+        })
+      ],
+      stubs: { ZActivityMode: true }
+    }
   })
   await flushPromises()
-  expect(mocks.users).toHaveBeenCalledWith(1, 8, '小林')
+  expect(mocks.users).toHaveBeenCalledWith(1, 16, '小林', '', expect.any(AbortSignal))
   expect(wrapper.findAll('th').map((cell) => cell.text())).toEqual([
     '活动名称',
     '学号',
@@ -81,13 +100,10 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
   ])
   expect(wrapper.text()).toContain('0001')
   expect(wrapper.text()).toContain('0002')
-  await wrapper
-    .findAll('button')
-    .find((button) => button.text().includes('查看更多记录'))
-    ?.trigger('click')
-  await flushPromises()
-  expect(mocks.records).toHaveBeenCalledWith('student-1', 2, 15)
-  expect(wrapper.text()).toContain('更多活动甲')
+  expect(wrapper.findAll('tbody tr')).toHaveLength(12)
+  expect(wrapper.text()).toContain('已显示前 12 条')
+  expect(wrapper.text()).not.toContain('下一页')
+  expect(mocks.records.mock.calls.every(([, page]) => page === 1)).toBe(true)
 
   const lastRow = wrapper.findAll('tbody tr').find((row) => row.text().includes('活动乙'))!
   await lastRow
@@ -107,6 +123,6 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
     ?.trigger('click')
   await flushPromises()
   expect(mocks.remove).toHaveBeenCalledWith('record-活动乙', '活动乙', 'manager')
-  expect(wrapper.text()).not.toContain('活动乙')
+  expect(wrapper.findAll('.activity-title').map((link) => link.text())).not.toContain('活动乙›')
   wrapper.unmount()
 })

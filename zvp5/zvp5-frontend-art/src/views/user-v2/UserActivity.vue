@@ -3,8 +3,9 @@ import ArtHeader from '@/components/art/ArtHeader.vue'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
 import { Search } from '@element-plus/icons-vue'
-import { computed, watch, defineAsyncComponent, ref } from 'vue'
+import { computed, watch, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useDebounceFn } from '@vueuse/core'
 import { ZActivityList } from '@/components'
 import { useHeaderStore } from '@/stores/header'
 import { useI18n } from 'vue-i18n'
@@ -13,9 +14,15 @@ import { useUserStore } from '@/stores/user'
 import { hasRegisterRole } from '@/views/activity/registerAccess'
 import { readRecentActivities } from '@/utils/recentActivities'
 import dayjs from '@/plugins/dayjs'
+import {
+  normalizeActivityQuery,
+  searchActivityTitles,
+  type ActivitySearchScope
+} from '@/components/activity/searchActivities'
+import { resolveErrorMessage } from '@/utils/errorMessage'
 
-const ActivityMemberSearch = defineAsyncComponent(
-  () => import('@/components/activity/ActivityMemberSearch.vue')
+const ActivityMemberSearch = defineAsyncComponent(() =>
+  import('@/components/activity/ActivityMemberSearch.vue').then((module) => module.default)
 )
 
 const header = useHeaderStore()
@@ -40,31 +47,40 @@ const tab = computed(() => {
 const legacyMemberQuery = computed(() =>
   canManage.value && typeof route.query.member === 'string' ? route.query.member.trim() : ''
 )
-const keyword = computed(
-  () =>
-    legacyMemberQuery.value ||
-    (typeof route.query.search === 'string' ? route.query.search.trim() : '')
+const keyword = computed(() =>
+  normalizeActivityQuery(
+    legacyMemberQuery.value || (typeof route.query.search === 'string' ? route.query.search : '')
+  )
 )
 const input = ref(keyword.value)
-watch(keyword, (value) => (input.value = value))
-
-const searchKind = computed(() => {
-  if (!canManage.value) return 'activity'
-  if (legacyMemberQuery.value || /^[0-9]+$/.test(keyword.value)) return 'member'
-  if (/^[\p{Script=Han}·]{1,4}$/u.test(keyword.value)) return 'both'
-  return 'activity'
+watch(keyword, (value) => {
+  if (normalizeActivityQuery(input.value) !== value) input.value = value
 })
-const listRole = computed(() =>
-  tab.value === 'recent' ? (keyword.value ? 'campus' : undefined) : tab.value
-)
 const recent = computed(() => {
   if (tab.value !== 'recent') return []
   // Re-read history when this account enters the recent tab.
   return readRecentActivities(user._id)
 })
+const scope = computed<ActivitySearchScope>(() => {
+  switch (tab.value) {
+    case 'recent':
+      return { tab: 'recent', activities: recent.value }
+    case 'mine':
+      return { tab: 'mine', account: user._id }
+    case 'class':
+      return { tab: 'class', classId: user.class_id ?? '' }
+    case 'campus':
+      return { tab: 'campus' }
+  }
+})
 const panes = computed(() =>
   [
-    { value: 'recent', label: '近期访问', icon: History, show: canManage.value },
+    {
+      value: 'recent',
+      label: t('activity.view.panels.recent.short'),
+      icon: History,
+      show: canManage.value
+    },
     { value: 'mine', label: t('activity.view.panels.mine.short'), icon: User, show: true },
     {
       value: 'class',
@@ -80,22 +96,78 @@ const panes = computed(() =>
     }
   ].filter((pane) => pane.show)
 )
+const selectedTab = computed(() => t(`activity.view.panels.${tab.value}.short`))
+const placeholder = computed(() =>
+  t(canManage.value ? 'activity.search.managerPlaceholder' : 'activity.search.activityPlaceholder')
+)
+const titleResults = ref<Awaited<ReturnType<typeof searchActivityTitles>>>()
+const titleLoading = ref(false)
+const titleError = ref('')
+const retryTitle = ref(0)
+
+watch(
+  [keyword, scope, () => user._id, retryTitle],
+  async ([query, currentScope], _, onCleanup) => {
+    titleResults.value = undefined
+    titleError.value = ''
+    titleLoading.value = Boolean(query)
+    if (!query) return
+    const request = new AbortController()
+    onCleanup(() => request.abort())
+    try {
+      const result = await searchActivityTitles(currentScope, query, request.signal)
+      if (!request.signal.aborted) titleResults.value = result
+    } catch (error) {
+      if (!request.signal.aborted)
+        titleError.value = resolveErrorMessage(error, 'activity.search.failed')
+    } finally {
+      if (!request.signal.aborted) titleLoading.value = false
+    }
+  },
+  { immediate: true }
+)
 
 watch(
   () => route.path,
   () => header.setHeader(t('nav.activity'))
 )
 
-function moveTo(mode: string) {
-  void router.replace({ name: 'activity-mode', params: { mode } })
+function searchQuery() {
+  const { member: _member, search: _search, page: _page, ...rest } = route.query
+  const search = normalizeActivityQuery(input.value)
+  return search ? { ...rest, search } : rest
 }
 
-function submitSearch() {
-  const search = input.value.normalize('NFKC').trim()
-  input.value = search
-  if (search === keyword.value && route.query.member === undefined) return
-  void router.replace({ query: search ? { search } : {} })
+function moveTo(mode: string) {
+  if (mode === tab.value) return
+  debouncedSearch.cancel()
+  void router.replace({ name: 'activity-mode', params: { mode }, query: searchQuery() })
 }
+
+const composing = ref(false)
+function submitSearch() {
+  if (composing.value) return
+  debouncedSearch.cancel()
+  if (normalizeActivityQuery(input.value) === keyword.value && route.query.member === undefined)
+    return
+  void router.replace({ query: searchQuery() })
+}
+
+const debouncedSearch = useDebounceFn(submitSearch, 300)
+function scheduleSearch() {
+  if (composing.value) return
+  if (normalizeActivityQuery(input.value)) void debouncedSearch()
+  else submitSearch()
+}
+function finishComposition() {
+  composing.value = false
+}
+function startComposition() {
+  composing.value = true
+  debouncedSearch.cancel()
+}
+watch([input, composing], scheduleSearch)
+onBeforeUnmount(debouncedSearch.cancel)
 </script>
 
 <template>
@@ -103,7 +175,7 @@ function submitSearch() {
     <ArtHeader catalogue="02" eyebrow="Activity" :title="t('nav.activity')" />
 
     <div class="activity-toolbar">
-      <nav class="phx-tabs" aria-label="义工活动范围">
+      <nav class="phx-tabs" :aria-label="t('activity.search.scopeLabel')">
         <button
           v-for="pane in panes"
           :key="pane.value"
@@ -126,53 +198,94 @@ function submitSearch() {
       >
         <ElInput
           v-model="input"
-          :placeholder="canManage ? '搜索活动、姓名或学号' : '搜索活动名称'"
-          :aria-label="canManage ? '搜索活动、姓名或学号' : '搜索活动名称'"
+          :placeholder="placeholder"
+          :aria-label="placeholder"
           :prefix-icon="Search"
           :autofocus="route.query.member === ''"
           maxlength="64"
           clearable
+          @compositionstart="startComposition"
+          @compositionend="finishComposition"
           @clear="submitSearch"
         />
-        <button type="submit" class="yg-btn yg-btn--ghost">搜索</button>
+        <button type="submit" class="yg-btn yg-btn--ghost">
+          {{ t('activity.search.action') }}
+        </button>
         <p id="activity-search-scope" class="activity-search__scope">
-          活动搜索覆盖当前栏目的全部活动，不受当前页限制。
+          {{ t('activity.search.scope', { tab: selectedTab }) }}
         </p>
       </form>
     </div>
-    <ActivityMemberSearch
-      v-if="keyword && searchKind !== 'activity'"
-      :key="user._id"
-      :account="user._id"
-      :keyword="keyword"
-    />
-    <section v-if="tab === 'recent' && !keyword" class="yg-card recent-activities">
-      <p v-if="!recent.length">打开义工活动详情后，活动会显示在这里。</p>
+    <div v-if="keyword" class="activity-results">
+      <section class="yg-card recent-activities" aria-labelledby="activity-results-heading">
+        <h2 id="activity-results-heading">{{ t('activity.search.activities') }}</h2>
+        <p v-if="titleLoading" role="status">{{ t('activity.search.loading') }}</p>
+        <p v-else-if="titleError" role="alert">
+          {{ titleError }}
+          <button type="button" class="yg-btn yg-btn--ghost" @click="retryTitle++">
+            {{ t('activity.view.retry') }}
+          </button>
+        </p>
+        <p v-else-if="!titleResults?.activities.length">{{ t('activity.search.noActivities') }}</p>
+        <template v-else>
+          <ul>
+            <li v-for="activity in titleResults.activities" :key="activity.id">
+              <RouterLink
+                class="recent-entry"
+                :to="{
+                  name: 'activity-view',
+                  params: { id: activity.id },
+                  query: activity.session ? { session: activity.session } : {}
+                }"
+              >
+                <span class="recent-name">{{ activity.name }}</span>
+                <time
+                  v-if="activity.visitedAt"
+                  :datetime="new Date(activity.visitedAt).toISOString()"
+                >
+                  {{ dayjs(activity.visitedAt).format('YYYY-MM-DD HH:mm') }}
+                </time>
+                <span aria-hidden="true">›</span>
+              </RouterLink>
+            </li>
+          </ul>
+          <p v-if="titleResults.more" role="status">
+            {{ t('activity.search.refine', { count: titleResults.activities.length }) }}
+          </p>
+        </template>
+      </section>
+      <ActivityMemberSearch
+        v-if="canManage"
+        :key="user._id"
+        :account="user._id"
+        :keyword="keyword"
+        :scope="scope"
+      />
+    </div>
+    <section v-else-if="tab === 'recent'" class="yg-card recent-activities">
+      <p v-if="!recent.length">{{ t('activity.view.panels.recent.empty') }}</p>
       <ul v-else>
         <li v-for="activity in recent" :key="activity.id">
-          <button
-            type="button"
+          <RouterLink
             class="recent-entry"
-            @click="router.push({ name: 'activity-view', params: { id: activity.id } })"
+            :to="{ name: 'activity-view', params: { id: activity.id } }"
           >
             <span class="recent-name">{{ activity.name }}</span>
             <time :datetime="new Date(activity.visitedAt).toISOString()">
               {{ dayjs(activity.visitedAt).format('YYYY-MM-DD HH:mm') }}
             </time>
             <span aria-hidden="true">›</span>
-          </button>
+          </RouterLink>
         </li>
       </ul>
     </section>
     <ZActivityList
-      v-else-if="listRole && searchKind !== 'member'"
-      :key="JSON.stringify([listRole, keyword, user._id])"
+      v-else
+      :key="JSON.stringify([tab, user._id, user.class_id])"
       class="phx-list"
-      :role="listRole"
+      :role="tab"
       external-search
-    >
-      <template v-if="keyword" #title>活动名称</template>
-    </ZActivityList>
+    />
   </div>
 </template>
 
@@ -181,8 +294,6 @@ function submitSearch() {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-.activity-toolbar {
   flex-wrap: wrap;
   justify-content: space-between;
   margin-block-end: 0.75rem;
@@ -209,6 +320,19 @@ function submitSearch() {
 .recent-activities {
   padding: 1rem;
 }
+.activity-results {
+  display: grid;
+  gap: 0.75rem;
+}
+.recent-activities h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.recent-activities p {
+  margin: 0.5rem 0 0;
+  color: var(--yg-text-secondary);
+}
 .recent-activities ul {
   margin: 0;
   padding: 0;
@@ -228,6 +352,7 @@ function submitSearch() {
   background: transparent;
   color: inherit;
   text-align: left;
+  text-decoration: none;
   font: inherit;
   cursor: pointer;
 }

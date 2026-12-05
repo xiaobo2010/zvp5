@@ -211,6 +211,7 @@ watch(search, debouncedRefresh)
           <ElInput
             v-model="search"
             :placeholder="t('activity.member.dialog.search')"
+            :aria-label="t('activity.member.dialog.search')"
             :prefix-icon="Search"
             clearable
             size="small"
@@ -225,6 +226,7 @@ watch(search, debouncedRefresh)
         v-if="mode !== 'inline'"
         v-model="search"
         :placeholder="t('activity.member.dialog.search')"
+        :aria-label="t('activity.member.dialog.search')"
         :prefix-icon="Search"
         clearable
         size="small"

@@ -8,10 +8,13 @@ async function getClassActivities(
   search: string = '',
   classid: string = '',
   sort: string = '_id',
-  asc: boolean = false
+  asc: boolean = false,
+  signal?: AbortSignal
 ) {
   return (
     await axios(`/v1/groups/${classid}/activities`, {
+      signal,
+      suppressErrorToast: Boolean(signal),
       params: {
         page,
         perpage,
@@ -70,11 +73,14 @@ async function getAllActivitiesV3(
   size: number = 10,
   query: string = '',
   type: string = '',
-  status: string = ''
+  status: string = '',
+  signal?: AbortSignal
 ) {
   return (
     await axios('/v1/activities', {
       method: 'GET',
+      signal,
+      suppressErrorToast: Boolean(signal),
       params: {
         page,
         size,
@@ -107,8 +113,9 @@ const exports = {
     query: string = '',
     classid: string = '',
     sortField: string = '_id',
-    ascending: boolean = false
-  ) => getClassActivities(page, perpage, query, classid, sortField, ascending),
+    ascending: boolean = false,
+    signal?: AbortSignal
+  ) => getClassActivities(page, perpage, query, classid, sortField, ascending, signal),
   mine,
   single: (id: string) => getActivity(id)
 }

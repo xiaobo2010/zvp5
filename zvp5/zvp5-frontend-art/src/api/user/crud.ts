@@ -55,10 +55,13 @@ async function getUsersV2(
   page: number = 1,
   size: number = 10,
   query: string = '',
-  role: string = ''
+  role: string = '',
+  signal?: AbortSignal
 ) {
   const result = (
     await axios('/v1/users', {
+      signal,
+      suppressErrorToast: Boolean(signal),
       params: { page, size, query, role }
     })
   ).data as { data: User[]; total: number }

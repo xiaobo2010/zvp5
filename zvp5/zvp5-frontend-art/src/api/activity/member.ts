@@ -1,6 +1,7 @@
 import axios from '@/plugins/axios'
 import { temporaryToken } from '@/plugins/short-token'
 import type { ActivityMember, NewActivityMember } from '@/../types/v2'
+import type { User } from '@/../types'
 
 /**
  * 批量新增活动成员。
@@ -75,7 +76,7 @@ export async function reads_v3(
   page: number,
   size: number,
   query: string,
-  options: { timeout?: number; fresh?: boolean } = {}
+  options: { timeout?: number; fresh?: boolean; signal?: AbortSignal } = {}
 ) {
   return (
     await axios(`/v1/activities/${aid}/members`, {
@@ -86,10 +87,15 @@ export async function reads_v3(
         query
       },
       timeout: options.timeout,
-      ...(options.fresh && { freshRead: true, suppressErrorToast: true })
+      signal: options.signal,
+      ...(options.fresh && { freshRead: true }),
+      suppressErrorToast: Boolean(options.fresh || options.signal)
     })
   ).data as {
-    members: (ActivityMember & { member_name: string })[]
+    members: (ActivityMember & {
+      member_name: string
+      user?: (Pick<User, 'name'> & { id: string | number }) | null
+    })[]
     total: number
   }
 }

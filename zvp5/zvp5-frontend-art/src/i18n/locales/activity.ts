@@ -310,6 +310,7 @@ export const zhCN = {
     class: '班级',
     dialog: {
       title: '{name}的成员列表',
+      search: '搜索姓名或学号',
       actions: {
         name: '操作',
         add: '添加',
@@ -357,6 +358,10 @@ export const zhCN = {
     retry: '重试',
     myDurationLoadFailed: '我的时长加载失败，请稍后重试',
     panels: {
+      recent: {
+        short: '近期访问',
+        empty: '打开义工活动详情后，活动会显示在这里。'
+      },
       mine: {
         name: '我的义工',
         short: '我的'
@@ -370,6 +375,27 @@ export const zhCN = {
         short: '全部'
       }
     }
+  },
+  search: {
+    action: '搜索',
+    scopeLabel: '义工活动范围',
+    scope: '当前搜索范围为「{tab}」的全部活动。',
+    activityPlaceholder: '搜索活动名称',
+    managerPlaceholder: '搜索活动名称、姓名或学号',
+    activities: '活动名称',
+    members: '成员登记',
+    studentId: '学号',
+    loading: '正在搜索…',
+    noActivities: '当前范围内没有匹配的活动名称。',
+    noMembers: '当前范围内没有匹配的成员登记。',
+    refine: '结果较多，已显示前 {count} 条。请输入更完整的关键词。',
+    refinePeople: '匹配的人员较多，请输入更完整的姓名或学号。',
+    failed: '搜索失败，请重试。',
+    hours: '{value} 小时',
+    durationLabel: '时长（小时）',
+    invalidDuration: '请输入大于 0 且不超过 30 的时长。',
+    editDuration: '修改时长',
+    save: '保存'
   },
   export: {
     name: '导出',

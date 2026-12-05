@@ -9,11 +9,14 @@ async function getUserActivities(
   perpage: number = 10,
   search: string = '',
   sort: string = '_id',
-  ascending: boolean = false
+  ascending: boolean = false,
+  signal?: AbortSignal
 ) {
   return (
     await axios(`/v1/users/${id}/activities`, {
       method: 'get',
+      signal,
+      suppressErrorToast: Boolean(signal),
       params: {
         page,
         perpage,
