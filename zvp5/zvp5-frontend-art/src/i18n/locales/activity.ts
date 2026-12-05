@@ -11,6 +11,37 @@ export const zhCN = {
     merge: '合并',
     upload: '上传'
   },
+  createGuide: {
+    selectSource: '请先选择义工来源',
+    materials: '请确保已提交相关纸质材料并由团委审核通过。',
+    onCampusOnly: '仅可计入校内义工。',
+    offCampusOnly: '仅可计入校外义工。',
+    socialOnly: '仅可计入社会实践。',
+    hybrid: '可按个人选择计入模式。'
+  },
+  attachmentUpload: {
+    label: '义工单照片',
+    empty: '尚未上传照片',
+    camera: '拍照',
+    gallery: '相册',
+    continueCamera: '继续拍照',
+    chooseGallery: '从相册选择',
+    previewAlt: '附件预览',
+    noPreview: '无预览',
+    uploading: '上传中…',
+    uploadFailed: '上传失败',
+    loadFailed: '加载失败',
+    maxReached: '最多上传 {max} 张照片',
+    ocrCancelled: '未验证密码，已取消识别',
+    uploadCancelled: '未验证密码，已取消本次上传',
+    noFile: '未选择文件',
+    noUploadResult: '服务端未返回上传结果',
+    previewFailed: '预览加载失败',
+    ocrPending: '待识别',
+    ocrProcessing: '识别中',
+    ocrDone: '已识别',
+    ocrFailed: '识别失败'
+  },
   mode: {
     'on-campus': {
       name: '校内义工',
@@ -237,6 +268,19 @@ export const zhCN = {
     cancelAction: '取消',
     deleteAction: '删除',
     ocrAction: 'OCR 识别',
+    ocrVerifyReason: 'OCR 操作需要验证当前账号密码',
+    noVerificationToken: '未取得验证凭证',
+    ocrVerifyCancelled: '未验证密码，已取消本次识别',
+    uploadingImage: '上传图片…',
+    ocrQueued: '已加入 OCR 队列…',
+    ocrRecognizing: 'OCR 识别中…',
+    waitingOcr: '等待 OCR 结果…',
+    preparingUpload: '准备上传…',
+    reverifyOcr: '请重新验证密码后使用 OCR',
+    preparingRerun: '准备重新识别…',
+    columnDurationShort: '时长',
+    columnModeShort: '模式',
+    columnNoteShort: '备注',
     // —— OCR 结果确认（图片框选 + 文字校对 + 换引擎重识别）——
     ocrEngineLabel: '识别引擎',
     ocrAutoOption: '自动（按站点优先级回退）',
@@ -281,6 +325,41 @@ export const zhCN = {
     noticeOcrDesc:
       '仅支持 JPG / PNG / WebP，单张不超过 15MB。识别文本会在本地拆行并用 index.db 校正，提交前请逐行复核。'
   },
+  batchRegister: {
+    title: '批量登记',
+    addRow: '添加一行',
+    import: '导入表格',
+    refreshStudents: '刷新学生名单',
+    readingStudents: '正在读取学生名单…',
+    studentsEmpty: '学生名单为空，请刷新后再提交。',
+    pasteTitle: '粘贴名单',
+    pasteHint: '从表格复制学号、姓名和时长（小时）。',
+    readList: '读入名单',
+    savedSummary: '已登记 {saved} 条，{pending} 行需处理。',
+    rowNumber: '行号',
+    studentId: '学号',
+    name: '姓名',
+    durationHours: '时长（小时）',
+    mode: '计时类型',
+    issue: '问题',
+    actions: '操作',
+    rowStudentAria: '第 {row} 行学号',
+    rowNameAria: '第 {row} 行姓名',
+    rowMatchAria: '第 {row} 行匹配学生',
+    chooseStudent: '选择学生',
+    rowDurationAria: '第 {row} 行时长',
+    rowModeAria: '第 {row} 行计时类型',
+    deleteRow: '删除行',
+    close: '关闭',
+    submit: '提交登记',
+    invalidDuration: '请输入有效的时长。',
+    durationRange: '时长必须大于 0 且不超过 25 小时。',
+    modeMismatch: '计时类型与活动不匹配。',
+    duplicate: '名单中同一成员及计时类型重复。',
+    emptyImport: '没有可导入的名单。',
+    readFileFailed: '无法读取该文件。',
+    forbidden: '当前账号或活动状态不允许登记。'
+  },
   special: {
     classify: {
       name: '分类',
@@ -299,6 +378,11 @@ export const zhCN = {
   analysis: {
     pendingNote: '本页有 {count} 项审核中的时长尚未计入累计时长，审核通过后会计入。',
     pendingTip: '审核中的时长尚未计入累计时长，审核通过后会计入。',
+    summary: '共 {count} 项 · 累计 {duration} 小时',
+    noRecordsForMode: '{mode}暂无记录',
+    noRecords: '当前类型暂无记录',
+    refresh: '刷新明细',
+    loadFailed: '明细加载失败，请稍后重试',
     action: 'AI 分析',
     title: '活动分析',
     hint: '参考内容含活动标识、基本信息与聚合统计，不含成员名单',
@@ -308,6 +392,7 @@ export const zhCN = {
     name: '姓名',
     status: '状态',
     class: '班级',
+    batchRegister: '批量登记',
     dialog: {
       title: '{name}的成员列表',
       search: '搜索姓名或学号',
@@ -354,6 +439,10 @@ export const zhCN = {
     }
   },
   view: {
+    title: '义工活动',
+    subtitle: '查看你参与的、班级的与全校的义工活动；状态与时长以平台记录为准。',
+    scopeAria: '义工活动范围',
+    modeAria: '义工类型切换',
     loadFailed: '义工详情加载失败，请重试',
     retry: '重试',
     myDurationLoadFailed: '我的时长加载失败，请稍后重试',
@@ -375,6 +464,10 @@ export const zhCN = {
         short: '全部'
       }
     }
+  },
+  list: {
+    searchAllPlaceholder: '搜索全部页',
+    searchAllAria: '搜索全部活动，不限当前页'
   },
   search: {
     action: '搜索',

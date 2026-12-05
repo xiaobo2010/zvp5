@@ -27,7 +27,12 @@ vi.mock('@/api', () => ({
 }))
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: pushMock }) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string) => (key === 'log.events.risk_alert' ? '风险告警' : key),
+    te: (key: string) => key === 'log.events.risk_alert'
+  })
+}))
 vi.mock('@/plugins/dayjs', () => ({
   default: Object.assign(() => ({ format: () => '2026-10-28' }), {
     unix: () => ({ format: () => '2026-10-28 10:00' })

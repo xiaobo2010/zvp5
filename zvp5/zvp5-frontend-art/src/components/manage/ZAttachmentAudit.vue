@@ -1199,7 +1199,7 @@ onBeforeUnmount(() => {
             <div class="flex flex-wrap items-center gap-1">
               <ElTag size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</ElTag>
               <ElTag size="small" :type="ocrStatusType(row.ocr_status)" effect="plain">
-                文字识别 {{ ocrStatusLabel(row.ocr_status) }}
+                {{ t('manage.attachments.ocrLabel') }} {{ ocrStatusLabel(row.ocr_status) }}
               </ElTag>
             </div>
           </template>
@@ -1357,7 +1357,9 @@ onBeforeUnmount(() => {
                 {{ t('manage.attachments.detail.meta.status') }}
               </span>
               <span class="attachment-audit__meta-value">
-                {{ statusLabel(detail?.status) }} · 文字识别 {{ ocrStatusLabel(detail?.ocr_status) }}
+                {{ statusLabel(detail?.status) }} ·
+                {{ t('manage.attachments.ocrLabel') }}
+                {{ ocrStatusLabel(detail?.ocr_status) }}
               </span>
               <span class="attachment-audit__meta-label">
                 {{ t('manage.attachments.detail.meta.createdAt') }}

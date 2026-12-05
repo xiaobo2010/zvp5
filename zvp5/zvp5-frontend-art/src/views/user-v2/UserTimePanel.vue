@@ -162,7 +162,7 @@ onBeforeUnmount(() => {
 async function getTime() {
   if (!user.value) return
   if (!canRead.value) {
-    error.value = '无权限查看该用户时长'
+    error.value = t('home.panels.time.noPermission')
     loading.value = false
     loaded.value = true
     return
@@ -182,7 +182,7 @@ async function getTime() {
     // 值未变化时 target 不会触发，手动刷新也要给一次扫光反馈
     animate()
   } catch {
-    error.value = '时长数据加载失败，请稍后重试'
+    error.value = t('home.panels.time.loadFailed')
   } finally {
     loading.value = false
     loaded.value = true
@@ -253,7 +253,12 @@ function getTickColor(tickIndex: number) {
 
 <template>
   <div class="phi-time">
-    <ElDialog v-model="reportPage" fullscreen destroy-on-close title="义工时长明细">
+    <ElDialog
+      v-model="reportPage"
+      fullscreen
+      destroy-on-close
+      :title="t('home.panels.time.detailTitle')"
+    >
       <ZDetailedAnalysis :id="user" mode="on-campus" :sums="sums" />
     </ElDialog>
 
@@ -271,30 +276,30 @@ function getTickColor(tickIndex: number) {
         </div>
 
         <div class="phi-time__total" aria-live="polite">
-          <span class="phi-time__total-label">总记录</span>
+          <span class="phi-time__total-label">{{ t('home.panels.time.total') }}</span>
           <span class="phi-time__total-value"> {{ totalText }}<small>H</small> </span>
         </div>
 
         <div class="phi-time__tools">
           <ElButton
             class="phi-time__tool"
-            aria-label="查看时长明细"
-            title="查看时长明细"
+            :aria-label="t('home.panels.time.details')"
+            :title="t('home.panels.time.details')"
             @click="reportPage = true"
           >
             <ElIcon><DataAnalysis /></ElIcon>
-            <span>明细</span>
+            <span>{{ t('common.details') }}</span>
           </ElButton>
           <ElButton
             class="phi-time__tool"
             :loading="loading"
             :disabled="loading"
-            aria-label="刷新时长"
-            title="刷新时长"
+            :aria-label="t('home.panels.time.refresh')"
+            :title="t('home.panels.time.refresh')"
             @click="getTime"
           >
             <ElIcon v-if="!loading"><Refresh /></ElIcon>
-            <span>刷新</span>
+            <span>{{ t('common.refresh') }}</span>
           </ElButton>
         </div>
       </header>
@@ -302,7 +307,9 @@ function getTickColor(tickIndex: number) {
       <div v-if="error && !loading" class="phi-time__state" role="alert">
         <span class="phi-time__state-code" aria-hidden="true">ERR</span>
         <p>{{ error }}</p>
-        <ElButton v-if="canRead" class="phi-time__tool" @click="getTime">重新加载</ElButton>
+        <ElButton v-if="canRead" class="phi-time__tool" @click="getTime">
+          {{ t('common.reload') }}
+        </ElButton>
       </div>
 
       <div v-else-if="showSkeleton" class="phi-time__grid" aria-busy="true">
@@ -327,7 +334,9 @@ function getTickColor(tickIndex: number) {
               <b>{{ cell.name }}</b>
               <small aria-hidden="true">{{ cell.code }}</small>
             </span>
-            <span v-if="cell.bonus > 0" class="phi-time__bonus">折算 +{{ cell.bonus }}</span>
+            <span v-if="cell.bonus > 0" class="phi-time__bonus">
+              {{ t('home.panels.time.computedBonus') }} +{{ cell.bonus }}
+            </span>
           </div>
 
           <p class="phi-time__value">
@@ -343,16 +352,22 @@ function getTickColor(tickIndex: number) {
               <small>H</small>
             </span>
             <span class="phi-time__sr">
-              {{ cell.name }} {{ cell.real }} {{ t('home.panels.time.unit') }}，标准
-              {{ cell.standard }} {{ t('home.panels.time.unit') }}，{{ cell.gapLabel }}
-              {{ cell.gap }} {{ t('home.panels.time.unit') }}
+              {{
+                t('home.panels.time.srSummary', {
+                  name: cell.name,
+                  real: cell.real,
+                  standard: cell.standard,
+                  gapLabel: cell.gapLabel,
+                  gap: cell.gap
+                })
+              }}
             </span>
           </p>
 
           <div
             class="phi-time__ticks"
             role="progressbar"
-            :aria-label="`${cell.name}完成度`"
+            :aria-label="t('home.panels.time.completionAria', { name: cell.name })"
             aria-valuemin="0"
             aria-valuemax="100"
             :aria-valuenow="Math.min(cell.percent, 100)"
@@ -374,11 +389,11 @@ function getTickColor(tickIndex: number) {
 
           <dl class="phi-time__meta">
             <div>
-              <dt>标准</dt>
+              <dt>{{ t('common.standard') }}</dt>
               <dd>{{ cell.standard }}<small>H</small></dd>
             </div>
             <div>
-              <dt>进度</dt>
+              <dt>{{ t('common.progress') }}</dt>
               <dd>{{ cell.percent }}<small>%</small></dd>
             </div>
           </dl>
@@ -386,8 +401,7 @@ function getTickColor(tickIndex: number) {
       </div>
 
       <p v-if="hasBonus && !error" class="phi-time__note">
-        已按互补规则折算：校内超出 25 小时部分按 1/3 计入校外，校外超出 15 小时部分按 1/2
-        计入校内。总记录为三项原始时长之和。
+        {{ t('home.panels.time.bonusNote') }}
       </p>
     </section>
   </div>

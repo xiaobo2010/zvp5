@@ -61,6 +61,8 @@ export const zhCN = {
     },
     userList: {
       checkPasswordPrompt: '查看密码修改情况',
+      exportNameAll: '全校学生名单',
+      exportNameGroup: '{name}学生名单',
       columns: {
         name: '姓名',
         id: '学号',
@@ -81,6 +83,7 @@ export const zhCN = {
     },
     timeList: {
       diff: '查看与达标所差时间',
+      onlyMismatchAria: '仅显示时长不符的成员',
       filled: '已完成',
       diffed: '还差 {time} 小时',
       loadFailed: '时长列表加载失败，请稍后重试'
@@ -110,6 +113,7 @@ export const zhCN = {
     }
   },
   personalPanel: {
+    description: '查看用户资料、活动记录与账号状态。',
     tabs: {
       info: '信息',
       activity: '义工',
@@ -132,6 +136,7 @@ export const zhCN = {
     modifiedNotification: '用户已修改',
     reloginNotice: '身份已修改：该用户需重新登录才能继续使用。',
     studentIdInvalid: '学号不能为空，且不超过 32 个字符',
+    primaryDevice: '主设备：{id}',
     roles: {
       title: '身份',
       student: '学生',
@@ -222,6 +227,10 @@ export const zhCN = {
   settings: {
     title: '系统设置',
     subtitle: '这里修改的参数保存后立即生效，不需要重启服务。',
+    forbidden: {
+      title: '无权查看系统设置',
+      desc: '只有管理员可以查看和修改系统设置。'
+    },
     reauthReason: '修改系统设置属于高危操作，请输入密码完成再认证。',
     refresh: '刷新',
     save: '保存改动',
@@ -582,6 +591,7 @@ export const zhCN = {
       devices: '设备封禁'
     },
     rule: {
+      builtin: '内置',
       columns: {
         name: '规则名称',
         trigger: '触发条件',
@@ -590,7 +600,6 @@ export const zhCN = {
         enabled: '启用',
         actions: '操作'
       },
-      builtin: '内置',
       triggerText: '{threshold} 次 / {window_hours} 小时',
       penaltyDay: '{days} 天',
       penaltyPermanent: '永久',
@@ -755,6 +764,7 @@ export const zhCN = {
   },
   attachments: {
     title: '附件管理',
+    ocrLabel: '文字识别',
     subtitle:
       '核查学生上传的附件：看原图与文字识别文本，再决定通过还是驳回。裁决与删除都会写进审计时间线。',
     refresh: '刷新',
@@ -883,6 +893,8 @@ export const zhCN = {
   },
   exports: {
     title: '导出数据',
+    dateFormat: 'YYYY 年 MM 月 DD 日',
+    exportName: '{range}数据导出',
     range: {
       label: '范围',
       start: '开始日期',

@@ -200,10 +200,10 @@ async function startOcr(item: DisplayItem, silentError = false) {
   try {
     await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
   } catch {
-    item.ocr = { status: 'failed', error: '未验证密码，已取消识别' }
+    item.ocr = { status: 'failed', error: t('activity.attachmentUpload.ocrCancelled') }
     if (!silentError) {
       ElMessage({
-        message: '未验证密码，已取消识别',
+        message: t('activity.attachmentUpload.ocrCancelled'),
         type: 'warning',
         plain: true,
         grouping: true
@@ -398,7 +398,7 @@ async function openPicker(input: Ref<HTMLInputElement | undefined>) {
     await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
   } catch {
     ElMessage({
-      message: '未验证密码，已取消本次上传',
+      message: t('activity.attachmentUpload.uploadCancelled'),
       type: 'warning',
       plain: true,
       grouping: true
@@ -414,7 +414,7 @@ async function onInputChange(evt: Event, source: 'camera' | 'gallery') {
   target.value = ''
   if (selected.length === 0) {
     ElMessage({
-      message: '未选择文件',
+      message: t('activity.attachmentUpload.noFile'),
       type: 'warning',
       plain: true,
       grouping: true
@@ -428,7 +428,7 @@ async function uploadFiles(fileList: FileList | File[]) {
   const available = Math.max(0, props.max - items.value.length)
   if (available === 0) {
     ElMessage({
-      message: `最多上传 ${props.max} 张照片`,
+      message: t('activity.attachmentUpload.maxReached', { max: props.max }),
       type: 'warning',
       plain: true,
       grouping: true
@@ -479,7 +479,7 @@ async function uploadSingle(file: File, replaceIndex?: number) {
     )
     const result = results[0]
     if (!result) {
-      throw new Error('服务端未返回上传结果')
+      throw new Error(t('activity.attachmentUpload.noUploadResult'))
     }
     const uploaded = items.value[index]
     uploaded.oid = result._id
@@ -548,7 +548,7 @@ async function openPreview(item: DisplayItem) {
     } catch (err) {
       emit('error', err)
       ElMessage({
-        message: '预览加载失败',
+        message: t('activity.attachmentUpload.previewFailed'),
         type: 'error',
         plain: true,
         grouping: true
@@ -569,26 +569,26 @@ function closePreview() {
 }
 
 function statusText(item: DisplayItem): string {
-  if (item.status === 'loading') return '加载中…'
-  if (item.status === 'uploading') return '上传中…'
-  if (item.status === 'error') return '上传失败'
-  if (item.status === 'failed') return '加载失败'
+  if (item.status === 'loading') return t('common.loading')
+  if (item.status === 'uploading') return t('activity.attachmentUpload.uploading')
+  if (item.status === 'error') return t('activity.attachmentUpload.uploadFailed')
+  if (item.status === 'failed') return t('activity.attachmentUpload.loadFailed')
   const live = item.ocr?.status
   if (live === 'processing' || live === 'pending') return t('ai.ocr.running')
   if (live === 'done') return t('ai.ocr.done')
   if (live === 'failed') return t('ai.ocr.failed')
   const ocr = item.meta?.ocr_status
-  if (ocr === 'processing') return '识别中'
-  if (ocr === 'done') return '已识别'
-  if (ocr === 'failed') return '识别失败'
-  return '待识别'
+  if (ocr === 'processing') return t('activity.attachmentUpload.ocrProcessing')
+  if (ocr === 'done') return t('activity.attachmentUpload.ocrDone')
+  if (ocr === 'failed') return t('activity.attachmentUpload.ocrFailed')
+  return t('activity.attachmentUpload.ocrPending')
 }
 </script>
 
 <template>
   <div class="yg-upload yg-upload--picture yg-attachment-upload">
     <div class="flex items-center justify-between">
-      <span class="yg-text-sm yg-text-secondary">义工单照片</span>
+      <span class="yg-text-sm yg-text-secondary">{{ t('activity.attachmentUpload.label') }}</span>
       <span class="yg-text-xs yg-text-tertiary">{{ countText }}</span>
     </div>
 
@@ -597,13 +597,13 @@ function statusText(item: DisplayItem): string {
       <ElIcon class="yg-text-2xl yg-text-tertiary">
         <Picture />
       </ElIcon>
-      <p class="yg-text-sm yg-text-tertiary">尚未上传照片</p>
+      <p class="yg-text-sm yg-text-tertiary">{{ t('activity.attachmentUpload.empty') }}</p>
       <div v-if="canAdd" class="flex justify-center gap-3">
         <ElButton type="primary" plain @click="triggerCamera">
-          <ElIcon class="mr-1"><Camera /></ElIcon>拍照
+          <ElIcon class="mr-1"><Camera /></ElIcon>{{ t('activity.attachmentUpload.camera') }}
         </ElButton>
         <ElButton @click="triggerGallery">
-          <ElIcon class="mr-1"><Picture /></ElIcon>相册
+          <ElIcon class="mr-1"><Picture /></ElIcon>{{ t('activity.attachmentUpload.gallery') }}
         </ElButton>
       </div>
     </div>
@@ -627,13 +627,13 @@ function statusText(item: DisplayItem): string {
           <img
             v-else-if="item.url"
             :src="item.url"
-            alt="附件预览"
+            :alt="t('activity.attachmentUpload.previewAlt')"
           />
           <div
             v-else
             class="yg-attachment-upload__media yg-text-xs yg-text-tertiary"
           >
-            无预览
+            {{ t('activity.attachmentUpload.noPreview') }}
           </div>
         </div>
 
@@ -645,7 +645,9 @@ function statusText(item: DisplayItem): string {
             :stroke-width="4"
             class="w-full"
           />
-          <span class="yg-text-xs yg-text-inverse mt-2">上传中…</span>
+          <span class="yg-text-xs yg-text-inverse mt-2">
+            {{ t('activity.attachmentUpload.uploading') }}
+          </span>
         </div>
 
         <!-- 上传失败 -->
@@ -653,21 +655,23 @@ function statusText(item: DisplayItem): string {
           v-else-if="item.status === 'error'"
           class="yg-attachment-upload__overlay"
         >
-          <span class="yg-text-xs yg-text-inverse mb-2">上传失败</span>
+          <span class="yg-text-xs yg-text-inverse mb-2">
+            {{ t('activity.attachmentUpload.uploadFailed') }}
+          </span>
           <div class="flex gap-1">
             <button
               type="button"
               class="yg-attachment-upload__ghost-btn"
               @click="retryItem(item)"
             >
-              重试
+              {{ t('common.retry') }}
             </button>
             <button
               type="button"
               class="yg-attachment-upload__ghost-btn"
               @click="removeItem(item)"
             >
-              删除
+              {{ t('common.delete') }}
             </button>
           </div>
         </div>
@@ -677,13 +681,15 @@ function statusText(item: DisplayItem): string {
           v-else-if="item.status === 'failed'"
           class="yg-attachment-upload__overlay"
         >
-          <span class="yg-text-xs yg-text-inverse mb-2">加载失败</span>
+          <span class="yg-text-xs yg-text-inverse mb-2">
+            {{ t('activity.attachmentUpload.loadFailed') }}
+          </span>
           <button
             type="button"
             class="yg-attachment-upload__ghost-btn"
             @click="removeItem(item)"
           >
-            删除
+            {{ t('common.delete') }}
           </button>
         </div>
 
@@ -734,16 +740,16 @@ function statusText(item: DisplayItem): string {
         @click="triggerCamera"
       >
         <ElIcon class="yg-text-xl"><Plus /></ElIcon>
-        <span class="yg-text-xs">继续拍照</span>
+        <span class="yg-text-xs">{{ t('activity.attachmentUpload.continueCamera') }}</span>
       </button>
     </div>
 
     <div v-if="!readonly && !disabled && items.length > 0" class="mt-3 flex gap-3">
       <ElButton type="primary" plain @click="triggerCamera">
-        <ElIcon class="mr-1"><Camera /></ElIcon>拍照
+        <ElIcon class="mr-1"><Camera /></ElIcon>{{ t('activity.attachmentUpload.camera') }}
       </ElButton>
       <ElButton @click="triggerGallery">
-        <ElIcon class="mr-1"><Picture /></ElIcon>从相册选择
+        <ElIcon class="mr-1"><Picture /></ElIcon>{{ t('activity.attachmentUpload.chooseGallery') }}
       </ElButton>
     </div>
 

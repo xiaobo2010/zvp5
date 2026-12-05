@@ -1,4 +1,7 @@
 export const zhCN = {
+  name: '镇海中学义工平台',
+  sectionTitle: '关于本项目',
+  version: '版本',
   about: {
     project: '关于 ZVMS',
     developers: '关于开发者'

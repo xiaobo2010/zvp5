@@ -8,6 +8,9 @@ import {
   renderMarkdownInline
 } from '@/utils/markdown.ts'
 import { isXuehaiAvailable } from '@/plugins/ua.ts'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -33,9 +36,6 @@ const RENDER_DEBOUNCE_MS = 150
 
 /** 渲染缓存条数：同一段文字再回来时直接复用 html，不重新 parse + sanitize。 */
 const CACHE_LIMIT = 8
-
-/** 截断提示：接在正文后面（我们自己拼的静态标记，不经过净化）。 */
-const TRUNCATION_NOTICE = '<span class="z-markdown__truncated">内容过长已截断</span>'
 
 const html = ref('')
 const truncated = ref(false)
@@ -84,7 +84,8 @@ function cutSource(source: string, maxChars: number): { text: string; cut: boole
 function apply(source: string, inline: boolean, maxChars: number): void {
   const { text, cut } = cutSource(source, maxChars)
   const rendered = renderCached(text, inline)
-  const next = cut ? `${rendered}${TRUNCATION_NOTICE}` : rendered
+  const notice = `<span class="z-markdown__truncated">${t('markdown.truncated')}</span>`
+  const next = cut ? `${rendered}${notice}` : rendered
   // html 没变就不碰 DOM：v-html 整体替换会打断用户在正文里的选中与滚动位置。
   if (next === html.value) {
     return
@@ -130,7 +131,7 @@ function onClick(event: MouseEvent) {
   if (!href || !isExternalUrl(href)) return
   event.preventDefault()
   ElMessage({
-    message: '学海设备不支持跳转外部链接',
+    message: t('markdown.externalLinkBlocked'),
     type: 'warning',
     grouping: true
   })

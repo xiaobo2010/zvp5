@@ -221,7 +221,7 @@ async function copyValue(value: string | null | undefined) {
 
     <!-- 参数摘要：预览之外的原始参数，随时可查 -->
     <details v-if="card.argsSummary" class="ai-proposal__raw">
-      <summary class="ai-proposal__hint">{{ t('ai.agent.preposal.rawArgs') }}</summary>
+      <summary class="ai-proposal__hint">{{ t('ai.agent.proposal.rawArgs') }}</summary>
       <code class="ai-proposal__args">{{ card.argsSummary }}</code>
     </details>
 

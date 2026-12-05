@@ -41,6 +41,6 @@ if (typeof type === 'string' && ['normal', 'upload'].includes(type as string)) {
       />
     </ElCard>
     <ZUploadFile v-else-if="type === 'upload'" />
-    <ZActivityCreate v-else />
+    <ZActivityCreate v-else :type="type" />
   </div>
 </template>

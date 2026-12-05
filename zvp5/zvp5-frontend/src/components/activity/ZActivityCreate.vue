@@ -72,9 +72,7 @@ const activity = reactive<Activity>({
 const createdId = ref<string | void>('')
 
 const token = localStorage.getItem('token')
-const remindText = ref(
-  locale.value === 'zh-CN' ? '请先选择义工来源' : 'Please select a volunteer source first'
-)
+const remindText = ref(t('activity.createGuide.selectSource'))
 const remindCategory = ref<string[]>([])
 
 const approveStudent = ref('')
@@ -104,10 +102,7 @@ watch(origin, (newVal) => {
     newVal.includes('social-practice') ||
     newVal.includes('others')
   ) {
-    remindText.value =
-      locale.value === 'zh-CN'
-        ? '请确保已提交相关纸质材料并由团委审核通过。'
-        : 'Please ensure that relevant paper materials have been submitted and approved by the Youth League Committee.'
+    remindText.value = t('activity.createGuide.materials')
     remindCategory.value = [
       // @ts-ignore
       categories[locale.value].find((item) => item.value === newVal[0])?.label
@@ -130,20 +125,10 @@ watch(origin, (newVal) => {
       { lte?: number; gte?: number; unlimited?: boolean }
     >)
   const dict = {
-    'on-campus':
-      locale.value === 'zh-CN'
-        ? '仅可计入校内义工。'
-        : ' Could only count as on-campus volunteer work.',
-    'off-campus':
-      locale.value === 'zh-CN'
-        ? '仅可计入校外义工。'
-        : ' Could only count as off-campus volunteer work.',
-    'social-practice':
-      locale.value === 'zh-CN' ? '仅可计入社会实践。' : ' Could only count as social practice.',
-    hybrid:
-      locale.value === 'zh-CN'
-        ? '可按个人选择计入模式。'
-        : ' Could select record mode according to personal choice.'
+    'on-campus': t('activity.createGuide.onCampusOnly'),
+    'off-campus': t('activity.createGuide.offCampusOnly'),
+    'social-practice': t('activity.createGuide.socialOnly'),
+    hybrid: t('activity.createGuide.hybrid')
   }
   // @ts-ignore
   const [mode, config] = Object.entries(duration)[0]

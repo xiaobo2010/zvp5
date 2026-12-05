@@ -26,19 +26,13 @@ const { t, locale } = useI18n()
 const { type } = toRefs(props)
 
 function getDateExpression(date: Dayjs) {
-  if (locale.value === 'zh-CN') {
-    dayjs.locale('zh-cn')
-    return date.format('YYYY 年 MM 月 DD 日')
-  } else if (locale.value === 'en-US') {
-    dayjs.locale('en')
-    return date.format('MMMM D, YYYY')
-  }
+  return date.format(t('manage.exports.dateFormat'))
 }
 
 function getFileName(range: [Dayjs?, Dayjs?]) {
   const dateMark =
     range[0] && range[1] ? `${getDateExpression(range[0])}–${getDateExpression(range[1])}` : ''
-  return locale.value === 'zh-CN' ? `${dateMark}数据导出` : `Export data of ${dateMark}`
+  return t('manage.exports.exportName', { range: dateMark })
 }
 
 const formats = [

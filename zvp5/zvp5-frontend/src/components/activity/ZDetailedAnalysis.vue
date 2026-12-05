@@ -72,7 +72,7 @@ async function fetchRecords() {
   } catch {
     records.value = []
     total.value = 0
-    error.value = '明细加载失败，请稍后重试'
+    error.value = t('activity.analysis.loadFailed')
   } finally {
     loading.value = false
   }
@@ -109,7 +109,11 @@ const pendingCount = computed(
   <ElCard shadow="never">
     <ElRow class="py-2" align="middle">
       <ElCol :span="16" :xs="24">
-        <ElSegmented v-model="activeMode" :options="modes" aria-label="义工类型切换">
+        <ElSegmented
+          v-model="activeMode"
+          :options="modes"
+          :aria-label="t('activity.view.modeAria')"
+        >
           <template #default="option">
             {{ t('activity.mode.' + option.item + '.name') }}
           </template>
@@ -117,8 +121,12 @@ const pendingCount = computed(
       </ElCol>
       <ElCol :span="8" :xs="24" class="summary-col" style="text-align: right">
         <span class="text-sm text-gray-500 dark:text-gray-400">
-          共 <span class="summary-number">{{ totalCount }}</span> 项 · 累计
-          <span class="summary-number">{{ totalDuration.toFixed(1) }}</span> 小时
+          {{
+            t('activity.analysis.summary', {
+              count: totalCount,
+              duration: totalDuration.toFixed(1)
+            })
+          }}
         </span>
         <ElButton
           type="success"
@@ -127,8 +135,8 @@ const pendingCount = computed(
           text
           bg
           circle
-          title="刷新明细"
-          aria-label="刷新明细"
+          :title="t('activity.analysis.refresh')"
+          :aria-label="t('activity.analysis.refresh')"
           @click="fetchRecords"
         />
       </ElCol>
@@ -174,10 +182,21 @@ const pendingCount = computed(
         </template>
       </ElTableColumn>
       <template #empty>
-        <ElEmpty :description="t('activity.mode.' + activeMode + '.name') + '暂无记录'" :image-size="100" />
+        <ElEmpty
+          :description="
+            t('activity.analysis.noRecordsForMode', {
+              mode: t('activity.mode.' + activeMode + '.name')
+            })
+          "
+          :image-size="100"
+        />
       </template>
     </ElTable>
-    <ElEmpty v-else description="当前类型暂无记录" :image-size="120" />
+    <ElEmpty
+      v-else
+      :description="t('activity.analysis.noRecords')"
+      :image-size="120"
+    />
     <ZPagination
       v-if="!error"
       class="detail-pagination"

@@ -154,22 +154,19 @@ const watermark = computed<WatermarkFontType>(() => ({
 
 async function resetPassword() {
   if (userStore.shouldResetPassword) {
-    const advice = {
-      'zh-CN': '您必须修改密码'
-    }
     await ElMessageBox({
       message: h(
         'p',
         null,
         [
-          h('span', null, '为确保您的账号安全，'),
-          h('strong', null, '您必须修改密码后才能继续使用本系统。')
+          h('span', null, t('nav.login.passwordReset.before')),
+          h('strong', null, t('nav.login.passwordReset.after'))
         ]
       ),
       showCancelButton: true,
-      title: advice['zh-CN'] as string,
-      confirmButtonText: '修改密码',
-      cancelButtonText: '退出登录',
+      title: t('nav.login.passwordReset.title'),
+      confirmButtonText: t('nav.login.passwordReset.change'),
+      cancelButtonText: t('nav.login.passwordReset.logout'),
       showClose: false,
       closeOnClickModal: false,
       closeOnPressEscape: false,
@@ -536,23 +533,6 @@ onUnmounted(() => {
 
 onMounted(startPhiEdgePhase)
 
-const locales: Record<
-  (typeof locale)['value'],
-  {
-    disconnected: {
-      title: string
-      message: string
-    }
-  }
-> = {
-  'zh-CN': {
-    disconnected: {
-      title: '连接已断开',
-      message: '已加载备用缓存数据但无法进行操作。'
-    }
-  }
-}
-
 watch(needRefresh, () => {
   if (!needRefresh.value) {
     return
@@ -618,8 +598,8 @@ onUnmounted(() => {
             <ElIcon class="disconnected">
               <CarbonCloudOffline />
             </ElIcon>
-            <span class="text-lg px-1">{{ locales[locale].disconnected.title }}</span>
-            <span class="text-sm px-1">{{ locales[locale].disconnected.message }}</span>
+            <span class="text-lg px-1">{{ t('nav.login.offline.title') }}</span>
+            <span class="text-sm px-1">{{ t('nav.login.offline.message') }}</span>
           </template>
         </ElAlert>
         <ZBanScreen

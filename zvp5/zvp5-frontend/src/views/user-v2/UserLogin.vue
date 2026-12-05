@@ -546,13 +546,13 @@ async function login() {
     }
     await ElMessageBox({
       message: h('p', null, [
-        h('span', null, '为确保您的账号安全，'),
-        h('strong', null, '您必须修改密码后才能继续使用本系统。')
+        h('span', null, t('nav.login.passwordReset.before')),
+        h('strong', null, t('nav.login.passwordReset.after'))
       ]),
       showCancelButton: true,
-      title: '您必须修改密码',
-      confirmButtonText: '修改密码',
-      cancelButtonText: '取消',
+      title: t('nav.login.passwordReset.title'),
+      confirmButtonText: t('nav.login.passwordReset.change'),
+      cancelButtonText: t('nav.login.passwordReset.cancel'),
       showClose: false,
       closeOnClickModal: false,
       closeOnPressEscape: false
@@ -605,7 +605,7 @@ watch(user, async () => {
   <div class="yg-login-v2">
     <ZLoginBackdrop />
 
-    <aside class="yg-login-v2__brand" aria-label="平台介绍">
+    <aside class="yg-login-v2__brand" :aria-label="t('nav.login.brandIntroAria')">
       <span class="yg-phi-login-mark" aria-hidden="true">ZVMS</span>
       <div class="yg-phi-login-rail" aria-hidden="true">
         <span>SYS // LOGIN</span>
@@ -615,13 +615,15 @@ watch(user, async () => {
         <span class="yg-login-v2__logo">
           <img :src="staticAssetUrl('pwa-192x192.png')" alt="" />
         </span>
-        <p class="yg-login-v2__eyebrow">镇海中学 · 义工管理</p>
-        <h1 class="yg-login-v2__headline">把时间，<br />留给有意义的事。</h1>
-        <p class="yg-login-v2__lead">记录义工时长，参与校园与社区活动，查看自己的参与轨迹。</p>
+        <p class="yg-login-v2__eyebrow">{{ t('nav.login.brandEyebrow') }}</p>
+        <h1 class="yg-login-v2__headline">
+          {{ t('nav.login.heroTitleLead') }}<br />{{ t('nav.login.heroTitleTail') }}
+        </h1>
+        <p class="yg-login-v2__lead">{{ t('nav.login.heroLead') }}</p>
         <ul class="yg-login-v2__points">
-          <li>义工时长与折算规则</li>
-          <li>活动状态与参与记录</li>
-          <li>个人资料与设备安全</li>
+          <li>{{ t('nav.login.heroPoints.rules') }}</li>
+          <li>{{ t('nav.login.heroPoints.records') }}</li>
+          <li>{{ t('nav.login.heroPoints.security') }}</li>
         </ul>
       </div>
     </aside>
@@ -643,7 +645,7 @@ watch(user, async () => {
             <span class="yg-login__logo">
               <img :src="staticAssetUrl('favicon.ico')" alt="" />
             </span>
-            <span class="yg-login__brand-name">义工平台</span>
+            <span class="yg-login__brand-name">{{ t('nav.login.brandName') }}</span>
           </div>
 
           <h1 id="yg-login-title" class="yg-login__title">{{ t('nav.login.pageTitle') }}</h1>

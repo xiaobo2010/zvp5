@@ -4,6 +4,9 @@ import { ref, watch, toRefs } from 'vue'
 import api from '@/api'
 import ZLogCard from '@/components/log/ZLogCard.vue'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -66,7 +69,7 @@ watch(xuehai_id2, refresh)
       <ElInput
         v-model.lazy="xuehai_id"
         class="w-40 shrink-0"
-        placeholder="学海 ID"
+        :placeholder="t('common.fields.xuehaiId')"
         @keydown.enter="xuehai_id2 = xuehai_id"
         @blur="xuehai_id2 = xuehai_id"
       ></ElInput>

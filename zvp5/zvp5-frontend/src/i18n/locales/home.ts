@@ -5,6 +5,21 @@ export const zhCN = {
     afternoon: '下午好',
     evening: '晚上好'
   },
+  weekdays: {
+    '0': '星期日',
+    '1': '星期一',
+    '2': '星期二',
+    '3': '星期三',
+    '4': '星期四',
+    '5': '星期五',
+    '6': '星期六'
+  },
+  date: '{month}月{day}日 {weekday}',
+  hero: {
+    welcome: '把每一次参与，都记录成看得见的成长。',
+    totalTime: '义工总时长',
+    editProfile: '编辑资料'
+  },
   positions: {
     student: '学生',
     secretary: '团支书',
@@ -38,7 +53,19 @@ export const zhCN = {
       lack: '还差',
       exceed: '超出',
       less: '少',
-      more: '多'
+      more: '多',
+      total: '总记录',
+      detailTitle: '义工时长明细',
+      details: '查看时长明细',
+      refresh: '刷新时长',
+      noPermission: '无权限查看该用户时长',
+      loadFailed: '时长数据加载失败，请稍后重试',
+      computedBonus: '折算',
+      completionAria: '{name}完成度',
+      srSummary:
+        '{name} {real} 小时，标准 {standard} 小时，{gapLabel} {gap} 小时',
+      bonusNote:
+        '已按互补规则折算：校内超出 25 小时部分按 1/3 计入校外，校外超出 15 小时部分按 1/2 计入校内。总记录为三项原始时长之和。'
     },
     review: {
       title: '待审核活动',
@@ -78,6 +105,7 @@ export const zhCN = {
     },
     suspiciousLogs: {
       title: '可疑日志',
+      unknown: '可疑事件',
       description: '最近的风险与安全告警',
       empty: '暂无可疑日志',
       emptyDescription: '当前没有需要关注的风险事件。',

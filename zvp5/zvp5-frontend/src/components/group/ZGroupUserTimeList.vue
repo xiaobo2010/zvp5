@@ -179,12 +179,17 @@ async function onSortChange(data: {
     <ElCard shadow="never" class="time-list-card">
       <div style="text-align: right" class="my-2">
         <ElFormItem :label="t('manage.groupDetails.timeList.diff')" style="text-align: right">
-          <ElSwitch v-model="diff" aria-label="仅显示时长不符的成员" />
+          <ElSwitch
+            v-model="diff"
+            :aria-label="t('manage.groupDetails.timeList.onlyMismatchAria')"
+          />
         </ElFormItem>
       </div>
       <ElResult v-if="error && !loading" icon="error" :title="error">
         <template #extra>
-          <ElButton type="primary" text bg @click="refresh">重试</ElButton>
+          <ElButton type="primary" text bg @click="refresh">
+            {{ t('common.retry') }}
+          </ElButton>
         </template>
       </ElResult>
       <ElTable

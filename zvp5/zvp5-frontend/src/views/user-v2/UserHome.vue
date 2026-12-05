@@ -24,8 +24,13 @@ header.setHeader(t('nav.home'))
 
 const nowTime = dayjs().hour()
 const greeting = ref(nowTime < 12 ? 'morning' : nowTime < 18 ? 'afternoon' : 'evening')
-const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-const dateText = `${dayjs().format('M月D日')} ${weekdays[dayjs().day()]}`
+const dateText = computed(() =>
+  t('home.date', {
+    month: dayjs().month() + 1,
+    day: dayjs().date(),
+    weekday: t(`home.weekdays.${dayjs().day()}`)
+  })
+)
 const stamp = dayjs().format('YYYY.MM.DD')
 const totalHours = computed(() => {
   const time = user.time
@@ -59,8 +64,8 @@ watch(
         <span aria-hidden="true">/</span>
         {{ dateText }}
       </p>
-      <p class="yg-phi-welcome">把每一次参与，都记录成看得见的成长。</p>
-      <div class="yg-phi-emblem" aria-hidden="true" title="义工总时长">
+      <p class="yg-phi-welcome">{{ t('home.hero.welcome') }}</p>
+      <div class="yg-phi-emblem" aria-hidden="true" :title="t('home.hero.totalTime')">
         <span>{{ totalHours }}<small>H</small></span>
       </div>
     </section>
@@ -89,7 +94,7 @@ watch(
           </div>
         </div>
         <RouterLink class="yg-btn yg-btn--secondary yg-home-identity__action" to="/me">
-          编辑资料
+          {{ t('home.hero.editProfile') }}
         </RouterLink>
       </div>
     </section>

@@ -164,6 +164,7 @@ export const zhCN = {
     hostLoad1m: '1 分钟',
     hostLoad5m: '5 分钟',
     hostLoad15m: '15 分钟',
+    hostDisk: '磁盘',
     hostDiskMount: '磁盘（{mount}）',
     hostDiskFree: '剩余',
     hostNet: '网络',
@@ -450,6 +451,7 @@ export const zhCN = {
     scrollToBottom: '回到底部',
     suggest: {
       title: 'AI 生成命令',
+      downloadNotice: 'AI 生成的 SSH 命令建议；执行前请逐字核对，脚本不会自动执行。',
       open: 'AI 生成命令',
       intent: '想做什么',
       intentPlaceholder: '用一句中文描述目标，例如：查看 5 分钟内的磁盘 IO 等待',
@@ -697,6 +699,7 @@ export const zhCN = {
     ddlConfirmRequired: '破坏性语句（DROP / TRUNCATE / 无 WHERE 的 DELETE / UPDATE）必须填写确认目标表名',
     ddlConfirmMismatch: '确认表名与语句不一致，应为 {table}',
     ddlScene: '执行 SQL / DDL 语句',
+    proceedAuth: '验证并继续',
     ddlCommitted: 'Oracle DDL 已自动提交，无法回滚。',
     ddlRowcount: '影响行数',
     ddlSummary: '语句',

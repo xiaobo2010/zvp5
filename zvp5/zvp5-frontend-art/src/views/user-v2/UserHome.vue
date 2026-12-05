@@ -12,8 +12,10 @@ import {
   stableHash
 } from '@/utils/artHome'
 import type { ArtProgress } from '@/utils/artHome'
+import { useI18n } from 'vue-i18n'
 
 const user = useUserStore()
+const { t } = useI18n()
 const canvas = ref<HTMLCanvasElement | null>(null)
 const imageFailed = ref(false)
 const fullFrame = useStorage('zv.art.full-frame', false)
@@ -27,9 +29,15 @@ const progress = computed<ArtProgress[]>(() =>
   user.isLogin
     ? getArtProgress(user.time)
     : [
-        { key: 'on', label: '校内义工', value: 16, target: 25, ratio: 0.64 },
-        { key: 'off', label: '校外义工', value: 8, target: 15, ratio: 0.53 },
-        { key: 'social', label: '社会实践', value: 9, target: 18, ratio: 0.5 }
+        { key: 'on', label: t('activity.mode.on-campus.name'), value: 16, target: 25, ratio: 0.64 },
+        { key: 'off', label: t('activity.mode.off-campus.name'), value: 8, target: 15, ratio: 0.53 },
+        {
+          key: 'social',
+          label: t('activity.mode.social-practice.name'),
+          value: 9,
+          target: 18,
+          ratio: 0.5
+        }
       ]
 )
 const percent = (value: number) => `${Math.round(value * 100)}%`
@@ -97,9 +105,9 @@ async function refresh() {
   status.value = ''
   try {
     await user.getUserActivityTime()
-    status.value = '进度已更新。'
+    status.value = t('home.art.updated')
   } catch {
-    status.value = '暂时无法更新，已保留当前画面。'
+    status.value = t('home.art.updateFailed')
   } finally {
     busy.value = false
   }
@@ -111,7 +119,7 @@ onMounted(() => {
   loadArtwork()
   if (user.isLogin)
     void user.getUserActivityTime().catch(() => {
-      status.value = '义工时长暂时无法读取。'
+      status.value = t('home.art.loadFailed')
     })
 })
 onBeforeUnmount(() => {
@@ -126,40 +134,51 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="art-home" :class="{ 'art-home--full': fullFrame }">
-    <div class="art-stage" aria-label="义工完成情况画作">
+    <div class="art-stage" :aria-label="t('home.art.stageAria')">
       <canvas
         ref="canvas"
         class="art-stage__canvas"
         :class="{ 'art-stage__canvas--failed': imageFailed }"
         role="img"
-        :aria-label="`义工完成情况画作；${progress.map((item) => `${item.label}${percent(item.ratio)}`).join('，')}`"
+        :aria-label="
+          t('home.art.stageSummary', {
+            summary: progress.map((item) => `${item.label}${percent(item.ratio)}`).join('，')
+          })
+        "
       />
-      <div v-if="imageFailed" class="art-stage__fallback">画作暂时无法显示</div>
+      <div v-if="imageFailed" class="art-stage__fallback">{{ t('home.art.imageFailed') }}</div>
     </div>
     <header class="art-topline">
-      <RouterLink class="art-wordmark" to="/" aria-label="Art 首页">ZV <i>·</i> ART</RouterLink>
+      <RouterLink class="art-wordmark" to="/" :aria-label="t('home.art.homeAria')">
+        ZV <i>·</i> ART
+      </RouterLink>
       <span class="art-topline__edition">VOLUNTEER · IN PROGRESS</span>
       <div class="art-topline__links">
-        <RouterLink v-if="user.isLogin" to="/activities">活动</RouterLink>
-        <RouterLink v-if="user.isLogin" to="/me">我的资料</RouterLink>
-        <RouterLink v-if="user.isLogin" to="/notifications">通知</RouterLink>
+        <RouterLink v-if="user.isLogin" to="/activities">{{ t('home.art.activities') }}</RouterLink>
+        <RouterLink v-if="user.isLogin" to="/me">{{ t('home.art.profile') }}</RouterLink>
+        <RouterLink v-if="user.isLogin" to="/notifications">
+          {{ t('home.art.notifications') }}
+        </RouterLink>
         <RouterLink
           v-if="user.position.some((role) => ['admin', 'department', 'secretary'].includes(role))"
           to="/manage"
-          >管理</RouterLink
+          >{{ t('home.art.manage') }}</RouterLink
         >
-        <RouterLink v-if="!user.isLogin" to="/user/login">登录</RouterLink>
+        <RouterLink v-if="!user.isLogin" to="/user/login">{{ t('home.art.login') }}</RouterLink>
       </div>
     </header>
     <section class="art-caption" aria-live="polite">
       <p v-if="!user.isLogin" class="art-caption__guest">
-        示例展画 · 登录后，画作会随你的义工进度逐渐显影
+        {{ t('home.art.guestCaption') }}
       </p>
       <p v-else class="art-caption__guest">
-        {{ user.name }} <span class="art-caption__dot">·</span> 累计 {{ totalHours }} 小时
+        {{ t('home.art.totalHours', { name: user.name, hours: totalHours }) }}
       </p>
     </section>
-    <aside class="art-progress" :aria-label="user.isLogin ? '个人义工完成进度' : '示例进度'">
+    <aside
+      class="art-progress"
+      :aria-label="user.isLogin ? t('home.art.progressAria') : t('home.art.exampleProgress')"
+    >
       <div
         v-for="(item, index) in progress"
         :key="item.key"
@@ -184,7 +203,7 @@ onBeforeUnmount(() => {
         :aria-pressed="fullFrame"
         @click="fullFrame = !fullFrame"
       >
-        {{ fullFrame ? '铺满画面' : '看全幅' }}
+        {{ fullFrame ? t('home.art.fullFrame') : t('home.art.fitFrame') }}
       </button>
       <button
         v-if="user.isLogin"
@@ -193,10 +212,10 @@ onBeforeUnmount(() => {
         :disabled="busy"
         @click="refresh"
       >
-        {{ busy ? '更新中…' : '刷新进度' }}
+        {{ busy ? t('home.art.refreshing') : t('home.art.refresh') }}
       </button>
       <span v-if="status" role="status" class="art-status">{{ status }}</span>
-      <span class="art-controls__credit">像素逐渐显影</span>
+      <span class="art-controls__credit">{{ t('home.art.credit') }}</span>
     </footer>
   </main>
 </template>

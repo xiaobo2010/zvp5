@@ -295,13 +295,15 @@ const modeOptions = computed(() => {
 
 const indexLabel = computed(() => {
   if (indexLoading.value) {
-    return indexProgress.value ? `同步中 ${indexProgress.value}` : '同步中…'
+  return indexProgress.value
+    ? `${t('activity.register.syncStatus')} ${indexProgress.value}`
+    : t('activity.register.syncStatus')
   }
-  if (indexBooting.value) return '读取本地名单…'
-  if (!students.value.length) return '本地名单未就绪'
-  if (indexState.value.source === 'index.db') return '本地 index.db'
-  if (indexState.value.source === 'network') return '在线同步'
-  return '内存名单'
+  if (indexBooting.value) return t('activity.register.readIndex')
+  if (!students.value.length) return t('activity.register.indexNotReady')
+  if (indexState.value.source === 'index.db') return t('activity.register.indexDatabase')
+  if (indexState.value.source === 'network') return t('activity.register.onlineSync')
+  return t('activity.register.indexMemory')
 })
 
 const indexTagType = computed<'success' | 'info' | 'warning'>(() => {
@@ -501,7 +503,11 @@ function activityStatusType(status: Activity['status']): 'success' | 'warning' |
 
 function activityLabel(activity: Activity): string {
   const date = String(activity.date || '').slice(0, 10)
-  return [activity.name || '未命名活动', date, activityStatusLabel(activity.status)]
+  return [
+    activity.name || t('activity.register.unnamedActivity'),
+    date,
+    activityStatusLabel(activity.status)
+  ]
     .filter(Boolean)
     .join(' · ')
 }
@@ -715,7 +721,7 @@ function revalidateRow(row: RegistrationRow) {
     message = match.message
   } else if (match.status !== 'ok') {
     status = 'warning'
-    message = match.message || '请填写学号或姓名'
+    message = match.message || t('activity.register.needIdOrName')
   }
 
   const invalidDuration = durationMessage(row)
@@ -1263,7 +1269,7 @@ function applyText(text: string, start: { r: number; c: number }) {
   })
   markDuplicates()
   if (accepted.length < data.length) rowLimitWarning(data.length - accepted.length)
-  ElMessage.success(`已填入 ${accepted.length} 行，请复核匹配结果`)
+  ElMessage.success(t('activity.register.filledRows', { count: accepted.length }))
 }
 
 function onGridPaste(event: ClipboardEvent) {
@@ -1279,12 +1285,12 @@ async function pasteFromClipboard() {
     if (!navigator.clipboard?.readText) throw new Error('clipboard unavailable')
     const text = await navigator.clipboard.readText()
     if (!text.trim()) {
-      ElMessage.info('剪贴板为空')
+      ElMessage.info(t('activity.register.clipboardEmpty'))
       return
     }
     applyText(text, { r: 0, c: 0 })
   } catch {
-    ElMessage.warning('浏览器未授权读取剪贴板，请在表格内直接粘贴')
+    ElMessage.warning(t('activity.register.clipboardDenied'))
   }
 }
 
@@ -1293,11 +1299,11 @@ const ocrInput = ref<HTMLInputElement | null>(null)
 
 function triggerImport() {
   void ElMessageBox.confirm(
-    '支持 .xlsx、.xls、.csv 和从 Excel 复制粘贴。表格前三列按“学号/姓名/时长”或“姓名/学号/时长”排列，第三列始终按时长读取；有标题行也可以导入。',
-    '导入格式提醒',
+    t('activity.register.importFormatHint'),
+    t('activity.register.importFormatTitle'),
     {
-      confirmButtonText: '选择文件',
-      cancelButtonText: '取消',
+      confirmButtonText: t('activity.register.chooseFile'),
+      cancelButtonText: t('activity.register.cancelAction'),
       type: 'info'
     }
   )
@@ -1310,14 +1316,17 @@ function triggerImport() {
 async function acquireOcrProof(): Promise<string> {
   const proof = deviceLocked()
     ? await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
-    : await temporaryToken(String(userStore._id || userStore.id), 'OCR 操作需要验证当前账号密码')
-  if (!proof) throw new Error('未取得验证凭证')
+    : await temporaryToken(
+        String(userStore._id || userStore.id),
+        t('activity.register.ocrVerifyReason')
+      )
+  if (!proof) throw new Error(t('activity.register.noVerificationToken'))
   return proof
 }
 
 async function triggerOcr() {
   if (!selectedActivityId.value) {
-    ElMessage.warning('请先选择活动')
+    ElMessage.warning(t('activity.register.selectActivityFirst'))
     return
   }
   try {
@@ -1326,7 +1335,7 @@ async function triggerOcr() {
   } catch {
     ocrVerificationToken = ''
     ElMessage({
-      message: '未验证密码，已取消本次识别',
+      message: t('activity.register.ocrVerifyCancelled'),
       type: 'warning',
       plain: true,
       grouping: true
@@ -1343,7 +1352,7 @@ async function onImportFile(event: Event) {
     if (/\.(xlsx|xls)$/i.test(file.name)) {
       const rows = await parseVolunteerXlsx(buffer)
       if (!rows.length) {
-        ElMessage.info('表格中没有可导入的数据')
+        ElMessage.info(t('activity.register.noImportData'))
         return
       }
       applyText(volunteerRowsToTsv(rows), { r: 0, c: 0 })
@@ -1356,7 +1365,7 @@ async function onImportFile(event: Event) {
       hasUtf8Bom || !utf8Text.includes('\ufffd') ? utf8Text : new TextDecoder('gbk').decode(buffer)
     applyText(text, { r: 0, c: 0 })
   } catch {
-    ElMessage.error('读取文件失败')
+    ElMessage.error(t('activity.register.readFileFailed'))
   } finally {
     input.value = ''
   }
@@ -1364,11 +1373,13 @@ async function onImportFile(event: Event) {
 
 function describeOcrProgress(progress: VolunteerOcrProgress): string {
   if (progress.stage === 'uploading') {
-    return progress.progress === undefined ? '上传图片…' : `上传图片 ${progress.progress}%`
+    return progress.progress === undefined
+      ? t('activity.register.uploadingImage')
+      : `${t('activity.register.uploadingImage')} ${progress.progress}%`
   }
-  if (progress.stage === 'queued') return '已加入 OCR 队列…'
-  if (progress.status === 'processing') return 'OCR 识别中…'
-  return '等待 OCR 结果…'
+  if (progress.stage === 'queued') return t('activity.register.ocrQueued')
+  if (progress.status === 'processing') return t('activity.register.ocrRecognizing')
+  return t('activity.register.waitingOcr')
 }
 
 async function onOcrFile(event: Event) {
@@ -1376,9 +1387,9 @@ async function onOcrFile(event: Event) {
   const file = input.files?.[0]
   if (!file) return
   ocrLoading.value = true
-  ocrStage.value = '准备上传…'
+    ocrStage.value = t('activity.register.preparingUpload')
   try {
-    if (!ocrVerificationToken) throw new Error('请重新验证密码后使用 OCR')
+    if (!ocrVerificationToken) throw new Error(t('activity.register.reverifyOcr'))
     const verificationToken = ocrVerificationToken
     ocrVerificationToken = ''
     const result = await parseVolunteerSheet(
@@ -1523,7 +1534,7 @@ async function rerunOcrReview() {
   const oid = ocrReviewAttachmentOid.value
   if (!oid || ocrReviewLoading.value) return
   ocrReviewLoading.value = true
-  ocrStage.value = '准备重新识别…'
+    ocrStage.value = t('activity.register.preparingRerun')
   const reportProgress = (progress: VolunteerOcrProgress) => {
     ocrStage.value = describeOcrProgress(progress)
   }
@@ -1978,7 +1989,8 @@ function viewSavedActivity() {
 }
 
 function rowLabel(row: RegistrationRow): string {
-  const who = row.name.trim() || row.studentId.trim() || '未匹配成员'
+  const who =
+    row.name.trim() || row.studentId.trim() || t('activity.register.noMatchedMember')
   return row.studentId.trim() ? `${who}（${row.studentId.trim()}）` : who
 }
 
@@ -2303,7 +2315,7 @@ async function submitRegistration() {
         lines.push(t('activity.register.moreFailures', { count: failures.length - lines.length }))
       }
       await ElMessageBox.alert(lines.join('；'), t('activity.register.partialFailedTitle'), {
-        confirmButtonText: '知道了'
+    confirmButtonText: t('activity.register.understood')
       }).catch(() => undefined)
       return
     }
@@ -2361,7 +2373,15 @@ function pruneSavedRows() {
 }
 
 function exportCsv() {
-  const header = ['学号', '姓名', '班级', '时长', '模式', '备注', '匹配状态']
+  const header = [
+    t('activity.register.columnStudentId'),
+    t('activity.register.columnName'),
+    t('activity.register.columnClass'),
+    t('activity.register.columnDurationShort'),
+    t('activity.register.columnModeShort'),
+    t('activity.register.columnNoteShort'),
+    t('activity.register.matchStatus')
+  ]
   const lines = rows.value
     .filter(hasContent)
     .map((row) =>
@@ -2393,23 +2413,26 @@ function csvCell(value: string): string {
 }
 
 function statusLabel(status: RowStatus): string {
-  if (status === 'ok') return '可提交'
-  if (status === 'warning') return '待确认'
-  if (status === 'error') return '错误'
-  if (status === 'saved') return '已提交'
-  return '待填写'
+  if (status === 'ok') return t('activity.register.statusReady')
+  if (status === 'warning') return t('activity.register.summaryWarning')
+  if (status === 'error') return t('activity.register.summaryError')
+  if (status === 'saved') return t('activity.register.summarySubmitted')
+  return t('activity.register.statusPending')
 }
 
 // 只清当前栏目：另一栏和活动选择都保留，避免误删正在改的另一批数据。
 async function clearAll() {
-  const label = editorMode.value === 'create' ? '新增' : '修改'
+  const label =
+    editorMode.value === 'create'
+      ? t('activity.register.statusAdd')
+      : t('activity.register.statusModify')
   try {
     await ElMessageBox.confirm(
       `清空后「${label}」栏当前内容不可恢复，确定继续？`,
-      '清空当前栏目？',
+    t('activity.register.clearColumnTitle'),
       {
-        confirmButtonText: '清空',
-        cancelButtonText: '取消',
+    confirmButtonText: t('activity.register.clear'),
+    cancelButtonText: t('common.cancel'),
         confirmButtonClass: 'el-button--danger',
         type: 'warning'
       }
@@ -2624,7 +2647,7 @@ async function refreshIndex(showSuccess = true) {
     if (next.error) ElMessage.warning(next.error)
     else if (showSuccess) ElMessage.success(`已同步 ${next.students.length} 名学生`)
   } catch {
-    ElMessage.error('同步学生名单失败，请检查网络或权限')
+    ElMessage.error(t('activity.register.syncStudentsFailed'))
   } finally {
     indexLoading.value = false
     indexProgress.value = ''
@@ -2640,7 +2663,7 @@ async function initIndex() {
       await refreshIndex(false)
     }
   } catch {
-    ElMessage.warning('本地学生名单读取失败，可点击“同步名单”重试')
+    ElMessage.warning(t('activity.register.readIndexFailed'))
   } finally {
     indexBooting.value = false
   }
@@ -2851,7 +2874,7 @@ onBeforeUnmount(() => {
           </ElPopover>
           <ElTag :type="indexTagType" effect="plain">{{ indexLabel }}</ElTag>
           <span class="index-meta">
-            {{ students.length }} 人
+            {{ t('activity.register.peopleCount', { count: students.length }) }}
             <template v-if="indexUpdatedLabel"> · {{ indexUpdatedLabel }}</template>
           </span>
           <ElButton
@@ -2860,7 +2883,7 @@ onBeforeUnmount(() => {
             :loading="indexLoading || indexBooting"
             @click="refreshIndex()"
           >
-            同步名单
+            {{ t('activity.register.syncList') }}
           </ElButton>
         </div>
       </template>
@@ -2869,7 +2892,7 @@ onBeforeUnmount(() => {
     <div class="reg-stack">
       <section class="reg-card activity-card">
         <div class="activity-picker">
-          <div class="field-label">目标义工活动</div>
+          <div class="field-label">{{ t('activity.register.targetActivity') }}</div>
           <ElSelect
             v-model="selectedActivityId"
             class="activity-select"
@@ -2878,7 +2901,7 @@ onBeforeUnmount(() => {
             reserve-keyword
             :remote-method="searchActivities"
             :loading="activityLoading"
-            placeholder="搜索并选择活动"
+            :placeholder="t('activity.register.searchActivityPlaceholder')"
             @change="onActivityChange"
           >
             <ElOption
@@ -2898,7 +2921,7 @@ onBeforeUnmount(() => {
           <span v-if="selectedActivity.status === 'pending'" class="muted">
             {{ t('activity.register.pendingSummary') }}
           </span>
-          <span v-else class="muted">提交时写入该活动的成员时长</span>
+          <span v-else class="muted">{{ t('activity.register.submitWritesDuration') }}</span>
           <span v-if="existingLoading" class="muted existing-index-status" role="status">
             {{ t('activity.register.existingLoading') }}
           </span>
@@ -2913,13 +2936,17 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div v-else class="activity-summary muted">
-          选择活动后才能提交；未选择时仍可编辑、粘贴和导出。
+          {{ t('activity.register.selectActivityToSubmit') }}
         </div>
       </section>
 
       <!-- 两个栏目共用下面这张表：点哪个栏目就显示哪个，另一个先收起来 -->
       <section class="reg-card editor-tabs-card">
-        <div class="editor-tabs" role="tablist" aria-label="义工登记栏目">
+        <div
+          class="editor-tabs"
+          role="tablist"
+          :aria-label="t('activity.register.editorTabsAria')"
+        >
           <button
             type="button"
             role="tab"
@@ -2932,7 +2959,7 @@ onBeforeUnmount(() => {
             @keydown="onEditorTabKeydown($event, 'create')"
           >
             <span class="editor-tab__title">{{ t('nav.registerEntry.create.title') }}</span>
-            <span class="editor-tab__desc">录入活动里还没有的人，每批最多 100 人</span>
+            <span class="editor-tab__desc">{{ t('activity.register.createTabDesc') }}</span>
           </button>
           <button
             type="button"
@@ -2946,9 +2973,7 @@ onBeforeUnmount(() => {
             @keydown="onEditorTabKeydown($event, 'edit')"
           >
             <span class="editor-tab__title">{{ t('nav.registerEntry.edit.title') }}</span>
-            <span class="editor-tab__desc"
-              >搜索或录入名单里的人，提交按填写时长覆盖，每批最多 100 人</span
-            >
+            <span class="editor-tab__desc">{{ t('activity.register.editTabDesc') }}</span>
           </button>
         </div>
       </section>
@@ -2957,8 +2982,8 @@ onBeforeUnmount(() => {
       <section v-if="editorMode === 'edit'" class="reg-card edit-search-card">
         <div class="edit-search-head">
           <div>
-            <div class="grid-title">搜索已录入义工</div>
-            <div class="muted">按姓名或学号搜索当前活动成员；也可以直接在下方表格里录入。</div>
+            <div class="grid-title">{{ t('activity.register.editSearchTitle') }}</div>
+            <div class="muted">{{ t('activity.register.editSearchHint') }}</div>
           </div>
           <div class="edit-search-controls">
             <ElInput
@@ -2976,7 +3001,7 @@ onBeforeUnmount(() => {
               :disabled="!selectedActivity"
               @click="searchEditMembers"
             >
-              搜索
+              {{ t('common.search') }}
             </ElButton>
           </div>
         </div>
@@ -2986,11 +3011,15 @@ onBeforeUnmount(() => {
         <div v-if="editSearchResults.length" class="edit-search-results">
           <div v-for="item in editSearchResults" :key="item._id" class="edit-search-item">
             <span class="edit-search-item__name">
-              {{ item.member_name || item.user?.name || '未知成员' }}
+              {{ item.member_name || item.user?.name || t('activity.register.unknownMember') }}
             </span>
-            <span class="edit-search-item__id">{{ item.user?.id || '学号暂缺' }}</span>
+            <span class="edit-search-item__id">
+              {{ item.user?.id || t('activity.register.studentIdMissing') }}
+            </span>
             <ElTag size="small" effect="plain">{{ modeLabel(item.mode) }}</ElTag>
-            <span class="edit-search-item__duration">{{ item.duration }} 小时</span>
+            <span class="edit-search-item__duration">
+              {{ t('activity.register.durationHours', { duration: item.duration }) }}
+            </span>
             <ElButton
               size="small"
               type="primary"
@@ -2998,22 +3027,34 @@ onBeforeUnmount(() => {
               :disabled="memberInEditGrid(item)"
               @click="addEditSearchResult(item)"
             >
-              {{ memberInEditGrid(item) ? '已加入' : '加入表格' }}
+              {{
+                memberInEditGrid(item)
+                  ? t('activity.register.added')
+                  : t('activity.register.addToTable')
+              }}
             </ElButton>
           </div>
         </div>
-        <div v-else-if="editSearchDone" class="edit-search-empty">没有找到匹配的已录入成员</div>
+        <div v-else-if="editSearchDone" class="edit-search-empty">
+          {{ t('activity.register.noSearchResults') }}
+        </div>
       </section>
 
       <section class="reg-card toolbar-card">
-        <ElButton :icon="CopyDocument" @click="pasteFromClipboard">从剪贴板粘贴</ElButton>
-        <ElButton :icon="UploadFilled" @click="triggerImport">导入表格</ElButton>
-        <ElButton :icon="Refresh" :loading="indexLoading || indexBooting" @click="refreshIndex()">
-          同步名单
+        <ElButton :icon="CopyDocument" @click="pasteFromClipboard">
+          {{ t('activity.register.paste') }}
         </ElButton>
-        <ElButton :icon="Download" @click="exportCsv">导出 CSV</ElButton>
+        <ElButton :icon="UploadFilled" @click="triggerImport">
+          {{ t('activity.register.import') }}
+        </ElButton>
+        <ElButton :icon="Refresh" :loading="indexLoading || indexBooting" @click="refreshIndex()">
+          {{ t('activity.register.syncList') }}
+        </ElButton>
+        <ElButton :icon="Download" @click="exportCsv">
+          {{ t('activity.register.exportCsv') }}
+        </ElButton>
         <ElButton v-if="savedActivityId" :icon="View" @click="viewSavedActivity">
-          查看活动（{{ savedCount }} 人）
+          {{ t('activity.register.viewActivity', { count: savedCount }) }}
         </ElButton>
         <span class="toolbar-spacer" />
         <div class="history-group">
@@ -3034,14 +3075,20 @@ onBeforeUnmount(() => {
             @click="redo()"
           />
         </div>
-        <ElButton type="danger" plain @click="clearAll">清空</ElButton>
+        <ElButton type="danger" plain @click="clearAll">
+          {{ t('activity.register.clear') }}
+        </ElButton>
         <ElButton
           type="primary"
           :loading="submitLoading"
           :disabled="!canSubmit"
           @click="submitRegistration"
         >
-          {{ editorMode === 'create' ? '提交新增' : '提交修改' }}
+          {{
+            editorMode === 'create'
+              ? t('activity.register.submitCreate')
+              : t('activity.register.submitEdit')
+          }}
         </ElButton>
         <input
           ref="importInput"
@@ -3063,20 +3110,23 @@ onBeforeUnmount(() => {
         <div class="grid-head">
           <div>
             <div class="grid-title">
-              {{ editorMode === 'create' ? '新增明细' : '修改明细' }}
+              {{
+                editorMode === 'create'
+                  ? t('activity.register.createDetails')
+                  : t('activity.register.editDetails')
+              }}
             </div>
             <div class="grid-sub">
-              支持从 Excel 复制多行粘贴；学号/姓名会自动互相补全并标出同名或不一致。{{
-                t('activity.register.overrideNotice')
-              }}
+              {{ t('activity.register.pasteHint') }}
+              {{ t('activity.register.overrideNotice') }}
               <template v-if="editorMode === 'edit'">
-                这里只处理已在活动中的成员：提交时按本行时长覆盖，未在活动中的行会标错。
+                {{ t('activity.register.editOnlyExisting') }}
               </template>
             </div>
           </div>
           <div class="summary-strip">
             <div class="summary-item">
-              <span>总行数</span>
+              <span>{{ t('activity.register.summaryTotal') }}</span>
               <strong class="yg-text-num">{{ stats.total }}</strong>
             </div>
             <div v-if="stats.existing" class="summary-item">
@@ -3084,23 +3134,23 @@ onBeforeUnmount(() => {
               <strong class="saved yg-text-num">{{ stats.existing }}</strong>
             </div>
             <div class="summary-item">
-              <span>待提交</span>
+              <span>{{ t('activity.register.summaryPending') }}</span>
               <strong class="ok yg-text-num">{{ stats.ready }}</strong>
             </div>
             <div v-if="stats.saved" class="summary-item">
-              <span>已提交</span>
+              <span>{{ t('activity.register.summarySubmitted') }}</span>
               <strong class="saved yg-text-num">{{ stats.saved }}</strong>
             </div>
             <div v-if="stats.duplicate" class="summary-item">
-              <span>重复</span>
+              <span>{{ t('activity.register.summaryDuplicate') }}</span>
               <strong class="warning yg-text-num">{{ stats.duplicate }}</strong>
             </div>
             <div class="summary-item">
-              <span>待确认</span>
+              <span>{{ t('activity.register.summaryWarning') }}</span>
               <strong class="warning yg-text-num">{{ stats.warning }}</strong>
             </div>
             <div class="summary-item">
-              <span>错误</span>
+              <span>{{ t('activity.register.summaryError') }}</span>
               <strong class="error yg-text-num">{{ stats.error }}</strong>
             </div>
           </div>
@@ -3111,14 +3161,14 @@ onBeforeUnmount(() => {
             <thead>
               <tr>
                 <th class="rownum-col">#</th>
-                <th class="id-col">学号</th>
-                <th class="name-col">姓名</th>
-                <th class="class-col">班级</th>
-                <th class="duration-col">时长 (h)</th>
-                <th class="mode-col">模式</th>
-                <th class="note-col">备注（仅导出）</th>
-                <th class="status-col">状态</th>
-                <th class="action-col">操作</th>
+                <th class="id-col">{{ t('activity.register.columnStudentId') }}</th>
+                <th class="name-col">{{ t('activity.register.columnName') }}</th>
+                <th class="class-col">{{ t('activity.register.columnClass') }}</th>
+                <th class="duration-col">{{ t('activity.register.columnDuration') }}</th>
+                <th class="mode-col">{{ t('activity.register.columnMode') }}</th>
+                <th class="note-col">{{ t('activity.register.columnNote') }}</th>
+                <th class="status-col">{{ t('activity.register.columnStatus') }}</th>
+                <th class="action-col">{{ t('activity.register.columnAction') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -3144,8 +3194,8 @@ onBeforeUnmount(() => {
                       :value="row.studentId"
                       inputmode="numeric"
                       autocomplete="off"
-                      placeholder="学号"
-                      aria-label="学号"
+                      :placeholder="t('activity.register.columnStudentId')"
+                      :aria-label="t('activity.register.columnStudentId')"
                       :aria-invalid="row.status === 'error'"
                       @input="onIdInput(row, $event)"
                       @focus="onCellFocus(r, 0)"
@@ -3161,7 +3211,13 @@ onBeforeUnmount(() => {
                       >
                         <span class="candidate-name">{{ candidate.name }}</span>
                         <span class="candidate-meta">
-                          {{ candidate.studentId }} · {{ candidate.className || '未分班' }}
+                          {{
+                            candidate.studentId
+                          }}
+                          ·
+                          {{
+                            candidate.className || t('activity.register.unassignedClass')
+                          }}
                         </span>
                       </button>
                     </div>
@@ -3178,8 +3234,8 @@ onBeforeUnmount(() => {
                       :data-cell="`${r}-1`"
                       :value="row.name"
                       autocomplete="off"
-                      placeholder="姓名"
-                      aria-label="姓名"
+                      :placeholder="t('activity.register.columnName')"
+                      :aria-label="t('activity.register.columnName')"
                       :aria-invalid="row.status === 'error'"
                       @input="onNameInput(row, $event)"
                       @focus="onCellFocus(r, 1)"
@@ -3195,7 +3251,13 @@ onBeforeUnmount(() => {
                       >
                         <span class="candidate-name">{{ candidate.name }}</span>
                         <span class="candidate-meta">
-                          {{ candidate.studentId }} · {{ candidate.className || '未分班' }}
+                          {{
+                            candidate.studentId
+                          }}
+                          ·
+                          {{
+                            candidate.className || t('activity.register.unassignedClass')
+                          }}
                         </span>
                       </button>
                     </div>
@@ -3218,7 +3280,7 @@ onBeforeUnmount(() => {
                     inputmode="decimal"
                     autocomplete="off"
                     placeholder="0.0"
-                    aria-label="时长"
+                    :aria-label="t('activity.register.columnDurationShort')"
                     :aria-invalid="row.status === 'error'"
                     @input="onDurationInput(row, $event)"
                     @focus="onCellFocus(r, 2)"
@@ -3236,7 +3298,7 @@ onBeforeUnmount(() => {
                     v-model="row.mode"
                     class="cell-select"
                     :data-cell="`${r}-3`"
-                    aria-label="模式"
+                    :aria-label="t('activity.register.columnModeShort')"
                     :aria-invalid="row.status === 'error'"
                     @change="onModeChange(row)"
                     @focus="onCellFocus(r, 3)"
@@ -3253,8 +3315,8 @@ onBeforeUnmount(() => {
                     class="cell-input"
                     :data-cell="`${r}-4`"
                     autocomplete="off"
-                    placeholder="可选"
-                    aria-label="备注"
+                    :placeholder="t('activity.register.optional')"
+                    :aria-label="t('activity.register.columnNoteShort')"
                     @focus="onCellFocus(r, 4)"
                     @keydown="onGridKeydown($event, r, 4)"
                   />
@@ -3293,8 +3355,8 @@ onBeforeUnmount(() => {
                       circle
                       size="small"
                       :icon="CopyDocument"
-                      title="复制行"
-                      aria-label="复制行"
+                      :title="t('activity.register.copyRow')"
+                      :aria-label="t('activity.register.copyRow')"
                       @click="duplicateRow(r)"
                     />
                     <ElButton
@@ -3303,8 +3365,8 @@ onBeforeUnmount(() => {
                       size="small"
                       type="danger"
                       :icon="Delete"
-                      title="删除行"
-                      aria-label="删除行"
+                      :title="t('activity.register.deleteRow')"
+                      :aria-label="t('activity.register.deleteRow')"
                       @click="removeRow(r)"
                     />
                   </div>
@@ -3314,7 +3376,9 @@ onBeforeUnmount(() => {
           </table>
         </div>
         <div class="grid-footer">
-          <ElButton type="primary" plain :icon="Plus" @click="addRow">添加行</ElButton>
+          <ElButton type="primary" plain :icon="Plus" @click="addRow">
+            {{ t('activity.register.addRow') }}
+          </ElButton>
         </div>
       </section>
     </div>
@@ -3522,9 +3586,9 @@ onBeforeUnmount(() => {
                   <th class="is-num">#</th>
                   <th>{{ t('activity.register.overwriteColStudentId') }}</th>
                   <th>{{ t('activity.register.overwriteColName') }}</th>
-                  <th class="is-num">时长</th>
-                  <th>模式</th>
-                  <th>备注</th>
+                  <th class="is-num">{{ t('activity.register.columnDurationShort') }}</th>
+                  <th>{{ t('activity.register.columnModeShort') }}</th>
+                  <th>{{ t('activity.register.columnNoteShort') }}</th>
                 </tr>
               </thead>
               <tbody>

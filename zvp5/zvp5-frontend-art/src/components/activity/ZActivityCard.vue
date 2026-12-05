@@ -84,7 +84,7 @@ const refresh = () => emits('refresh')
       v-else-if="error"
       icon="error"
       status="error"
-      title="出现错误"
+      :title="t('common.error')"
     />
   </div>
   <ElSkeleton v-else v-model="loading" :rows="4" animated :throttle="500" />

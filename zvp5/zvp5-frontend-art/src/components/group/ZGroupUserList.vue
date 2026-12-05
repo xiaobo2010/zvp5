@@ -162,12 +162,8 @@ watch(pwdm, refresh)
 async function exportUserList() {
   const name =
     id.value === ''
-      ? locale.value === 'zh-CN'
-        ? `全校学生名单`
-        : `Student List`
-      : locale.value === 'zh-CN'
-        ? `${group?.value?.name}学生名单`
-        : `Student List of ${group?.value?.name}`
+      ? t('manage.groupDetails.userList.exportNameAll')
+      : t('manage.groupDetails.userList.exportNameGroup', { name: group?.value?.name })
   if (id.value) {
     await api.group.template(id.value, name)
   }

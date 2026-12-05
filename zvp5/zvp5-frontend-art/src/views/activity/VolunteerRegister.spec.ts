@@ -12,7 +12,26 @@ vi.mock('@/api', () => ({
 vi.mock('@/stores/user', () => ({
   useUserStore: () => ({ isLogin: true, _id: 'manager', position: ['admin'] })
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => {
+  const copy: Record<string, string> = {
+    'activity.batchRegister.readList': '读入名单',
+    'activity.batchRegister.submit': '提交登记',
+    'activity.batchRegister.savedSummary': '已登记 {saved} 条，{pending} 行需处理',
+    'activity.batchRegister.invalidDuration': '请输入有效的时长。',
+    'activity.batchRegister.durationRange': '时长必须大于 0 且不超过 25 小时。',
+    'activity.batchRegister.modeMismatch': '计时类型与活动不匹配。',
+    'activity.batchRegister.duplicate': '名单中同一成员及计时类型重复。'
+  }
+  return {
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        Object.entries(params ?? {}).reduce(
+          (value, [name, replacement]) => value.replace(`{${name}}`, String(replacement)),
+          copy[key] ?? key
+        )
+    })
+  }
+})
 vi.mock('@/utils/errorMessage', () => ({ resolveErrorMessage: () => '请求失败' }))
 vi.mock('@/plugins/axios.ts', () => ({ default: vi.fn() }))
 vi.mock('./VolunteerOcrImport.vue', () => ({

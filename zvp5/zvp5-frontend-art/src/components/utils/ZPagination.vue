@@ -14,6 +14,9 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useWindowSize } from '@vueuse/core'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -368,11 +371,19 @@ watch([visiblePages, slotPx], () => {
     :class="{ 'is-mobile': isMobile }"
     :style="{ '--yg-pg-slot': `${slotPx}px` }"
   >
-    <span v-if="!isMobile" class="yg-pg__total">共 {{ total }} 条</span>
+    <span v-if="!isMobile" class="yg-pg__total">
+      {{ t('common.pagination.total', { total }) }}
+    </span>
 
     <label v-if="!isMobile" class="yg-pg__size">
-      <select v-model.number="sizeModel" class="yg-pg__select" aria-label="每页条数">
-        <option v-for="size in sizeOptions" :key="size" :value="size">{{ size }} 条/页</option>
+      <select
+        v-model.number="sizeModel"
+        class="yg-pg__select"
+        :aria-label="t('common.pagination.pageSizeAria')"
+      >
+        <option v-for="size in sizeOptions" :key="size" :value="size">
+          {{ size }} {{ t('common.pagination.perPage') }}
+        </option>
       </select>
     </label>
 
@@ -381,7 +392,7 @@ watch([visiblePages, slotPx], () => {
         type="button"
         class="yg-pg__btn"
         :disabled="localPage <= 1"
-        aria-label="上一页"
+        :aria-label="t('common.pagination.previous')"
         @click="commit(localPage - 1)"
       >
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -401,7 +412,7 @@ watch([visiblePages, slotPx], () => {
         class="yg-pg__track"
         :class="{ 'is-dragging': dragging }"
         role="group"
-        aria-label="页码，可左右拖动快速翻页"
+        :aria-label="t('common.pagination.pageDragAria')"
         @pointerdown="onPointerDown"
         @click.capture="onClickCapture"
       >
@@ -413,7 +424,7 @@ watch([visiblePages, slotPx], () => {
           class="yg-pg__num"
           :class="{ 'is-active': page === localPage }"
           :aria-current="page === localPage ? 'page' : undefined"
-          :aria-label="`第 ${page} 页`"
+          :aria-label="t('common.pagination.pageAria', { page })"
           @click="selectPage(page, $event)"
         >
           {{ page }}
@@ -424,7 +435,7 @@ watch([visiblePages, slotPx], () => {
         type="button"
         class="yg-pg__btn"
         :disabled="localPage >= pageCount"
-        aria-label="下一页"
+        :aria-label="t('common.pagination.next')"
         @click="commit(localPage + 1)"
       >
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -440,10 +451,12 @@ watch([visiblePages, slotPx], () => {
       </button>
     </div>
 
-    <span class="yg-pg__status" aria-live="polite"> 第 {{ localPage }} / {{ pageCount }} 页 </span>
+    <span class="yg-pg__status" aria-live="polite">
+      {{ t('common.pagination.status', { page: localPage, total: pageCount }) }}
+    </span>
 
     <label v-if="!isMobile" class="yg-pg__jump">
-      前往
+      {{ t('common.pagination.goto') }}
       <input
         v-model="jumpInput"
         class="yg-pg__jump-input"
@@ -451,11 +464,11 @@ watch([visiblePages, slotPx], () => {
         min="1"
         :max="pageCount"
         inputmode="numeric"
-        aria-label="跳转到指定页"
+        :aria-label="t('common.pagination.gotoAria')"
         @keydown.enter="applyJump"
         @blur="applyJump"
       />
-      页
+      {{ t('common.pagination.page') }}
     </label>
   </div>
 </template>

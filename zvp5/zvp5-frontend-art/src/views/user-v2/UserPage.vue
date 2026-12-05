@@ -324,7 +324,7 @@ async function issueTempPasswordForUser() {
       {
         type: 'warning',
         confirmButtonText: t('manage.personalPanel.tempPassword.confirmButton'),
-        cancelButtonText: t('action.cancel', '取消')
+        cancelButtonText: t('common.cancel')
       }
     )
   } catch {
@@ -371,7 +371,7 @@ async function clearPrimaryDevice() {
       {
         type: 'warning',
         confirmButtonText: t('manage.personalPanel.clearDevice.confirmButton'),
-        cancelButtonText: t('action.cancel', '取消'),
+        cancelButtonText: t('common.cancel'),
         confirmButtonClass: 'el-button--danger'
       }
     )
@@ -509,7 +509,7 @@ watch(
             {{ banTagText }}
           </ElTag>
         </div>
-        <p class="phx-head__lead">查看用户资料、活动记录与账号状态。</p>
+        <p class="phx-head__lead">{{ t('manage.personalPanel.description') }}</p>
         <span class="phx-head__index" aria-hidden="true">05</span>
       </template>
       <template #extra>
@@ -643,7 +643,7 @@ watch(
       </p>
       <template #footer>
         <ElButton @click="banDialogVisible = false">
-          {{ t('action.cancel', '取消') }}
+          {{ t('common.cancel') }}
         </ElButton>
         <ElButton
           type="danger"

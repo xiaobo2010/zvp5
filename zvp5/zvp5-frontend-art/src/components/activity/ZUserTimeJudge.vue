@@ -83,7 +83,7 @@ const sums = computed<UserActivityTimeSums>(() => ({
 async function getTime() {
   if (!user.value) return
   if (!canRead.value) {
-    error.value = '无权限查看该用户时长'
+    error.value = t('home.panels.time.noPermission')
     loading.value = false
     return
   }
@@ -102,7 +102,7 @@ async function getTime() {
       }
     }
   } catch {
-    error.value = '时长数据加载失败，请稍后重试'
+    error.value = t('home.panels.time.loadFailed')
   } finally {
     loading.value = false
   }
@@ -127,7 +127,12 @@ const reportPage = ref(false)
 
 <template>
   <div>
-    <ElDialog fullscreen destroy-on-close title="义工时长明细" v-model="reportPage">
+    <ElDialog
+      fullscreen
+      destroy-on-close
+      :title="t('home.panels.time.detailTitle')"
+      v-model="reportPage"
+    >
       <ZDetailedAnalysis :id="user" mode="on-campus" :sums="sums" />
     </ElDialog>
     <ElCard
@@ -138,18 +143,18 @@ const reportPage = ref(false)
           <span class="text-lg">{{ t('home.panels.time.title') }}</span>
         </ElCol>
         <ElCol :span="12" style="text-align: right">
-          <ElTooltip content="查看时长明细" placement="top">
+          <ElTooltip :content="t('home.panels.time.details')" placement="top">
             <ElButton
               :icon="TableReport"
               text
               bg
               circle
-              aria-label="查看时长明细"
+              :aria-label="t('home.panels.time.details')"
               @click="reportPage = true"
             />
           </ElTooltip>
           <ElDivider v-if="user === userStore._id" direction="vertical" />
-          <ElTooltip content="刷新时长" placement="top">
+          <ElTooltip :content="t('home.panels.time.refresh')" placement="top">
             <ElButton
               type="success"
               :disabled="loading"
@@ -157,7 +162,7 @@ const reportPage = ref(false)
               text
               bg
               circle
-              aria-label="刷新时长"
+              :aria-label="t('home.panels.time.refresh')"
               @click="getTime"
             />
           </ElTooltip>

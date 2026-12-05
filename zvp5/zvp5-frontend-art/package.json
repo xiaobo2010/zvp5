@@ -10,6 +10,7 @@
   "type": "module",
   "scripts": {
     "design:sync": "node scripts/sync-design-css.mjs",
+    "i18n:audit": "node scripts/audit-i18n.mjs",
     "predev": "pnpm run design:sync",
     "dev": "vite --port 5173",
     "prebuild": "pnpm run design:sync",

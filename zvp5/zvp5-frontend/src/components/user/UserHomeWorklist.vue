@@ -17,15 +17,8 @@ import type { AiRun } from '@/../types/ai'
 import type { Log } from '@/../types/log'
 
 const props = defineProps<{ isAdmin: boolean }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const router = useRouter()
-const LOG_TYPE_LABELS: Record<string, string> = {
-  risk_alert: '风险告警',
-  risk_ban: '风险封禁',
-  security_alert: '安全告警',
-  platform_misuse_violation: '平台违规告警',
-  agent_jailbreak_warning: 'ZVAgent 越狱告警'
-}
 
 const page = ref(1)
 const perPage = 10
@@ -129,7 +122,9 @@ function openLogs() {
 }
 
 function logTypeLabel(type?: string): string {
-  return type ? (LOG_TYPE_LABELS[type] ?? type) : '可疑事件'
+  if (!type) return t('home.panels.suspiciousLogs.unknown')
+  const key = `log.events.${type}`
+  return te(key) ? t(key) : type
 }
 
 onMounted(() => {

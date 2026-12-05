@@ -40,14 +40,14 @@ header.setHeader(t('nav.about'))
       </div>
       <div class="phx-about__copy">
         <p class="phx-about__kicker">Volunteer System</p>
-        <h2 id="about-title" class="phx-about__name">镇海中学义工平台</h2>
+        <h2 id="about-title" class="phx-about__name">{{ t('about.name') }}</h2>
         <p class="phx-about__bio">{{ t('about.bio') }}</p>
       </div>
       <dl class="phx-about__specs">
         <div class="phx-about__spec phx-about__spec--version">
           <dt>Version</dt>
           <dd>
-            <span class="phx-about__spec-zh">版本</span>
+            <span class="phx-about__spec-zh">{{ t('about.version') }}</span>
             <b>{{ version }}</b>
           </dd>
         </div>
@@ -69,7 +69,7 @@ header.setHeader(t('nav.about'))
     >
       <div class="phx-panel__head">
         <span class="phx-panel__code" aria-hidden="true">DOC</span>
-        <h2 id="about-license-title" class="phx-panel__title">关于本项目</h2>
+        <h2 id="about-license-title" class="phx-panel__title">{{ t('about.sectionTitle') }}</h2>
       </div>
       <div class="phx-panel__body">
         <p class="phx-about__credit">

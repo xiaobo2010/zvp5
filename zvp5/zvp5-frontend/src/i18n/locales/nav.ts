@@ -2,6 +2,7 @@ export const zhCN = {
   home: '首页',
   profile: '我的',
   profileDetails: '我的资料',
+  mainAria: '主导航',
   activity: '义工列表',
   notifications: '站内通知',
   manage: '平台管理',
@@ -35,6 +36,7 @@ export const zhCN = {
   },
   about: '关于',
   logout: '退出登录',
+  logoutConfirm: '退出登录后需要重新验证身份，确定要退出吗？',
   reset: '密码修改',
   banned: {
     title: '账号已被封禁',
@@ -78,6 +80,29 @@ export const zhCN = {
   },
   login: {
     pageTitle: '登录义工平台',
+    brandName: '义工平台',
+    brandEyebrow: '镇海中学 · 义工管理',
+    brandIntroAria: '平台介绍',
+    heroTitleLead: '把时间，',
+    heroTitleTail: '留给有意义的事。',
+    heroLead: '记录义工时长，参与校园与社区活动，查看自己的参与轨迹。',
+    heroPoints: {
+      rules: '义工时长与折算规则',
+      records: '活动状态与参与记录',
+      security: '个人资料与设备安全'
+    },
+    passwordReset: {
+      title: '您必须修改密码',
+      before: '为确保您的账号安全，',
+      after: '您必须修改密码后才能继续使用本系统。',
+      change: '修改密码',
+      logout: '退出登录',
+      cancel: '取消'
+    },
+    offline: {
+      title: '连接已断开',
+      message: '已加载备用缓存数据但无法进行操作。'
+    },
     actions: {
       login: '登录',
       reset: '重置',

@@ -493,11 +493,11 @@ async function logout() {
   accountMenuOpen.value = false
   try {
     await ElMessageBox.confirm(
-      t('nav.logoutConfirm', '退出登录后需要重新验证身份，确定要退出吗？'),
-      t('nav.logout', '退出登录'),
+      t('nav.logoutConfirm'),
+      t('nav.logout'),
       {
-        confirmButtonText: t('nav.logout', '退出登录'),
-        cancelButtonText: t('action.cancel', '取消'),
+        confirmButtonText: t('nav.logout'),
+        cancelButtonText: t('common.cancel'),
         type: 'warning',
         confirmButtonClass: 'el-button--danger',
         closeOnClickModal: false
@@ -519,19 +519,19 @@ const accountItems = computed(() => [
   {
     key: 'profile',
     icon: User,
-    label: t('nav.profileDetails', '我的资料'),
+    label: t('nav.profileDetails'),
     action: openProfile
   },
   {
     key: 'reset',
     icon: Lock,
-    label: t('nav.reset', '密码修改'),
+    label: t('nav.reset'),
     action: changePassword
   },
   {
     key: 'logout',
     icon: SwitchButton,
-    label: t('nav.logout', '退出登录'),
+    label: t('nav.logout'),
     action: logout
   }
 ])
@@ -540,7 +540,7 @@ const accountItems = computed(() => [
 <template>
   <nav
     :class="['yg-glass-nav', 'yg-glass-nav--v2', verticalMode ? 'yg-glass-nav--portrait' : 'yg-glass-nav--landscape']"
-    aria-label="主导航"
+    :aria-label="t('nav.mainAria')"
   >
     <div ref="itemsRef" class="yg-glass-nav__items">
       <span
@@ -591,7 +591,7 @@ const accountItems = computed(() => [
         v-if="showThemeToggle"
         type="button"
         class="yg-glass-nav__item yg-glass-nav__theme"
-        :aria-label="t('nav.toggleDark', '切换深浅色模式')"
+        :aria-label="t('nav.toggleDark')"
         @click="toggleDark"
       >
         <span
@@ -618,7 +618,7 @@ const accountItems = computed(() => [
             class="yg-glass-nav__item yg-glass-nav__account"
             aria-haspopup="menu"
             :aria-expanded="accountMenuOpen ? 'true' : 'false'"
-            :aria-label="t('nav.accountMenu', '账号菜单')"
+            :aria-label="t('nav.accountMenu')"
           >
             <!-- 账号徽记整块 aria-hidden，可读名称在按钮 aria-label 上。 -->
             <ZUserAvatar size="xs" :name="user.name" :code="user.id" />

@@ -66,15 +66,15 @@ function moveTo(type: string) {
     <header class="phx-head">
       <div class="phx-head__copy">
         <p class="phx-head__eyebrow">Activity · {{ tab }}</p>
-        <h1 class="phx-head__title">义工活动</h1>
+        <h1 class="phx-head__title">{{ t('activity.view.title') }}</h1>
         <p class="phx-head__lead">
-          查看你参与的、班级的与全校的义工活动；状态与时长以平台记录为准。
+          {{ t('activity.view.subtitle') }}
         </p>
       </div>
       <span class="phx-head__index" aria-hidden="true">02</span>
     </header>
 
-    <nav class="phx-tabs" aria-label="义工活动范围">
+    <nav class="phx-tabs" :aria-label="t('activity.view.scopeAria')">
       <span class="phx-tabs__label" aria-hidden="true">Scope</span>
       <button
         v-for="pane in panes.filter((item) => item.visibility)"

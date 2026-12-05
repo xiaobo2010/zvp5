@@ -281,7 +281,7 @@ watch(search, debouncedRefresh)
                 v-if="activity.status === 'pending' || activity.status === 'effective'"
                 type="primary" round size="small" :icon="EditPen" @click="goRegister"
               >
-                批量登记
+                {{ t('activity.member.batchRegister') }}
               </ElButton>
             </template>
             <template #default="scope">

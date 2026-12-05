@@ -37,7 +37,7 @@ header.setHeader(t('nav.about'))
         <div class="phx-about__spec phx-about__spec--version">
           <dt>Version</dt>
           <dd>
-            <span class="phx-about__spec-zh">版本</span>
+            <span class="phx-about__spec-zh">{{ t('about.version') }}</span>
             <b>{{ version }}</b>
           </dd>
         </div>

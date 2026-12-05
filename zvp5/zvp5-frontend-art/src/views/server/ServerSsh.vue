@@ -727,7 +727,7 @@ function downloadSuggestedSh() {
   if (!command) return
   try {
     const notes = [
-      'AI 生成的 SSH 命令建议；执行前请逐字核对，脚本不会自动执行。',
+      t('server.ssh.suggest.downloadNotice'),
       ...(suggestExplanation.value.trim() ? suggestExplanation.value.trim().split('\n') : [])
     ]
     const body = [

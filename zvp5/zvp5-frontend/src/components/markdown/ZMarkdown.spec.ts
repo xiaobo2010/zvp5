@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ZMarkdown from './ZMarkdown.vue'
 import { renderMarkdown, renderMarkdownInline } from '@/utils/markdown.ts'
 
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string) => (key === 'markdown.truncated' ? '内容过长已截断' : key)
+  })
+}))
+
 /**
  * Markdown 渲染组件。
  *

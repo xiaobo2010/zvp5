@@ -183,14 +183,14 @@ const checks = computed(() => {
       errors.set(row.number, match.message)
       if (match.candidates.length) matches.set(row.number, match.candidates)
     } else if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rawDuration)) {
-      errors.set(row.number, '请输入有效的时长。')
+    errors.set(row.number, t('activity.batchRegister.invalidDuration'))
     } else if (!(duration > 0 && duration <= 25)) {
-      errors.set(row.number, '时长必须大于 0 且不超过 25 小时。')
+    errors.set(row.number, t('activity.batchRegister.durationRange'))
     } else if (
       !modes.includes(mode) ||
       (props.activity.type !== 'hybrid' && props.activity.type !== mode)
     ) {
-      errors.set(row.number, '计时类型与活动不匹配。')
+    errors.set(row.number, t('activity.batchRegister.modeMismatch'))
     } else {
       const entry = { row: row.number, member: { member: match.record.oid, mode, duration } }
       const key = registrationKey(entry.member)
@@ -201,7 +201,7 @@ const checks = computed(() => {
   }
   for (const group of registrations.values()) {
     if (group.length === 1) valid.push(group[0])
-    else for (const entry of group) errors.set(entry.row, '名单中同一成员及计时类型重复。')
+    else for (const entry of group) errors.set(entry.row, t('activity.batchRegister.duplicate'))
   }
   return { valid, errors, matches }
 })
@@ -256,7 +256,7 @@ function normalizeImportedMode(value: string) {
 
 function append(imported: ImportedVolunteerRow[]) {
   if (!imported.length) {
-    importNotice.value = '没有可导入的名单。'
+    importNotice.value = t('activity.batchRegister.emptyImport')
     return
   }
   if (imported.length > remaining.value) {
@@ -319,7 +319,7 @@ async function importFile(event: Event) {
       if (active) applyPaste(utf8.includes('\ufffd') ? new TextDecoder('gbk').decode(buffer) : utf8)
     }
   } catch {
-    importNotice.value = '无法读取该文件。'
+    importNotice.value = t('activity.batchRegister.readFileFailed')
   } finally {
     input.value = ''
     importing.value = false
@@ -332,7 +332,7 @@ async function readRoster() {
   let page = 1
   let total: number
   do {
-    if (!canWrite()) throw new Error('当前账号或活动状态不允许登记。')
+    if (!canWrite()) throw new Error(t('activity.batchRegister.forbidden'))
     const response = await api.activity.member.reads_v3(props.activity._id, page, pageSize, '', {
       fresh: true,
       timeout: 60000
@@ -354,7 +354,7 @@ async function submit() {
     const valid = checks.value.valid
     const result = valid.length
       ? await registerValidRows(valid, readRoster, (members) => {
-          if (!canWrite()) throw new Error('当前账号或活动状态不允许登记。')
+    if (!canWrite()) throw new Error(t('activity.batchRegister.forbidden'))
           return api.activity.member.insertMany(props.activity._id, members, {
             rejectExisting: true,
             timeout: 60000,
@@ -382,7 +382,7 @@ function issue(row: InputRow) {
 <template>
   <ElDialog
     :model-value="visible"
-    title="批量登记"
+    :title="t('activity.batchRegister.title')"
     width="min(62rem, 96vw)"
     top="5vh"
     append-to-body
@@ -397,21 +397,21 @@ function issue(row: InputRow) {
   >
     <div id="batch-register" class="batch-editor">
       <div class="batch-toolbar">
-        <ElButton :disabled="locked || rows.length >= limit" @click="rows.push(inputRow())"
-          >添加一行</ElButton
-        >
-        <ElButton :disabled="locked || remaining <= 0" @click="fileInput?.click()"
-          >导入表格</ElButton
-        >
+        <ElButton :disabled="locked || rows.length >= limit" @click="rows.push(inputRow())">
+          {{ t('activity.batchRegister.addRow') }}
+        </ElButton>
+        <ElButton :disabled="locked || remaining <= 0" @click="fileInput?.click()">
+          {{ t('activity.batchRegister.import') }}
+        </ElButton>
         <VolunteerOcrImport
           :remaining="remaining"
           :disabled="locked"
           @rows="applyOcr"
           @busy="ocrBusy = $event"
         />
-        <ElButton text :disabled="locked || loadingStudents" @click="refreshStudents(true)"
-          >刷新学生名单</ElButton
-        >
+        <ElButton text :disabled="locked || loadingStudents" @click="refreshStudents(true)">
+          {{ t('activity.batchRegister.refreshStudents') }}
+        </ElButton>
         <input
           ref="fileInput"
           type="file"
@@ -420,13 +420,15 @@ function issue(row: InputRow) {
           @change="importFile"
         />
       </div>
-      <p v-if="loadingStudents" role="status">正在读取学生名单…</p>
+      <p v-if="loadingStudents" role="status">{{ t('activity.batchRegister.readingStudents') }}</p>
       <p v-else-if="studentError" role="alert">{{ studentError }}</p>
-      <p v-else-if="!students.length" role="alert">学生名单为空，请刷新后再提交。</p>
+      <p v-else-if="!students.length" role="alert">
+        {{ t('activity.batchRegister.studentsEmpty') }}
+      </p>
       <details>
-        <summary>粘贴名单</summary>
+        <summary>{{ t('activity.batchRegister.pasteTitle') }}</summary>
         <div class="batch-paste">
-          <label for="batch-paste-input">从表格复制学号、姓名和时长（小时）。</label>
+          <label for="batch-paste-input">{{ t('activity.batchRegister.pasteHint') }}</label>
           <textarea
             id="batch-paste-input"
             v-model="paste"
@@ -434,26 +436,31 @@ function issue(row: InputRow) {
             :disabled="locked"
             rows="3"
           />
-          <ElButton :disabled="locked || !paste.trim()" @click="applyPaste(paste)"
-            >读入名单</ElButton
-          >
+          <ElButton :disabled="locked || !paste.trim()" @click="applyPaste(paste)">
+            {{ t('activity.batchRegister.readList') }}
+          </ElButton>
         </div>
       </details>
       <p v-if="importNotice" role="status">{{ importNotice }}</p>
       <p v-if="savedCount !== undefined" role="status">
-        已登记 {{ savedCount }} 条，{{ rows.filter((row) => issue(row)).length }} 行需处理。
+        {{
+          t('activity.batchRegister.savedSummary', {
+            saved: savedCount,
+            pending: rows.filter((row) => issue(row)).length
+          })
+        }}
       </p>
       <div class="batch-table" @paste="onGridPaste">
         <table>
           <thead>
             <tr>
-              <th>行号</th>
-              <th>学号</th>
-              <th>姓名</th>
-              <th>时长（小时）</th>
-              <th>计时类型</th>
-              <th>问题</th>
-              <th>操作</th>
+              <th>{{ t('activity.batchRegister.rowNumber') }}</th>
+              <th>{{ t('activity.batchRegister.studentId') }}</th>
+              <th>{{ t('activity.batchRegister.name') }}</th>
+              <th>{{ t('activity.batchRegister.durationHours') }}</th>
+              <th>{{ t('activity.batchRegister.mode') }}</th>
+              <th>{{ t('activity.batchRegister.issue') }}</th>
+              <th>{{ t('activity.batchRegister.actions') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -462,7 +469,7 @@ function issue(row: InputRow) {
               <td>
                 <ElAutocomplete
                   v-model="row.studentId"
-                  :aria-label="`第 ${row.number} 行学号`"
+                  :aria-label="t('activity.batchRegister.rowStudentAria', { row: row.number })"
                   class="student-autocomplete"
                   inputmode="numeric"
                   :disabled="locked"
@@ -481,7 +488,7 @@ function issue(row: InputRow) {
               <td>
                 <ElAutocomplete
                   v-model="row.name"
-                  :aria-label="`第 ${row.number} 行姓名`"
+                  :aria-label="t('activity.batchRegister.rowNameAria', { row: row.number })"
                   class="student-autocomplete"
                   :disabled="locked"
                   :trigger-on-focus="false"
@@ -498,11 +505,11 @@ function issue(row: InputRow) {
                 <select
                   v-if="checks.matches.has(row.number)"
                   class="yg-input"
-                  :aria-label="`第 ${row.number} 行匹配学生`"
+                  :aria-label="t('activity.batchRegister.rowMatchAria', { row: row.number })"
                   :disabled="locked"
                   @change="chooseStudent(row, $event)"
                 >
-                  <option value="">选择学生</option>
+                  <option value="">{{ t('activity.batchRegister.chooseStudent') }}</option>
                   <option
                     v-for="candidate in checks.matches.get(row.number)"
                     :key="candidate.oid"
@@ -515,7 +522,7 @@ function issue(row: InputRow) {
               <td>
                 <input
                   v-model="row.duration"
-                  :aria-label="`第 ${row.number} 行时长`"
+                  :aria-label="t('activity.batchRegister.rowDurationAria', { row: row.number })"
                   inputmode="decimal"
                   class="yg-input"
                   :disabled="locked"
@@ -527,7 +534,7 @@ function issue(row: InputRow) {
                   v-if="activity.type === 'hybrid' || row.mode !== activity.type"
                   v-model="row.mode"
                   class="yg-input"
-                  :aria-label="`第 ${row.number} 行计时类型`"
+                  :aria-label="t('activity.batchRegister.rowModeAria', { row: row.number })"
                   :disabled="locked"
                   @change="clearIssue(row.number)"
                 >
@@ -548,9 +555,9 @@ function issue(row: InputRow) {
               </td>
               <td class="batch-issue">{{ issue(row) }}</td>
               <td>
-                <ElButton text type="danger" :disabled="locked" @click="removeRow(row.number)"
-                  >删除行</ElButton
-                >
+                <ElButton text type="danger" :disabled="locked" @click="removeRow(row.number)">
+                  {{ t('activity.batchRegister.deleteRow') }}
+                </ElButton>
               </td>
             </tr>
           </tbody>
@@ -558,14 +565,16 @@ function issue(row: InputRow) {
       </div>
     </div>
     <template #footer>
-      <ElButton :disabled="locked" @click="emit('close')">关闭</ElButton>
+      <ElButton :disabled="locked" @click="emit('close')">
+        {{ t('activity.batchRegister.close') }}
+      </ElButton>
       <ElButton
         type="primary"
         :loading="submitting"
         :disabled="locked || loadingStudents || !students.length || !rows.some(hasContent)"
         @click="submit"
       >
-        提交登记
+        {{ t('activity.batchRegister.submit') }}
       </ElButton>
     </template>
   </ElDialog>

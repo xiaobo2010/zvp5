@@ -1,4 +1,6 @@
 export const zhCN = {
+  truncated: '内容过长已截断',
+  externalLinkBlocked: '学海设备不支持跳转外部链接',
   editor: {
     bold: '加粗',
     italic: '斜体',

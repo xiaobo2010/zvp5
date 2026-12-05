@@ -94,8 +94,11 @@ function modeLabel(mode: string): string {
 async function acquireOcrProof(): Promise<string> {
   const proof = deviceLocked()
     ? await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
-    : await temporaryToken(String(userStore._id || userStore.id), 'OCR 操作需要验证当前账号密码')
-  if (!proof) throw new Error('未取得验证凭证')
+    : await temporaryToken(
+        String(userStore._id || userStore.id),
+        t('activity.register.ocrVerifyReason')
+      )
+  if (!proof) throw new Error(t('activity.register.noVerificationToken'))
   return proof
 }
 
@@ -107,7 +110,7 @@ async function triggerOcr() {
   } catch {
     ocrVerificationToken = ''
     ElMessage({
-      message: '未验证密码，已取消本次识别',
+      message: t('activity.register.ocrVerifyCancelled'),
       type: 'warning',
       plain: true,
       grouping: true
@@ -119,11 +122,13 @@ async function triggerOcr() {
 
 function describeOcrProgress(progress: VolunteerOcrProgress): string {
   if (progress.stage === 'uploading') {
-    return progress.progress === undefined ? '上传图片…' : `上传图片 ${progress.progress}%`
+    return progress.progress === undefined
+      ? t('activity.register.uploadingImage')
+      : `${t('activity.register.uploadingImage')} ${progress.progress}%`
   }
-  if (progress.stage === 'queued') return '已加入 OCR 队列…'
-  if (progress.status === 'processing') return 'OCR 识别中…'
-  return '等待 OCR 结果…'
+  if (progress.stage === 'queued') return t('activity.register.ocrQueued')
+  if (progress.status === 'processing') return t('activity.register.ocrRecognizing')
+  return t('activity.register.waitingOcr')
 }
 
 async function onOcrFile(event: Event) {
@@ -132,9 +137,9 @@ async function onOcrFile(event: Event) {
   if (!file) return
   emit('busy', true)
   ocrLoading.value = true
-  ocrStage.value = '准备上传…'
+    ocrStage.value = t('activity.register.preparingUpload')
   try {
-    if (!ocrVerificationToken) throw new Error('请重新验证密码后使用 OCR')
+    if (!ocrVerificationToken) throw new Error(t('activity.register.reverifyOcr'))
     const verificationToken = ocrVerificationToken
     ocrVerificationToken = ''
     const result = await parseVolunteerSheet(
@@ -280,7 +285,7 @@ async function rerunOcrReview() {
   const oid = ocrReviewAttachmentOid.value
   if (!oid || ocrReviewLoading.value) return
   ocrReviewLoading.value = true
-  ocrStage.value = '准备重新识别…'
+    ocrStage.value = t('activity.register.preparingRerun')
   const reportProgress = (progress: VolunteerOcrProgress) => {
     ocrStage.value = describeOcrProgress(progress)
   }
@@ -332,9 +337,9 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <ElButton :disabled="disabled || remaining <= 0" :loading="ocrLoading" @click="triggerOcr"
-    >OCR 识别</ElButton
-  >
+  <ElButton :disabled="disabled || remaining <= 0" :loading="ocrLoading" @click="triggerOcr">
+    {{ t('activity.register.ocrAction') }}
+  </ElButton>
   <input
     ref="ocrInput"
     type="file"
@@ -486,9 +491,9 @@ onBeforeUnmount(() => {
                 <th class="is-num">#</th>
                 <th>{{ t('activity.register.overwriteColStudentId') }}</th>
                 <th>{{ t('activity.register.overwriteColName') }}</th>
-                <th class="is-num">时长</th>
-                <th>模式</th>
-                <th>备注</th>
+                <th class="is-num">{{ t('activity.register.columnDurationShort') }}</th>
+                <th>{{ t('activity.register.columnModeShort') }}</th>
+                <th>{{ t('activity.register.columnNoteShort') }}</th>
               </tr>
             </thead>
             <tbody>

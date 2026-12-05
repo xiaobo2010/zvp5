@@ -33,13 +33,18 @@ export interface NamespaceRule {
  * （ai.quotaAdmin.*）、义工活动页的 OCR（ai.ocr.*）、选人框（ai.select.*）、
  * Markdown 编辑器的 AI 对话框（ai.chat.thinkingSection）。这些页面若不加载
  * ai 字典，界面会直接显示原始 key（如 ai.quotaAdmin.afTitle）。
+ *
+ * /ai 内部也不是单一字典：密钥管理复用 manage.reauth.*，聊天页复用
+ * ZSystemAuthDialog 的 server.auth.*，因此按会实际触发这些组件的路径细分。
  */
 export const NAMESPACE_RULES: NamespaceRule[] = [
+  { prefixes: ['/ai/keys'], namespaces: ['ai', 'manage'] },
+  { prefixes: ['/ai/chat'], namespaces: ['ai', 'server'] },
   { prefixes: ['/ai'], namespaces: ['ai'] },
   { prefixes: ['/server'], namespaces: ['server'] },
   { prefixes: ['/manage'], namespaces: ['manage', 'server', 'ai'] },
   { prefixes: ['/group'], namespaces: ['manage', 'activity', 'ai'] },
-  { prefixes: ['/activity', '/activities'], namespaces: ['activity', 'ai'] },
+  { prefixes: ['/activity', '/activities'], namespaces: ['activity', 'manage', 'ai'] },
   { prefixes: ['/user/'], namespaces: ['manage', 'activity', 'ai'], exclude: ['/user/login'] },
   { prefixes: ['/user'], namespaces: ['activity', 'ai'], exclude: ['/user/login'] }
 ]
