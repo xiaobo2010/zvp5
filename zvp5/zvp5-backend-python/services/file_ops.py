@@ -9,10 +9,10 @@
 * 输入必须是绝对路径；``os.path.realpath`` 先展开 ``..`` 与符号链接，**再**判定
   虚拟文件系统。顺序不能反：``/proc/self/../self/environ``、``/tmp/link -> /proc``
   这类只有在解析之后才看得出真实落点。
-* **根目录 jail**：只有 :data:`ALLOWED_ROOTS` 之下的路径可读写（站点树、日志、
-  nginx/systemd 配置、``/opt`` 与 ``/srv``；原 ``/home`` 分支因生产
-  ProtectHome=true 从未生效，已删除，见 ALLOWED_ROOTS 注释）。判定同样在
-  ``realpath`` **之后**做，按路径段比较（``/www/zvms40`` 不会被 ``/www`` 放行），
+* **根目录 jail**：只有 :data:`ALLOWED_ROOTS` 之下的路径可读写。当前生产只
+  放行平台部署根 ``/www/zvp5``；原 ``/home`` 分支因生产 ProtectHome=true
+  从未生效，已删除。判定同样在 ``realpath`` **之后**做，按路径段比较
+  （``/www/zvp50`` 不会被 ``/www/zvp5`` 放行），
   于是 ``..`` 与符号链接都逃不出去。白名单之外的路径（如 ``/root``、``/usr``）
   直接 403。
 * ``/proc``、``/sys`` 两个**虚拟文件系统**单独保留一条拒绝面：``/proc/self/environ``
@@ -42,29 +42,18 @@ from typing import Awaitable, BinaryIO, Callable
 # 其余路径（``/etc``、``/root``、``/usr``、``/dev``、``/var/lib/*`` …）由 OS 权限裁决。
 VIRTUAL_FS_PREFIXES: tuple[str, ...] = ("/proc", "/sys")
 
-# 「用户文件」的可写/可读根。2026-12 管理员 ZVAgent 改成万能运维口径后，根目录
-# 从单一旧部署树（``/www/zvms4``，重装后已不存在）扩到运维真实会碰的位置：
-# 站点树、日志、服务配置、脚本与自定义部署。文件管理端点与 agent 的 fs_* 工具
-# 共用这份判定，所以「谁能在哪个根里操作」仍然只有一处决定；凭据文件名/后缀/
-# 路径段的黑名单在上面，不随根目录放宽。
-# （systemd 仍开 ProtectHome=true，``/home`` 与 ``/root`` 不在任何根内。）
-ALLOWED_ROOTS: tuple[str, ...] = (
-    "/www",
-    "/var/log",
-    "/etc/nginx",
-    "/etc/systemd/system",
-    "/etc/cron.d",
-    "/opt",
-    "/srv",
-)
+# 「用户文件」的唯一可写/可读根。文件管理端点与 agent 的 fs_* 工具共用这份
+# 判定，因此不能在这里顺手扩到 /etc、/var 或 /opt；那会让一个管理员令牌获得
+# 明显超出平台部署树的读写面。系统迁移部署目录时只改这一处。
+DEPLOYMENT_ROOT = "/www/zvp5"
+ALLOWED_ROOTS: tuple[str, ...] = (DEPLOYMENT_ROOT,)
 
 # 越界错误码：路由层与前端按它分支（中文一句话在 ``detail`` 里）。
 ROOT_FORBIDDEN_CODE = "FILES_ROOT_FORBIDDEN"
 ROOT_FORBIDDEN_DETAIL = "路径不在允许的根目录范围内"
 
-# Application/runtime secrets live on the same disk as user files. Full-disk
-# access is deliberate for the admin file manager, but these names are never
-# "user files": reading them turns one admin token into the JWT signing key,
+# Application/runtime secrets live inside the deployment tree. These names are
+# never "user files": reading them turns one admin token into the JWT signing key,
 # the DB password or the Oracle wallet. Match by real path (symlinks included),
 # not just by the raw request string. ``settings.py.bak.*`` / ``id_rsa.bak`` 这类
 # 备份变体由下面的前缀层覆盖，精确集合只列「真名」。
@@ -123,7 +112,7 @@ PROTECTED_BASENAME_PREFIXES: tuple[str, ...] = (
 )
 # 扩展名兜底：``foo.key``、``anything.pem`` 没有可枚举的文件名，但从不在
 # 「用户文件」的范畴里。只收这两个扩展名——``.crt`` / ``.cer`` 常是公开证书，
-# 误挡的代价大于收益；而 ``.pem`` / ``.key`` 在 ALLOWED_ROOTS（``/www/zvms4``
+# 误挡的代价大于收益；而 ``.pem`` / ``.key`` 在 ALLOWED_ROOTS（``/www/zvp5``
 # 下）几乎只可能是私钥或密钥对的一部分，浏览器下载它们没有任何
 # 正当用途，管理员确实要看就走 SSH。
 PROTECTED_SUFFIXES: tuple[str, ...] = (".pem", ".key")
@@ -132,7 +121,7 @@ PROTECTED_SUFFIXES: tuple[str, ...] = (".pem", ".key")
 # 所以软链到 ``.ssh`` 也会命中）。``.oci`` 是 Oracle CLI 的凭据目录，
 # ``adb-wallet`` 是 ADB 钱包的解压落点。
 PROTECTED_PATH_SEGMENTS: frozenset[str] = frozenset(
-    {".oci", "adb-wallet", ".ssh", ".git"}
+    {".oci", "adb-wallet", "adb-wallet-zvp5", ".ssh", ".git"}
 )
 
 
@@ -252,7 +241,7 @@ def _is_virtual_fs(path: str) -> bool:
 def _is_under_allowed_root(path: str) -> bool:
     """``path`` 是否落在 :data:`ALLOWED_ROOTS` 之内（根自身算在内）。
 
-    比较用 ``root + os.sep`` 而不是裸前缀：``/www/zvms40`` 不能因为以 ``/www/zvms4`` 开头
+    比较用 ``root + os.sep`` 而不是裸前缀：``/www/zvp50`` 不能因为以 ``/www/zvp5`` 开头
     就被放行。``path`` 必须是 ``realpath`` 的结果——软链与 ``..`` 已经在调用方
     展开，这里只看真实落点。
     """
@@ -317,7 +306,7 @@ def resolve_entry_path(raw: str) -> tuple[str, str]:
     if _is_virtual_fs(target):
         raise FileOpError(403, "虚拟文件系统不可访问")
     # jail 按「条目路径」与「真实目标」各判一次：父目录在根内、链接指向根外
-    # （``/www/zvms4/u/link -> /etc/passwd``）时，删除/改名/stat 作用的是真实目标。
+    # （``/www/zvp5/u/link -> /etc/passwd``）时，删除/改名/stat 作用的是真实目标。
     # 只看父目录会放过它，只看目标会拦掉「根内的正常条目」（目标就是它自己）。
     _reject_outside_roots(entry)
     _reject_outside_roots(target)
@@ -799,7 +788,7 @@ def rename_path(source: str, target: str) -> dict:
     source_entry, _ = resolve_entry_path(source)
     target_entry, _ = resolve_entry_path(target)
 
-    if source_entry == "/":
+    if DEPLOYMENT_ROOT in (source_entry, target_entry):
         raise FileOpError(400, "不允许重命名根目录")
     if not os.path.lexists(source_entry):
         raise FileOpError(404, "源路径不存在")
@@ -821,8 +810,8 @@ def rename_path(source: str, target: str) -> dict:
     return {"from": source_entry, "to": target_entry}
 
 
-def _count_entries(root: str) -> int:
-    """广度优先统计条目数；超过闸门立刻返回，不做无谓的全盘遍历。"""
+def _check_recursive_delete(root: str) -> int:
+    """删除前检查凭据边界并统计条目数，不跟随子目录中的软链接。"""
     total = 0
     stack = [root]
     while stack:
@@ -830,21 +819,24 @@ def _count_entries(root: str) -> int:
         try:
             with os.scandir(current) as iterator:
                 for entry in iterator:
+                    if _is_protected_secret(entry.path):
+                        raise FileOpError(403, "目录包含受保护的应用密钥或凭据")
                     total += 1
                     if total > MAX_RECURSIVE_ENTRIES:
                         return total
                     # 符号链接不跟随：rmtree 同样不跟随，统计口径必须一致。
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
-        except OSError:
-            # 不可读子树交给后续 rmtree 报错，统计阶段不吞掉整体结果。
-            continue
+        except PermissionError as exc:
+            raise FileOpError(403, "权限不足，无法检查子目录") from exc
+        except OSError as exc:
+            raise FileOpError(400, f"无法检查子目录：{exc.strerror or exc}") from exc
     return total
 
 
 def delete_path(path: str, *, recursive: bool = False) -> dict:
     entry, _ = resolve_entry_path(path)
-    if entry == "/":
+    if entry == DEPLOYMENT_ROOT:
         raise FileOpError(400, "不允许删除根目录")
     if not os.path.lexists(entry):
         raise FileOpError(404, "路径不存在")
@@ -877,7 +869,7 @@ def delete_path(path: str, *, recursive: bool = False) -> dict:
             raise FileOpError(400, f"删除失败：{exc.strerror or exc}")
         return {"path": entry, "deleted": 1, "recursive": False}
 
-    count = _count_entries(entry)
+    count = _check_recursive_delete(entry)
     if count > MAX_RECURSIVE_ENTRIES:
         raise FileOpError(400, "目录条目超过 10000，拒绝递归删除")
 
@@ -903,6 +895,8 @@ def chmod_path(path: str, mode: int) -> dict:
         raise FileOpError(404, "路径不存在")
 
     # follow_symlinks=False：改链接自己的权限位，不动目标。
+    if entry == DEPLOYMENT_ROOT:
+        raise FileOpError(400, "不允许修改根目录权限")
     try:
         os.chmod(entry, mode, follow_symlinks=False)
     except PermissionError:

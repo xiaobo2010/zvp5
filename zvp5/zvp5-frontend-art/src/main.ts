@@ -27,6 +27,10 @@ import './assets/styles/flat.css'
 import './assets/main.css'
 import './assets/styles/art-home.css'
 
+// 服务器管理台的基础布局层。Art 的 art-pages.css 只负责把外观映射成纸面
+// 画廊风格；flex/grid、状态条和指标单元仍由这份共享布局提供。
+import './assets/styles/yg/phi-server.css'
+
 // Art 主题非首页页面：静态画布/纸面卡片层，替代 Phi HUD 的常驻动画。
 import './assets/styles/yg/art-pages.css'
 

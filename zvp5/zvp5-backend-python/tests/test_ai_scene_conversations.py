@@ -556,7 +556,7 @@ def test_volunteer_scene_specs_only_declare_read_tools() -> None:
 async def test_a_write_tool_call_is_denied_even_if_the_model_invents_it(repos) -> None:
     call = {
         "id": "call-1",
-        "function": {"name": "fs_write", "arguments": '{"path": "/www/zvms4/x", "content": "y"}'},
+        "function": {"name": "fs_write", "arguments": '{"path": "/www/zvp5/x", "content": "y"}'},
     }
 
     message, proposal, status, note = await executor._run_tool(

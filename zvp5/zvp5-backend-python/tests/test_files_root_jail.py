@@ -5,7 +5,7 @@ jail 是「文件管理端点」与「agent ``fs_*`` 工具」共同依赖的唯
 
 * 白名单内：站点根及其子路径、根自身（``/home`` 分支已随 ProtectHome=true
   的部署现实删除，见 ``services/file_ops.py`` 注释）；
-* 白名单外：``/etc`` / ``/root`` / ``/home`` / ``/www/zvms4-old``（同名前缀伪装）；
+* 白名单外：``/etc`` / ``/root`` / ``/home`` / ``/www/zvp5-old``（同名前缀伪装）；
 * 软链逃逸：白名单内的链接指向 ``/etc``，``realpath`` 之后仍被拒。
 
 ``tests/conftest.py`` 给所有用例把系统临时目录并进了白名单（用例都在 ``tmp_path``
@@ -20,7 +20,7 @@ import pytest
 
 from services import file_ops
 
-PRODUCTION_ROOTS = ("/www/zvms4",)
+PRODUCTION_ROOTS = ("/www/zvp5",)
 
 
 @pytest.fixture(autouse=True)
@@ -36,11 +36,18 @@ def _production_roots(monkeypatch) -> None:
         "/root",
         "/root/.bashrc",
         "/usr/bin/python3",
+        "/www",
+        "/www/study",
+        "/var/log/syslog",
+        "/etc/nginx/nginx.conf",
+        "/etc/systemd/system",
         "/var/lib/docker/x",
+        "/opt/app",
+        "/srv/app",
         "/tmp/scratch.txt",
         "/home/xiaobo2010/notes.txt",
-        "/www/zvms4-old/x",
-        "/www/zvms40",
+        "/www/zvp5-old/x",
+        "/www/zvp50",
     ],
 )
 def test_paths_outside_the_roots_are_forbidden(path: str) -> None:
@@ -54,9 +61,9 @@ def test_paths_outside_the_roots_are_forbidden(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/www/zvms4",
-        "/www/zvms4/app/main.py",
-        "/www/zvms4/app/../app/main.py",
+        "/www/zvp5",
+        "/www/zvp5/app/main.py",
+        "/www/zvp5/app/../app/main.py",
     ],
 )
 def test_paths_inside_the_roots_are_allowed(path: str) -> None:
@@ -71,7 +78,7 @@ def test_root_itself_is_not_an_entry() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["/www/zvms4/app/main.py", "/www/zvms4/data/backups"],
+    ["/www/zvp5/app/main.py", "/www/zvp5/data/backups"],
 )
 def test_entry_paths_inside_the_roots_are_allowed(path: str) -> None:
     entry, target = file_ops.resolve_entry_path(path)
@@ -79,7 +86,7 @@ def test_entry_paths_inside_the_roots_are_allowed(path: str) -> None:
     assert target == os.path.realpath(path)
 
 
-@pytest.mark.parametrize("path", ["/etc/passwd", "/home2/x.txt", "/www/zvms4-old/x"])
+@pytest.mark.parametrize("path", ["/etc/passwd", "/home2/x.txt", "/www/zvp5-old/x"])
 def test_entry_paths_outside_the_roots_are_forbidden(path: str) -> None:
     with pytest.raises(file_ops.FileOpError) as caught:
         file_ops.resolve_entry_path(path)
@@ -110,12 +117,31 @@ def test_symlink_escape_is_resolved_before_the_jail(tmp_path, monkeypatch) -> No
 
 def test_dot_dot_hop_stays_inside_the_jail() -> None:
     """``..`` 只会在 realpath 里展开，不能借它从根内跳到根外。"""
-    assert file_ops.resolve_path("/www/zvms4/app/../app/main.py") == (
-        "/www/zvms4/app/main.py"
+    assert file_ops.resolve_path("/www/zvp5/app/../app/main.py") == (
+        "/www/zvp5/app/main.py"
     )
     with pytest.raises(file_ops.FileOpError) as caught:
-        file_ops.resolve_path("/www/zvms4/../etc/passwd")
+        file_ops.resolve_path("/www/zvp5/../etc/passwd")
     assert caught.value.code == "FILES_ROOT_FORBIDDEN"
+
+
+def test_recursive_delete_preserves_protected_descendants(tmp_path, monkeypatch) -> None:
+    root = os.path.realpath(tmp_path)
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (root,))
+    tree = tmp_path / "directory"
+    wallet = tree / "adb-wallet-zvp5"
+    wallet.mkdir(parents=True)
+    ordinary = tree / "ordinary.txt"
+    ordinary.touch()
+
+    with pytest.raises(file_ops.FileOpError) as listed:
+        file_ops.list_dir(str(wallet))
+    assert listed.value.status_code == 403
+    with pytest.raises(file_ops.FileOpError) as deleted:
+        file_ops.delete_path(str(tree), recursive=True)
+    assert deleted.value.status_code == 403
+    assert wallet.is_dir()
+    assert ordinary.is_file()
 
 
 def test_agent_tools_keep_the_same_error_shape() -> None:

@@ -139,7 +139,7 @@ vi.mock('@/components/markdown/ZMarkdown.vue', () => ({
 const { editFile } = await import('@/api/system/files.ts')
 const ZIde = (await import('./ZIde.vue')).default
 
-const PATH = '/www/zvms4/app.conf'
+const PATH = '/www/zvp5/app.conf'
 
 type IdeProps = {
   path: string

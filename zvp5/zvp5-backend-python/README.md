@@ -55,7 +55,7 @@ known_hosts 内容。交互式终端仍保留双人 TOTP、一次性 ticket（12
 SSH_TARGETS = [
     {"id": "frontend", "label": "前端服务器", "host": "<INTERNAL_HOST>"},
     {"id": "api", "label": "API 服务器", "host": "127.0.0.1",
-     "port": 22, "user": "root", "key_path": "/www/zvms4/backend/ssh_key"},
+     "port": 22, "user": "root", "key_path": "/www/zvp5/backend/ssh_key"},
 ]
 SSH_DEFAULT_TARGET = "frontend"  # 也可用 ZVMS_SSH_DEFAULT_TARGET
 ```
@@ -93,6 +93,6 @@ AI 产品统一称 **ZVAgent**（`/api/ai/*`；「AI 网关」是模块名）。
 - **目录扫描诱饵**：`services/scanner_decoy.py` + `services/scanner_paths.txt` 对未登录的 GET/HEAD 命中高信号字典时返回 200 纯文本；只作用于 canary 根站，正文在设置中心 `security.scanner_decoy_*` 编辑（默认 `Not Found`），关闭开关即恢复原有 404/418。命中请求会以 `security_alert` 写入日志（`reason=scanner_decoy/path_pattern`），记录 IP、UA、路径、查询串、Referer 与请求头（已剔除 Authorization/Cookie）。另有 `security.honeypot_paths`（默认 `/database.db.jpg`，每行一个）作为独立钓鱼文件：GET/HEAD 访问即写 `reason=honeypot` 日志并返回诱饵正文，不要求登录。
 - **引擎**：会话模型建时锁定，思考强度 `low/medium/high` 按上游翻译（`openai_compat → reasoning_effort`、智谱 `thinking`）；模型上下文窗口支持 `MODELS_JSON` 的 `{"id","context"}` 形态并 best-effort 探测上游 `/models`。
 - **只读场景**：`routers/ai_scenes_router.py` 提供 `POST /api/ai/scenes/{scene}/runs`（`terminal` / `file_edit`），工具裁到只读集、参考内容脱敏后不落消息表、场景会话 14 天保留；`ban_history` 为新增只读工具。
-- **文件 jail**：`services/file_ops.py:ALLOWED_ROOTS` 只放行 `/www/zvms4`（realpath 后按路径段比较）；`/home` 分支因生产 systemd `ProtectHome=true` 从未生效，2026-11-14 对齐时删除。HTTP 文件管理端点与 agent `fs_*` 共用；越界 403 `FILES_ROOT_FORBIDDEN`。
+- **文件 jail**：`services/file_ops.py:ALLOWED_ROOTS` 只放行 `/www/zvp5`（realpath 后按路径段比较）；`/home` 分支因生产 systemd `ProtectHome=true` 从未生效，2026-11-14 对齐时删除。HTTP 文件管理端点与 agent `fs_*` 共用；越界 403 `FILES_ROOT_FORBIDDEN`。
 
 迁移与保留期见 [数据库状态 API](docs/database-status.md)；AI 契约见 [AI 网关 API](../docs/AI_GATEWAY_API.md)。

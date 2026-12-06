@@ -548,7 +548,7 @@ async function loadSshTargets() {
 /* Files                                                                       */
 /* -------------------------------------------------------------------------- */
 
-const FILE_ROOT = '/www/zvms4'
+const FILE_ROOT = '/www/zvp5'
 const FILE_PAGE_SIZE = 200
 const filesPath = ref(FILE_ROOT)
 const filesPathInput = ref(FILE_ROOT)
@@ -1632,7 +1632,7 @@ onBeforeUnmount(() => {
                   class="input path-input"
                   type="text"
                   aria-label="文件路径"
-                  placeholder="输入绝对路径，例如 /www/zvms4"
+                  placeholder="输入绝对路径，例如 /www/zvp5"
                   spellcheck="false"
                   autocomplete="off"
                 />

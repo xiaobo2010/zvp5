@@ -54,8 +54,8 @@ WS_CLOSE_FAILURE = 4500
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 22
 DEFAULT_USER = "root"
-DEFAULT_KEY_PATH = "/www/zvms4/backend/ssh_key"
-DEFAULT_KNOWN_HOSTS = "/www/zvms4/backend/ssh_known_hosts"
+DEFAULT_KEY_PATH = "/www/zvp5/backend/ssh_key"
+DEFAULT_KNOWN_HOSTS = "/www/zvp5/backend/ssh_known_hosts"
 
 #: 目标 id 只能是小写标识符：它会进 ticket、审计 detail 和前端路由参数，
 #: 收紧字符集就不必在那些地方再做转义。最长 32 字符。

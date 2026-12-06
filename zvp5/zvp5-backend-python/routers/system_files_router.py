@@ -151,7 +151,7 @@ def _ok(data) -> dict:
 @router.get("/list")
 @_translates_file_errors
 async def list_files(
-    path: str = Query(default="/", max_length=4096),
+    path: str = Query(default=file_ops.DEPLOYMENT_ROOT, max_length=4096),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=500, ge=1, le=file_ops.MAX_LIST_LIMIT),
     user=Depends(get_current_user),

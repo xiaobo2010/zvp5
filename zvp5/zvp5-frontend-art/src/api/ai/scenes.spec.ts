@@ -49,14 +49,14 @@ it('提交场景 run：没有参考内容时不带 context 字段', async () => 
 it('文件 OCR：POST /ai/ocr/file，返回识别文本', async () => {
   axiosMock.mockResolvedValueOnce(ok({ text: '第一行' }))
 
-  const result = await ocrFile('/www/zvms4/a.png')
+  const result = await ocrFile('/www/zvp5/a.png')
 
   expect(result).toEqual({ text: '第一行' })
   expect(axiosMock).toHaveBeenCalledWith(
     expect.objectContaining({
       method: 'post',
       url: '/ai/ocr/file',
-      data: { path: '/www/zvms4/a.png' }
+      data: { path: '/www/zvp5/a.png' }
     })
   )
 })

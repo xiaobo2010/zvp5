@@ -507,7 +507,7 @@ def _count_delete_entries(path: str, recursive: bool) -> tuple[int, bool]:
         return 0, False  # 不存在交给 apply 报 404
     if not recursive or os.path.islink(entry) or not os.path.isdir(entry):
         return 1, False
-    count = file_ops._count_entries(entry)
+    count = file_ops._check_recursive_delete(entry)
     return count, count > file_ops.MAX_RECURSIVE_ENTRIES
 
 

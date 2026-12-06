@@ -50,11 +50,11 @@ from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
 
 # ``services/agent/tools_scripts.py`` → parents[0]=agent, [1]=services,
-# [2]=后端根（生产即 ``/www/zvms4/backend``）。下面所有相对路径都相对它。
+# [2]=后端根（生产即 ``/www/zvp5/backend``）。下面所有相对路径都相对它。
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # 备份目录白名单：脚本只允许把「删前备份」写到这里（生产即
-# ``/www/zvms4/backend/data/backups``，``data/`` 已在 .gitignore）。放开成任意路径
+# ``/www/zvp5/backend/data/backups``，``data/`` 已在 .gitignore）。放开成任意路径
 # 等于让一次误调用把 JSON 落进仓库/配置目录，既不安全也不好清。
 #
 # 为什么不是 ``/tmp``：后端 service 开了 ``PrivateTmp=true``，``/tmp`` 是服务私有的

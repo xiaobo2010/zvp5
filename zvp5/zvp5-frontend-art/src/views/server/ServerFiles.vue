@@ -40,20 +40,9 @@ import {
 const { t } = useI18n()
 
 const DEFAULT_PAGE_SIZE = 200
-// 与后端 ALLOWED_ROOTS 保持同一口径。生产部署根已经从 /www/zvms4 迁到
-// /www/zvp5；快捷入口同时保留运维常用的父目录和配置/日志目录，初始页仍
-// 直接落在平台部署树，避免先看到一圈无关目录。
+// 与后端 ALLOWED_ROOTS 保持同一口径：文件管理只能进入平台部署根。
 const DEFAULT_ROOT = '/www/zvp5'
-const QUICK_DIRS = [
-  DEFAULT_ROOT,
-  '/www',
-  '/var/log',
-  '/etc/nginx',
-  '/etc/systemd/system',
-  '/etc/cron.d',
-  '/opt',
-  '/srv'
-]
+const QUICK_DIRS = [DEFAULT_ROOT]
 
 // 竖屏判定与 App.vue / UserNav.vue 同阈值(宽高比 ≤ 6/5):
 // 竖屏底部是悬浮药丸导航,左侧目录栏会让表格只剩几十像素,必须改为上下排布。
@@ -125,24 +114,24 @@ function typeLabel(entry: FileEntry): string {
   return t('server.files.typeOther')
 }
 
-async function load() {
+async function load(target = currentPath.value, requestedPage = page.value) {
   loading.value = true
   // 请求序号:慢的旧响应晚回来时不能覆盖新目录的内容
   // （连点面包屑 / 快速切换目录时最容易触发）。
   const seq = ++loadSeq
   try {
-    const offset = (page.value - 1) * pageSize.value
-    const res = await listFiles(currentPath.value, offset, pageSize.value)
+    const offset = (requestedPage - 1) * pageSize.value
+    const res = await listFiles(target, offset, pageSize.value)
     if (seq !== loadSeq) return
     const data = res.data?.data
     currentPath.value = data.path
     pathInput.value = data.path
+    page.value = requestedPage
     entries.value = data.entries
     total.value = data.total
   } catch (error) {
     if (seq !== loadSeq) return
-    entries.value = []
-    total.value = 0
+    pathInput.value = currentPath.value
     // 列表失败不等于动态码错：走统一解析，取不到 detail 时回落到「目录读取失败」
     ElMessage({
       message: resolveErrorMessage(error, 'server.files.loadFailed'),
@@ -157,7 +146,7 @@ async function load() {
   }
 }
 
-// 与后端同一判定:/www 放行、/www-old 不放行(前缀必须落在分隔符边界上)
+// 与后端同一判定:/www/zvp5 放行、/www/zvp50 不放行(前缀必须落在分隔符边界上)
 function isAllowedPath(path: string): boolean {
   return QUICK_DIRS.some((root) => path === root || path.startsWith(`${root}/`))
 }
@@ -184,10 +173,7 @@ async function jumpPath() {
     pathInput.value = currentPath.value
     return
   }
-  currentPath.value = target
-  pathInput.value = target
-  page.value = 1
-  await load()
+  await load(target, 1)
 }
 
 function goQuick(dir: string) {
@@ -547,7 +533,7 @@ void load()
               :icon="Refresh"
               :loading="loading"
               :disabled="loading"
-              @click="load"
+              @click="load()"
             >
               {{ t('server.files.refresh') }}
             </ElButton>

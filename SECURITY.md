@@ -50,7 +50,7 @@
 | 管理写操作 | 需 5 分钟内密码再认证令牌（`require_password_verification`），缺失即 403 |
 | 重查询 | 60 次/分/用户读预算（429 `READ_RATE_LIMITED`） |
 | AI 内容安全 | ZVAgent 提交走「规则 + LLM 灰区判定」且 **fail-closed**；判定不成立时拒绝本次回答但不计违规，判定成立记违规并按 `BAN_RULES.penalties` 首档封号；对外统一 `AI_SAFETY_REJECTED` |
-| 文件边界 | 系统文件管理与 agent 文件工具共用根目录 jail，只允许 `/www/zvms4`，越界 403 `FILES_ROOT_FORBIDDEN` |
+| 文件边界 | 系统文件管理与 agent 文件工具共用根目录 jail，只允许 `/www/zvp5`，越界 403 `FILES_ROOT_FORBIDDEN` |
 | 审计 | `APP_LOGS` 记录 `client_ip` / `user_agent`；日志端点 GET-only 防篡改；AI 调用流水只存元数据，正文仅落受控留存表且读取留痕 |
 | 响应头 | 统一 nosniff / DENY / Referrer-Policy / HSTS / CSP；shield 命中 418 并记 `security_alert` |
 | Web SSH | 目标由服务端配置决定，浏览器只发目标 `id`；响应与日志不回显密钥路径或 known_hosts；交互终端需双人 TOTP + 120 秒一次性 ticket（每人 2 条 / 全局 4 条并发上限），并记 `web_ssh` 审计 |

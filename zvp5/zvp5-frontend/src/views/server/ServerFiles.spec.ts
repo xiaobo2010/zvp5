@@ -155,15 +155,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('renders only the allowed root and starts at /www/zvms4', async () => {
+it('renders only the allowed root and starts at /www/zvp5', async () => {
   const wrapper = mountPage()
   await flushPromises()
 
   expect(listFiles).toHaveBeenCalledTimes(1)
-  expect(listFiles).toHaveBeenCalledWith('/www/zvms4', 0, 200)
+  expect(listFiles).toHaveBeenCalledWith('/www/zvp5', 0, 200)
 
   const quick = wrapper.find('.quick-menu').text()
-  expect(quick).toContain('/www/zvms4')
+  expect(quick).toContain('/www/zvp5')
   expect(quick).not.toContain('/home')
   expect(quick).not.toContain('/etc')
   expect(quick).not.toContain('/var/log')
@@ -186,17 +186,17 @@ it('blocks a typed path outside the roots and keeps the current path', async () 
     type: 'warning'
   })
   expect(listFiles).toHaveBeenCalledTimes(1)
-  expect((input.element as HTMLInputElement).value).toBe('/www/zvms4')
+  expect((input.element as HTMLInputElement).value).toBe('/www/zvp5')
 
   wrapper.unmount()
 })
 
-it('does not treat /www/zvms40 as being inside /www/zvms4', async () => {
+it('does not treat /www/zvp50 as being inside /www/zvp5', async () => {
   const wrapper = mountPage()
   await flushPromises()
 
   const input = wrapper.find('.el-input-stub')
-  await input.setValue('/www/zvms40/secret')
+  await input.setValue('/www/zvp50/secret')
   await input.trigger('keyup.enter')
   await flushPromises()
 
@@ -211,14 +211,14 @@ it('follows a typed path under the allowed root', async () => {
   await flushPromises()
 
   const input = wrapper.find('.el-input-stub')
-  await input.setValue('/www/zvms4/logs/')
+  await input.setValue('/www/zvp5/logs/')
   await input.trigger('keyup.enter')
   await flushPromises()
 
   expect(elMessageSpy).not.toHaveBeenCalled()
   expect(listFiles).toHaveBeenCalledTimes(2)
-  expect(listFiles).toHaveBeenLastCalledWith('/www/zvms4/logs', 0, 200)
-  expect((input.element as HTMLInputElement).value).toBe('/www/zvms4/logs')
+  expect(listFiles).toHaveBeenLastCalledWith('/www/zvp5/logs', 0, 200)
+  expect((input.element as HTMLInputElement).value).toBe('/www/zvp5/logs')
 
   wrapper.unmount()
 })

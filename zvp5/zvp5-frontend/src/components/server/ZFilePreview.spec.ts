@@ -156,7 +156,7 @@ vi.mock('@/components/server/ZIde.vue', () => ({
   }
 }))
 
-const PATH = '/www/zvms4/data/sample.png'
+const PATH = '/www/zvp5/data/sample.png'
 
 function imagePreview(mime: string) {
   return {
@@ -333,18 +333,18 @@ it('writes the file_edit result back into the editor', async () => {
 it('re-fetches when the path changes while the dialog stays open', async () => {
   vi.mocked(previewFile).mockResolvedValue(textPreview('listen 8080') as never)
   const wrapper = mount(ZFilePreview, {
-    props: { modelValue: false, path: '/www/zvms4/a.conf', name: 'a.conf' },
+    props: { modelValue: false, path: '/www/zvp5/a.conf', name: 'a.conf' },
     global: { directives: { loading: {} } }
   })
   await wrapper.setProps({ modelValue: true })
   await flushPromises()
   expect(previewFile).toHaveBeenCalledTimes(1)
 
-  await wrapper.setProps({ path: '/www/zvms4/b.conf', name: 'b.conf' })
+  await wrapper.setProps({ path: '/www/zvp5/b.conf', name: 'b.conf' })
   await flushPromises()
 
   expect(previewFile).toHaveBeenCalledTimes(2)
-  expect(previewFile).toHaveBeenLastCalledWith('/www/zvms4/b.conf')
+  expect(previewFile).toHaveBeenLastCalledWith('/www/zvp5/b.conf')
 
   wrapper.unmount()
 })
@@ -360,12 +360,12 @@ it('ignores a stale preview response that lands after the newer one', async () =
     .mockResolvedValueOnce(textPreview('NEW') as never)
 
   const wrapper = mount(ZFilePreview, {
-    props: { modelValue: false, path: '/www/zvms4/old.conf', name: 'old.conf' },
+    props: { modelValue: false, path: '/www/zvp5/old.conf', name: 'old.conf' },
     global: { directives: { loading: {} } }
   })
   await wrapper.setProps({ modelValue: true })
   await flushPromises()
-  await wrapper.setProps({ path: '/www/zvms4/new.conf', name: 'new.conf' })
+  await wrapper.setProps({ path: '/www/zvp5/new.conf', name: 'new.conf' })
   await flushPromises()
 
   resolveFirst(textPreview('OLD'))

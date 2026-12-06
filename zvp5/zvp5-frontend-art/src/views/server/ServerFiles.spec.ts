@@ -155,7 +155,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('starts at the current deployment root and exposes the allowed operations roots', async () => {
+it('starts at the only allowed deployment root', async () => {
   const wrapper = mountPage()
   await flushPromises()
 
@@ -164,11 +164,28 @@ it('starts at the current deployment root and exposes the allowed operations roo
 
   const quick = wrapper.find('.quick-menu').text()
   expect(quick).toContain('/www/zvp5')
-  expect(quick).toContain('/www')
-  expect(quick).toContain('/var/log')
-  expect(quick).toContain('/etc/nginx')
+  expect(quick).not.toContain('/var/log')
+  expect(quick).not.toContain('/etc/nginx')
   expect(quick).not.toContain('/home')
 
+  wrapper.unmount()
+})
+
+it('keeps the current directory when the server rejects navigation', async () => {
+  const wrapper = mountPage()
+  await flushPromises()
+  const input = wrapper.find<HTMLInputElement>('.el-input-stub')
+  vi.mocked(listFiles).mockRejectedValueOnce({
+    response: { status: 403, data: { detail: { code: 'FILES_ROOT_FORBIDDEN' } } }
+  })
+
+  await input.setValue('/www/zvp5/link')
+  await input.trigger('keyup.enter')
+  await flushPromises()
+
+  expect(listFiles).toHaveBeenLastCalledWith('/www/zvp5/link', 0, 200)
+  expect(input.element.value).toBe('/www/zvp5')
+  expect(wrapper.find('.crumb-stub').text()).toBe('/www/zvp5')
   wrapper.unmount()
 })
 
@@ -192,12 +209,12 @@ it('blocks a typed path outside the roots and keeps the current path', async () 
   wrapper.unmount()
 })
 
-it('does not treat /www-old as being inside /www', async () => {
+it('does not treat /www/zvp50 as being inside /www/zvp5', async () => {
   const wrapper = mountPage()
   await flushPromises()
 
   const input = wrapper.find('.el-input-stub')
-  await input.setValue('/www-old/secret')
+  await input.setValue('/www/zvp50/secret')
   await input.trigger('keyup.enter')
   await flushPromises()
 
