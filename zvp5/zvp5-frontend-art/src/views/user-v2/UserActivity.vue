@@ -70,6 +70,7 @@ const scope = computed<ActivitySearchScope>(() => {
     case 'class':
       return { tab: 'class', classId: user.class_id ?? '' }
     case 'campus':
+    default:
       return { tab: 'campus' }
   }
 })
