@@ -491,7 +491,7 @@ async def test_users_export_matches_per_user_path(repos, monkeypatch):
     pushed: list[dict] = []
 
     async def get_task(value):
-        return {"variant": "users", "export_start": None, "export_end": None}
+        return {"variant": "users", "export_start": None, "export_end": None, "allow_cache": False}
 
     async def nothing(*args, **kwargs):
         return None
@@ -509,19 +509,22 @@ async def test_users_export_matches_per_user_path(repos, monkeypatch):
 
     await exports.process_task(str(uuid.uuid4()))
 
-    assert pushed == [
-        {
-            "_id": str(user["_id"]),
-            "Name": user["name"],
-            "ID": str(user["id"]),
-            "Group": next(
-                group["name"] for group in CLASSES if group["_id"] == user["class_id"]
-            ),
-            "On Campus": None,
-            "Off Campus": None,
-            "Social Practice": None,
-        }
-        for user in USERS
-    ]
+    expected = []
+    for user in USERS:
+        times = await calc.calculate_user_time(str(user["_id"]), allow_cache=True)
+        expected.append(
+            {
+                "_id": str(user["_id"]),
+                "Name": user["name"],
+                "ID": str(user["id"]),
+                "Group": next(
+                    group["name"] for group in CLASSES if group["_id"] == user["class_id"]
+                ),
+                "On Campus": times["on-campus"],
+                "Off Campus": times["off-campus"],
+                "Social Practice": times["social-practice"],
+            }
+        )
+    assert pushed == expected
     assert repos.calls["users.list_all"] == 1
     assert repos.calls["groups.list_all"] == 1
