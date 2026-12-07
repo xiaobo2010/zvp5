@@ -51,6 +51,7 @@ class AppLogsRepo(Protocol):
         page: int = -1,
         size: int = 10,
         exclude_types: list[str] | None = None,
+        filters: dict[str, str] | None = None,
     ) -> tuple[list[Row], int]:
         """Return ``(rows, total)`` for the admin log browser.
 
@@ -58,7 +59,7 @@ class AppLogsRepo(Protocol):
         case-insensitive *contains* on ``url``/``data`` (LIKE wildcards escaped;
         empty = no filter),
         ``performer`` an ``user`` equality, ``types``/``levels`` OR-lists on
-        ``type``/``level``, ``time_start``/``time_end`` are **exclusive** bounds
+        ``type``/``level``, ``time_start``/``time_end`` are **inclusive** seconds
         on the ``timestamp`` float, and ``xuehai_id`` an equality on the captured
         device 学海 ID (empty = no filter). Ordered by ``timestamp`` desc;
         ``page == -1`` means "no offset".
@@ -66,6 +67,10 @@ class AppLogsRepo(Protocol):
         ``exclude_types`` is an OR-blacklist on ``type`` that only applies when
         ``types`` is empty: the admin browser uses it to hide ``login_fail`` by
         default, while an explicit ``types`` whitelist always wins.
+
+        ``filters`` adds exact ``log_id`` / ``client_ip``, literal contains on
+        ``user_query`` (name/student ID), ``url`` / ``detail`` / ``user_agent``,
+        ``identity`` (all/identified/anonymous) and ``order`` (desc/asc).
         """
         ...
 

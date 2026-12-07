@@ -174,6 +174,7 @@ def _filter(
     time_end: int | None,
     xuehai_id: str = "",
     exclude_types: list[str] | None = None,
+    filters: dict[str, str] | None = None,
 ) -> list[Any]:
     """Admin-browser ``$match`` (``logs_router``): LIKE contains url/data etc.
 
@@ -202,11 +203,37 @@ def _filter(
     if levels:
         conds.append(_chunked_in(app_logs_tbl.c.log_level, list(levels)))
     if time_start is not None:
-        conds.append(app_logs_tbl.c.ts_raw > time_start)
+        conds.append(app_logs_tbl.c.ts_raw >= time_start)
     if time_end is not None:
-        conds.append(app_logs_tbl.c.ts_raw < time_end)
+        conds.append(app_logs_tbl.c.ts_raw < time_end + 1)
     if xuehai_id:
         conds.append(app_logs_tbl.c.xuehai_id == xuehai_id)
+    filters = filters or {}
+    if filters.get("log_id"):
+        conds.append(app_logs_tbl.c.oid == filters["log_id"])
+    if filters.get("client_ip"):
+        conds.append(app_logs_tbl.c.client_ip == filters["client_ip"])
+    for key, column in (
+        ("url", app_logs_tbl.c.url),
+        ("detail", app_logs_tbl.c.data),
+        ("user_agent", app_logs_tbl.c.user_agent),
+    ):
+        if filters.get(key):
+            conds.append(func.lower(column).like(like_pattern(filters[key]), escape="\\"))
+    if filters.get("user_query"):
+        # 用子查询保持列表和空页兜底 COUNT 的过滤口径一致，不引入笛卡尔积。
+        pattern = like_pattern(filters["user_query"])
+        conds.append(app_logs_tbl.c.app_user.in_(
+            select(users_tbl.c.oid).where(or_(
+                func.lower(users_tbl.c.name).like(pattern, escape="\\"),
+                func.lower(users_tbl.c.business_id).like(pattern, escape="\\"),
+            ))
+        ))
+    if filters.get("identity") == "anonymous":
+        conds.append(or_(app_logs_tbl.c.app_user.is_(None), app_logs_tbl.c.app_user == ""))
+    elif filters.get("identity") == "identified":
+        # Oracle 中空串即 NULL，不能使用 app_user != ''。
+        conds.append(func.length(func.trim(app_logs_tbl.c.app_user)) > 0)
     return conds
 
 
@@ -241,6 +268,7 @@ def _list_stmt(
     size: int,
     xuehai_id: str = "",
     exclude_types: list[str] | None = None,
+    filters: dict[str, str] | None = None,
 ):
     """一页日志 + 总数：``COUNT(*) OVER()`` 省掉每页一次全表 COUNT。
 
@@ -250,12 +278,16 @@ def _list_stmt(
     offset, limit = page_args(page, size, max_size=PAGE_SIZE_MAX)
     stmt = select(*_page_columns()).select_from(_log_from())
     conds = _filter(
-        query, performer, types, levels, time_start, time_end, xuehai_id, exclude_types
+        query, performer, types, levels, time_start, time_end, xuehai_id, exclude_types, filters
     )
     if conds:
         stmt = stmt.where(*conds)
+    ascending = (filters or {}).get("order") == "asc"
     return (
-        stmt.order_by(app_logs_tbl.c.ts_raw.desc())
+        stmt.order_by(
+            app_logs_tbl.c.ts_raw.asc() if ascending else app_logs_tbl.c.ts_raw.desc(),
+            app_logs_tbl.c.oid.asc() if ascending else app_logs_tbl.c.oid.desc(),
+        )
         .offset(offset)
         .limit(limit)
     )
@@ -270,6 +302,7 @@ def _count_stmt(
     time_end: int | None,
     xuehai_id: str = "",
     exclude_types: list[str] | None = None,
+    filters: dict[str, str] | None = None,
 ):
     """页码越界（窗口计数不可观测）时的兜底总数。
 
@@ -277,7 +310,7 @@ def _count_stmt(
     """
     stmt = select(func.count()).select_from(app_logs_tbl)
     conds = _filter(
-        query, performer, types, levels, time_start, time_end, xuehai_id, exclude_types
+        query, performer, types, levels, time_start, time_end, xuehai_id, exclude_types, filters
     )
     if conds:
         stmt = stmt.where(*conds)
@@ -521,6 +554,7 @@ class OracleAppLogsRepo:
         page: int = 1,
         size: int = 10,
         exclude_types: list[str] | None = None,
+        filters: dict[str, str] | None = None,
     ) -> tuple[list[Row], int]:
         """一页日志与总数 ``(rows, total)``；``page`` 从 1 起，``size`` 上限 100。
 
@@ -543,6 +577,7 @@ class OracleAppLogsRepo:
             size,
             xuehai_id,
             exclude_types,
+            filters,
         )
         async with _session_for(self._session) as (session, _owns):
             rows = (await session.execute(page_stmt)).all()
@@ -563,6 +598,7 @@ class OracleAppLogsRepo:
                                     time_end,
                                     xuehai_id,
                                     exclude_types,
+                                    filters,
                                 )
                             )
                         ).scalar_one()

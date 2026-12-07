@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -28,9 +28,18 @@ async def read_logs(
     ),
     type: str = Query("", description="Comma-separated log types"),
     level: str = Query("", description="Comma-separated log levels"),
-    time_start: Optional[int] = Query(None, description="Start timestamp (seconds)"),
-    time_end: Optional[int] = Query(None, description="End timestamp (seconds)"),
+    time_start: Optional[int] = Query(None, ge=0, description="Inclusive start timestamp (seconds)"),
+    time_end: Optional[int] = Query(None, ge=0, description="Inclusive end timestamp (seconds)"),
     xuehai_id: str = Query("", description="Filter by 学海设备 ID (Xuehai-Id header)"),
+    log_id: str = Query("", max_length=24, pattern=r"^(?:[0-9a-fA-F]{24})?$"),
+    user_query: str = Query("", max_length=256, description="User name or student ID contains"),
+    client_ip: str = Query("", max_length=64, description="Exact client IP"),
+    url: str = Query("", max_length=256, description="URL contains"),
+    detail: str = Query("", max_length=256, description="Log detail contains"),
+    user_agent: str = Query("", max_length=256, description="User-Agent contains"),
+    identity: Literal["all", "identified", "anonymous"] = Query("all"),
+    order: Literal["desc", "asc"] = Query("desc", description="Timestamp order"),
+    include_hidden: bool = Query(False, description="Include default-hidden login failure logs"),
     user=Depends(get_current_user),
     _budget=Depends(read_budget),
 ):
@@ -57,11 +66,13 @@ async def read_logs(
     # 里是 import 期求值，改配置不可能生效。
     if len(query) > settings_runtime.get_sync("ops.max_query_count"):
         raise HTTPException(status_code=400, detail="Query too long")
+    if time_start is not None and time_end is not None and time_start > time_end:
+        raise HTTPException(status_code=422, detail="Start time must not be after end time")
 
     types = [t.strip() for t in type.split(",") if t.strip()]
     levels = [l.strip() for l in level.split(",") if l.strip()]
     # 只在管理员**没有**指定类型时套黑名单：显式选择（含多选）以调用方为准。
-    exclude_types = list(HIDDEN_LOG_TYPES) if not types else None
+    exclude_types = list(HIDDEN_LOG_TYPES) if not types and not include_hidden else None
 
     logs, count = await backends.get_applogs_repo().list_page(
         query=query,
@@ -74,6 +85,16 @@ async def read_logs(
         page=page,
         size=perpage,
         exclude_types=exclude_types,
+        filters={
+            "log_id": log_id.strip().lower(),
+            "user_query": user_query.strip(),
+            "client_ip": client_ip.strip(),
+            "url": url.strip(),
+            "detail": detail.strip(),
+            "user_agent": user_agent.strip(),
+            "identity": identity,
+            "order": order,
+        },
     )
 
     # 显示名来自仓储 LIST 语句的 ``LEFT JOIN users``，这里只做 Python 回落：

@@ -1,6 +1,6 @@
 # ZVP5 文档索引
 
-本目录是 ZVP5 的**设计 / 契约 / 运维文档**集合，共 48 个 Markdown 文件（含本索引）。面向使用者的完整文档站维护在独立仓库 [zvp-docs](https://github.com/xiaobo2010/zvp-docs)（在线阅读：<https://xiaobo2010.github.io/zvp-docs/>）；本目录面向仓库内的开发者与维护者。
+本目录是 ZVP5 的**设计 / 契约 / 运维文档**集合，共 49 个 Markdown 文件（含本索引）。面向使用者的完整文档站维护在独立仓库 [zvp-docs](https://github.com/xiaobo2010/zvp-docs)（在线阅读：<https://xiaobo2010.github.io/zvp-docs/>）；本目录面向仓库内的开发者与维护者。
 
 > `前端设计准则.md` 在本目录**只是一个指针**，权威版本在仓库根 [`前端约定/前端设计准则.md`](../../前端约定/前端设计准则.md)。
 
@@ -16,6 +16,7 @@
 | [`AGENT_SCRIPTS.md`](./AGENT_SCRIPTS.md) | ZVAgent 脚本工具（script_catalog / script_run） |
 | [`FILES_API_DESIGN.md`](./FILES_API_DESIGN.md) | Files API 设计（照片上传 / 义工单取证） |
 | [`DEVICE_TRACKING_DESIGN.md`](./DEVICE_TRACKING_DESIGN.md) | 设备追踪 / 学海 ID 日志设计（APP_LOGS.XUEHAI_ID） |
+| [`LOG_VIEWING.md`](./LOG_VIEWING.md) | 日志复制、详情折叠与高级组合筛选契约 |
 | [`DB_PERF_MAINTENANCE_DESIGN.md`](./DB_PERF_MAINTENANCE_DESIGN.md) | 数据库性能采集 + 清理维护编排设计契约 v1 |
 | [`REDIS_STATE_DESIGN.md`](./REDIS_STATE_DESIGN.md) | Redis 缓存与共享运行态设计 |
 | [`ADB_SCHEMA_SPEC.md`](./ADB_SCHEMA_SPEC.md) | ADB Schema Spec — Mongo(zvms_new) → Oracle ADB |

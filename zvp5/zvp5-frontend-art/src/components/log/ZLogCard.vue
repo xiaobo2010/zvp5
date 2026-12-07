@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Log } from '../../../types/log'
-import { computed, ref, toRefs } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue'
 import { ElCard } from 'element-plus/es/components/card/index.mjs'
 import { ElForm } from 'element-plus/es/components/form/index.mjs'
 import { ElFormItem } from 'element-plus/es/components/form/index.mjs'
@@ -15,8 +15,18 @@ const props = defineProps<{
 const { log } = toRefs(props)
 const { t, te } = useI18n()
 
-// 审计详情默认最多 3 行；点开卡片后解除截断，完整展示。
+// 所有日志详情默认最多 3 行；仅在内容实际溢出时提供展开按钮。
 const expanded = ref(false)
+const detailElement = ref<HTMLElement>()
+const canExpand = ref(false)
+let detailObserver: ResizeObserver | undefined
+
+function measureDetail() {
+  const element = detailElement.value
+  if (!element || expanded.value) return
+  canExpand.value = element.scrollHeight > element.clientHeight + 1
+}
+
 function toggleExpanded() {
   expanded.value = !expanded.value
 }
@@ -97,17 +107,33 @@ const auditDetail = computed(() => {
   if (detail) parts.push(detail)
   return { text: parts.join(' · '), mono: false }
 })
+
+const detailText = computed(() => auditDetail.value?.text ?? log.value.data)
+
+watch(detailText, async () => {
+  expanded.value = false
+  await nextTick()
+  measureDetail()
+})
+watch(expanded, measureDetail, { flush: 'post' })
+
+onMounted(() => {
+  measureDetail()
+  if (typeof ResizeObserver !== 'undefined' && detailElement.value) {
+    detailObserver = new ResizeObserver(measureDetail)
+    detailObserver.observe(detailElement.value)
+  }
+})
+onBeforeUnmount(() => detailObserver?.disconnect())
 </script>
 
 <template>
   <div class="py-1 yg-form-wrap">
-    <ElCard
-      shadow="hover"
-      class="zlog-card"
-      :class="{ 'is-expanded': expanded }"
-      @click="toggleExpanded"
-    >
+    <ElCard shadow="hover" class="zlog-card" :class="{ 'is-expanded': expanded }">
       <ElForm>
+        <ElFormItem :label="t('log.fields.id')">
+          {{ log._id }}
+        </ElFormItem>
         <ElFormItem :label="t('log.fields.type')">
           <ElTag v-if="log.type" size="small">{{ typeLabel(log.type) }}</ElTag>
           <ElTag
@@ -145,21 +171,15 @@ const auditDetail = computed(() => {
         <ElFormItem :label="t('log.fields.date')">
           {{ dayjs.unix(log.timestamp).format('YYYY-MM-DD HH:mm:ss') }}
         </ElFormItem>
-        <ElFormItem
-          :label="t('log.fields.detail')"
-          style="overflow-wrap: break-word; white-space: pre-wrap"
-        >
-          <!-- 审计日志解析成功:节到 3 行并给出 title 悬浮全文,避免长详情占满卡片;
-               解析失败或其它类型:维持原文展示,不吞内容 -->
+        <ElFormItem :label="t('log.fields.detail')">
           <span
-            v-if="auditDetail"
-            :class="auditDetail.mono ? 'font-mono' : ''"
+            ref="detailElement"
+            :class="{ 'font-mono': auditDetail?.mono }"
             class="audit-text"
-            :title="expanded ? undefined : auditDetail.text"
-          >{{ auditDetail.text }}</span>
-          <template v-else>{{ log.data }}</template>
+            :title="canExpand && !expanded ? detailText : undefined"
+          >{{ detailText }}</span>
           <button
-            v-if="auditDetail"
+            v-if="canExpand || expanded"
             type="button"
             class="zlog-card__toggle"
             :aria-expanded="expanded"
@@ -177,16 +197,22 @@ const auditDetail = computed(() => {
 </template>
 
 <style scoped>
-/* 解析后的审计详情:默认 3 行,点开卡片后解除截断展示全文 */
+/* 详情占满表单内容宽度，避免 flex 子项被长命令/JSON 撑开而无法换行截断。 */
 .audit-text {
+  width: 100%;
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .zlog-card {
-  cursor: pointer;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .zlog-card.is-expanded .audit-text {

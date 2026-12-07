@@ -213,8 +213,8 @@ def test_filters_stay_indexable():
             "", "", ["user_login"], ["warning"], 100, 200, 1, 10, "xuehai-1"
         )
     )
-    assert "app_logs.ts_raw > 100" in sql
-    assert "app_logs.ts_raw < 200" in sql
+    assert "app_logs.ts_raw >= 100" in sql
+    assert "app_logs.ts_raw < 201" in sql
     assert "app_logs.ltype IN ('user_login')" in sql
     assert "app_logs.log_level IN ('warning')" in sql
     assert "app_logs.xuehai_id = 'xuehai-1'" in sql

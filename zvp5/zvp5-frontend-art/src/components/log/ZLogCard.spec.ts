@@ -1,6 +1,6 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { h, type SetupContext } from 'vue'
+import { h, nextTick, type SetupContext } from 'vue'
 import ZLogCard from './ZLogCard.vue'
 import i18n from '@/i18n'
 import type { Log } from '../../../types/log'
@@ -299,5 +299,65 @@ it('hides the ip and user agent rows for logs written before the columns existed
   expect(wrapper.find('.el-form-item-stub[data-label="IP"]').exists()).toBe(false)
   expect(wrapper.find('.el-form-item-stub[data-label="UA"]').exists()).toBe(false)
 
+  wrapper.unmount()
+})
+
+it.each([
+  { type: 'user_login', data: '登录详情\n'.repeat(8) },
+  { type: 'system_op', data: '{"action":"files",oops\n'.repeat(8) },
+  {
+    type: 'system_ssh_command',
+    data: JSON.stringify({ operator_name: '测试用户', command: 'echo test\n'.repeat(8) })
+  }
+])('expands and collapses overflowing details for $type', async (log) => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(60)
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(180)
+  const wrapper = mountCard(logFixture(log))
+  await nextTick()
+
+  const detail = wrapper.get('.audit-text')
+  const toggle = wrapper.get('.zlog-card__toggle')
+  expect(toggle.attributes('aria-expanded')).toBe('false')
+  expect(detail.attributes('title')).toBe(detail.element.textContent)
+
+  await toggle.trigger('click')
+  expect(toggle.attributes('aria-expanded')).toBe('true')
+  expect(detail.attributes('title')).toBeUndefined()
+
+  // 选取、点击详情文字时保持展开，方便复制。
+  await detail.trigger('click')
+  expect(toggle.attributes('aria-expanded')).toBe('true')
+
+  await toggle.trigger('click')
+  expect(toggle.attributes('aria-expanded')).toBe('false')
+  expect(detail.attributes('title')).toBe(detail.element.textContent)
+  wrapper.unmount()
+})
+
+it('does not offer expansion when the full detail already fits', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(20)
+  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(20)
+  const wrapper = mountCard(logFixture({ type: 'user_login', data: '登录成功' }))
+  await nextTick()
+
+  expect(wrapper.get('.audit-text').text()).toBe('登录成功')
+  expect(wrapper.find('.zlog-card__toggle').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('resets expansion and measures again when the log detail changes', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(60)
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(180)
+  const wrapper = mountCard(logFixture({ data: '较长的日志详情\n'.repeat(8) }))
+  await nextTick()
+  await wrapper.get('.zlog-card__toggle').trigger('click')
+
+  scrollHeight.mockReturnValue(60)
+  await wrapper.setProps({ log: logFixture({ data: '新的短详情' }) })
+  await nextTick()
+
+  expect(wrapper.get('.audit-text').text()).toBe('新的短详情')
+  expect(wrapper.find('.zlog-card__toggle').exists()).toBe(false)
+  expect(wrapper.get('.zlog-card').classes()).not.toContain('is-expanded')
   wrapper.unmount()
 })
