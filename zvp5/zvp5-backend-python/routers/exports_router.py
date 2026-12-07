@@ -159,8 +159,6 @@ def _time_export_rows(
     groups,
     memberships=None,
     activity_map=None,
-    *,
-    include_ungrouped=False,
 ):
     """线程内的纯 CPU 段：把批量算好的时长拼成导出行。
 
@@ -183,7 +181,7 @@ def _time_export_rows(
         user_time["off-campus"] += more_off_campus
         class_oid = user.get("class_id")
         group = groups.get(str(class_oid)) if class_oid else None
-        if group is None and not include_ungrouped:
+        if group is None:
             continue
         if memberships is None:
             description = ""
@@ -200,7 +198,7 @@ def _time_export_rows(
                     "_id": user_id,
                     "Name": user["name"],
                     "ID": str(user["id"]),
-                    "Group": group["name"] if group else "",
+                    "Group": group["name"],
                     "On Campus": user_time["on-campus"],
                     "Off Campus": user_time["off-campus"],
                     "Social Practice": user_time["social-practice"],
@@ -211,11 +209,26 @@ def _time_export_rows(
     return rows
 
 
-def _user_export_rows(users, user_times, groups):
-    """用户列表包含全量时长，折算口径与时长报表一致，并保留无班级用户。"""
-    rows = _time_export_rows(users, user_times, groups, include_ungrouped=True)
-    for _, row in rows:
-        row.pop("Description")
+def _user_export_rows(users, groups):
+    """线程内的纯 CPU 段：用户列表导出（无时长）。"""
+    rows = []
+    for idx, user in enumerate(users):
+        class_oid = user.get("class_id")
+        group = groups.get(str(class_oid)) if class_oid else None
+        rows.append(
+            (
+                idx,
+                {
+                    "_id": str(user["_id"]),
+                    "Name": user["name"],
+                    "ID": str(user["id"]),
+                    "Group": group["name"] if group else "",
+                    "On Campus": None,
+                    "Off Campus": None,
+                    "Social Practice": None,
+                },
+            )
+        )
     return rows
 
 
@@ -319,11 +332,8 @@ async def _process_task(task_id: str):
         await _push_export_rows(tasks_repo, task_id, task, len(users), rows)
     elif task["variant"] == "users":
         users = await backends.get_users_repo().list_all()
-        user_times = await calculate_user_time_bulk(
-            [str(user["_id"]) for user in users], allow_cache=False
-        )
         groups = _group_map(await backends.get_groups_repo().list_all())
-        rows = await asyncio.to_thread(_user_export_rows, users, user_times, groups)
+        rows = await asyncio.to_thread(_user_export_rows, users, groups)
         await _push_export_rows(tasks_repo, task_id, task, len(users), rows)
     else:
         await tasks_repo.update_fields(
