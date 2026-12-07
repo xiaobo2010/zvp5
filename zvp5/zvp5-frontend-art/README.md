@@ -57,7 +57,7 @@
 
 ## 本地开发
 
-前置：Node.js 24（`.node-version` = 24.19.0）、pnpm 10.34.5。
+前置：Node.js 24（`.node-version` = 24.22.3）、pnpm 10.34.5。
 
 ```sh
 pnpm install --frozen-lockfile   # 安装依赖
@@ -74,6 +74,11 @@ pnpm type-check                  # vue-tsc 类型检查
 ```
 
 > `pnpm-workspace.yaml` 默认不安装 Cypress 浏览器二进制，首次跑 E2E 前先执行 `pnpm exec cypress install`。
+
+安全依赖约束统一维护在 `pnpm-workspace.yaml`。Monaco 0.58.0 内嵌旧版 DOMPurify，
+因此使用 `patches/monaco-editor@0.58.0.patch` 切换到外部已修复依赖，并隔离编辑器与应用的净化 hook。
+升级 Monaco 时需重新核对补丁，运行 `pnpm exec vitest run src/utils/monacoSanitizer.spec.ts`，
+并检查现代与 legacy 生产包均不再引用内嵌旧实现。
 
 ## 环境变量
 

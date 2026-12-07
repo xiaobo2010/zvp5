@@ -23,7 +23,7 @@ CI 门禁和评审流程。**动手前请先读完本页。**
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
 | Python | 3.11+（CI 用 3.13） | 后端运行时 |
-| Node.js | 24（`.node-version` = 24.19.0） | 前端构建 |
+| Node.js | 24（`.node-version` = 24.22.3） | 前端构建 |
 | pnpm | 10.34.5（由 `packageManager` 固定） | 前端包管理，**不要用 npm/yarn** |
 | Oracle Autonomous Database | —— | 唯一运行时数据库，需要 wallet |
 

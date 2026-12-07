@@ -107,7 +107,7 @@ jobs:
       - name: Check Art theme
         working-directory: zvp5/zvp5-frontend-art
         run: |
-          pnpm exec vitest run src/utils/artHome.spec.ts
+          pnpm exec vitest run src/utils/artHome.spec.ts src/utils/monacoSanitizer.spec.ts
           pnpm run lint
           pnpm run type-check
       - name: Build Art theme
