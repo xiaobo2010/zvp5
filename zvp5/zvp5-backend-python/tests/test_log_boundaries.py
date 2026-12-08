@@ -39,7 +39,20 @@ def test_explicit_severity_is_preserved_and_historical_migration_is_rerunnable()
     ).read_text(encoding="utf-8")
     statements = split_statements(migration)
     assert len(statements) == 4
-    assert all(statement.lstrip().upper().startswith(("UPDATE", "COMMIT")) for statement in statements)
+    code_lines = [
+        next(
+            line.strip().upper()
+            for line in statement.splitlines()
+            if line.strip() and not line.strip().startswith("--")
+        )
+        for statement in statements
+    ]
+    assert [line.split(maxsplit=1)[0] for line in code_lines] == [
+        "UPDATE",
+        "UPDATE",
+        "UPDATE",
+        "COMMIT",
+    ]
 
 
 @pytest.mark.asyncio

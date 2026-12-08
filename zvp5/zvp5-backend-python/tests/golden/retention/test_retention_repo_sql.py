@@ -6,7 +6,8 @@ hand-written SQL substring:
 
 * ``app_logs`` — ``TS_RAW`` (epoch seconds; the same column the admin page sorts
   and filters on) before the cutoff, minus the protected log types and minus
-  warning-level rows. The ``IS NULL OR`` branches are load-bearing:
+  warning-level rows (except high-volume ``login_fail`` rows). The ``IS NULL
+  OR`` branches are load-bearing:
   Oracle treats ``''`` as NULL and :class:`typings.log.ZVMSLog` defaults
   ``type``/``level`` to ``''``, so a bare ``NOT (ltype IN ...)`` evaluates to
   NULL and would keep every ordinary row forever (oracle review M1).
@@ -153,13 +154,16 @@ def test_app_logs_null_branches_are_explicit() -> None:
 
 
 def test_app_logs_protected_types_are_excluded_by_not_in() -> None:
-    """The exclusion is a ``NOT IN`` of exactly the eight protected types."""
+    """The exclusion is a ``NOT IN`` of exactly the protected log types."""
     predicates = _column_predicates(_logs_delete_sql(), "ltype")
 
-    assert len(predicates) == 1, predicates
-    op, values = predicates[0]
+    protected, *exceptions = predicates
+    op, values = protected
     assert op == "NOT IN", f"protected types must be excluded, got {op}"
     assert values == frozenset(PROTECTED_TYPES), values
+    # High-volume login failures are warning-level, but remain subject to
+    # retention so they cannot accumulate indefinitely.
+    assert exceptions == [("=", "login_fail")], exceptions
     assert len(PROTECTED_TYPES) == 17
 
 
@@ -219,7 +223,8 @@ def test_app_logs_batch_size_is_the_only_bound_parameter() -> None:
     assert "ROWNUM <= 17" in small
     assert "ROWNUM <= 5000" not in small
     assert _column_predicates(small, "ltype") == [
-        ("NOT IN", frozenset(PROTECTED_TYPES))
+        ("NOT IN", frozenset(PROTECTED_TYPES)),
+        ("=", "login_fail"),
     ]
 
 

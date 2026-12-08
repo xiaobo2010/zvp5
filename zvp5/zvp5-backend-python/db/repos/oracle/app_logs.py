@@ -403,7 +403,8 @@ def _expired_conds(cutoff: Any) -> list[Any]:
     The ``IS NULL OR`` branches are load-bearing: Oracle treats ``''`` as NULL
     and :class:`typings.log.ZVMSLog` defaults ``type``/``level`` to ``""``, so a
     bare ``NOT (ltype IN ...)`` would evaluate to NULL and keep every ordinary
-    row forever.
+    row forever. The high-volume ``login_fail`` type is exempted from warning
+    protection so its rows remain eligible for retention cleanup.
     """
     return [
         app_logs_tbl.c.ts_raw < float(cutoff.timestamp()),
