@@ -164,10 +164,17 @@ def test_app_logs_protected_types_are_excluded_by_not_in() -> None:
 
 
 def test_app_logs_warning_level_is_protected() -> None:
-    """Warning-level rows survive whatever their type."""
+    """Warning rows survive, except the intentionally high-volume login_fail type."""
     predicates = _column_predicates(_logs_delete_sql(), "log_level")
 
     assert predicates == [("!=", "warning")], predicates
+
+
+def test_high_volume_login_fail_warnings_remain_retention_eligible() -> None:
+    """Severity does not make the hidden login-failure counter data immortal."""
+    sql = _logs_delete_sql()
+
+    assert "app_logs.ltype = 'login_fail'" in sql
 
 
 def test_app_logs_never_uses_ts_at_or_a_whitelist() -> None:

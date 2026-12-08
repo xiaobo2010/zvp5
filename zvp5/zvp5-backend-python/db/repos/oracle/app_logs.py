@@ -378,7 +378,8 @@ PROTECTED_LTYPES = (
     "system_ssh_suggest",
 )
 
-# Warning-level rows are protected as well, whatever their type.
+# Warning-level rows are protected as well, except high-volume login_fail rows;
+# those remain subject to the configured retention window.
 PROTECTED_LEVEL = "warning"
 
 
@@ -413,6 +414,7 @@ def _expired_conds(cutoff: Any) -> list[Any]:
         or_(
             app_logs_tbl.c.log_level.is_(None),
             app_logs_tbl.c.log_level != PROTECTED_LEVEL,
+            app_logs_tbl.c.ltype == "login_fail",
         ),
     ]
 

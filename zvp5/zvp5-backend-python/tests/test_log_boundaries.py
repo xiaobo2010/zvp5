@@ -8,12 +8,38 @@ from sqlalchemy.sql.elements import BindParameter
 from db.repos.oracle import app_logs as app_logs_module
 from db.repos.oracle.app_logs import OracleAppLogsRepo
 from typings import log
+from misc.apply_ddl import split_statements
 
 
 def test_default_timestamp_is_evaluated_per_log(monkeypatch):
     times = iter([datetime(2026, 10, 17, 1), datetime(2026, 10, 17, 2)])
     monkeypatch.setattr(log, "datetime", SimpleNamespace(now=lambda: next(times)))
     assert log.ZVMSLog().timestamp != log.ZVMSLog().timestamp
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("activity_create", "info"),
+        ("attachment_view", "debug"),
+        ("login_fail", "warning"),
+        ("ai_safety_guard_error", "error"),
+    ],
+)
+def test_event_type_supplies_default_severity(event, expected):
+    entry = log.ZVMSLog(type=event)
+    assert entry.effective_level() == expected
+
+
+def test_explicit_severity_is_preserved_and_historical_migration_is_rerunnable():
+    assert log.ZVMSLog(type="activity_create", level="error").effective_level() == "error"
+    migration = (
+        __import__("pathlib").Path(__file__).parents[1]
+        / "db/oracle/ddl/V056__classify_app_log_levels.sql"
+    ).read_text(encoding="utf-8")
+    statements = split_statements(migration)
+    assert len(statements) == 4
+    assert all(statement.lstrip().upper().startswith(("UPDATE", "COMMIT")) for statement in statements)
 
 
 @pytest.mark.asyncio

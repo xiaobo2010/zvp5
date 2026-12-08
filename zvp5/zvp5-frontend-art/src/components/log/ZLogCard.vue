@@ -46,6 +46,13 @@ function levelLabel(level: string): string {
   return te(key) ? t(key) : level
 }
 
+function levelTagType(level: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
+  if (level === 'error') return 'danger'
+  if (level === 'warning') return 'warning'
+  if (level === 'debug') return 'info'
+  return 'primary'
+}
+
 // 系统审计日志:data 是 JSON,展开成人名而不是 oid 哈希;action 语义给出中文标签
 const AUDIT_TYPES = new Set([
   'system_dual_auth',
@@ -139,7 +146,7 @@ onBeforeUnmount(() => detailObserver?.disconnect())
           <ElTag
             v-if="log.level && log.level !== 'info'"
             size="small"
-            type="warning"
+            :type="levelTagType(log.level)"
           >
             {{ levelLabel(log.level) }}
           </ElTag>

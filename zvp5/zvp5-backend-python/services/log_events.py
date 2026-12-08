@@ -113,6 +113,52 @@ PLATFORM_MISUSE_REPORT = "platform_misuse_report"
 PLATFORM_MISUSE_VIOLATION = "platform_misuse_violation"
 PLATFORM_MISUSE_EXEMPT = "platform_misuse_exempt"
 
+
+# 未显式指定级别时按事件语义归类。业务变更保持 info；只读诊断降为 debug；
+# 可疑/拒绝/高风险操作提升为 warning；明确的内部安全处理故障记为 error。
+# login_fail 虽为 warning，但保留期会单独豁免该高频类型，避免无限期累积。
+# 这张表同时由 V056 的历史数据回填 SQL 镜像，新增类型需评估是否加入。
+DEBUG_TYPES = frozenset({
+    ATTACHMENT_VIEW,
+    ATTACHMENT_STATUS,
+    ATTACHMENT_VERIFY,
+    SYSTEM_DB_READ,
+    SYSTEM_DB_QUERY,
+    AI_PROMPT_ACCESS,
+})
+
+WARNING_TYPES = frozenset({
+    LOGIN_FAIL,
+    AUTH_MAINTENANCE_BLOCKED,
+    TOTP_VIEW,
+    USER_HARD_DELETE,
+    BAN_CHANGE,
+    BAN_RULE_SKIPPED,
+    DEVICE_MISMATCH,
+    DEVICE_REQUIRED,
+    BINDING_MISMATCH,
+    TEMP_PASSWORD_FAIL,
+    SECURITY_ALERT,
+    AI_QUOTA_REQUEST_REJECT,
+    AI_MODERATION_UNRESTRICTED,
+    AGENT_JAILBREAK_WARNING,
+    PLATFORM_MISUSE_REPORT,
+    PLATFORM_MISUSE_VIOLATION,
+})
+
+ERROR_TYPES = frozenset({AI_SAFETY_GUARD_ERROR})
+
+
+def default_level(ltype: str) -> str:
+    """Return the event's default severity; unknown/business events are ``info``."""
+    if ltype in ERROR_TYPES:
+        return "error"
+    if ltype in WARNING_TYPES:
+        return "warning"
+    if ltype in DEBUG_TYPES:
+        return "debug"
+    return "info"
+
 QUOTA_DECISION_EVENTS = {
     "approved": AI_QUOTA_REQUEST_APPROVE,
     "rejected": AI_QUOTA_REQUEST_REJECT,

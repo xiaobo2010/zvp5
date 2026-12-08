@@ -136,7 +136,7 @@ def _as_bool(value: Any) -> bool:
     return False
 
 
-async def _log_warning(user_oid: str, message: str) -> None:
+async def _log_error(user_oid: str, message: str) -> None:
     """安全闸自身的故障留痕；写日志失败不影响拒绝结论。"""
     try:
         await ZVMSLog(
@@ -144,7 +144,7 @@ async def _log_warning(user_oid: str, message: str) -> None:
             user_oid,
             message,
             type="ai_safety_guard_error",
-            level="warning",
+            level="error",
         ).insert_log()
     except Exception:  # noqa: BLE001 - 旁路日志
         _logger.exception("写入 ai_safety_guard_error 日志失败")
@@ -218,14 +218,14 @@ async def screen(
     except Exception:  # noqa: BLE001 - 目录读取失败按无凭据处理
         _logger.exception("读取 AI 凭据目录失败，安全认证无法判定")
     if route is None:
-        await _log_warning(user_oid, "AI 安全认证无可用凭据/模型，本次拒绝回答")
+        await _log_error(user_oid, "AI 安全认证无可用凭据/模型，本次拒绝回答")
         return unavailable()
 
     entry, model = route
     try:
         api_key = await credentials.resolve_api_key(entry)
     except CredentialError:
-        await _log_warning(user_oid, "AI 安全认证凭据不可用，本次拒绝回答")
+        await _log_error(user_oid, "AI 安全认证凭据不可用，本次拒绝回答")
         return unavailable()
 
     payload = {
@@ -245,16 +245,16 @@ async def screen(
             providers.chat_completion(payload, entry, api_key), timeout=timeout
         )
     except asyncio.TimeoutError:
-        await _log_warning(user_oid, f"AI 安全认证超时（{timeout:.0f}s），本次拒绝回答")
+        await _log_error(user_oid, f"AI 安全认证超时（{timeout:.0f}s），本次拒绝回答")
         return unavailable()
     except RouteError as exc:
-        await _log_warning(
+        await _log_error(
             user_oid, f"AI 安全认证上游失败（{exc.code}），本次拒绝回答"
         )
         return unavailable()
     except Exception:  # noqa: BLE001 - 判定跑不起来就拒绝，绝不冒充「通过」
         _logger.exception("AI 安全认证调用异常，本次拒绝回答")
-        await _log_warning(user_oid, "AI 安全认证调用异常，本次拒绝回答")
+        await _log_error(user_oid, "AI 安全认证调用异常，本次拒绝回答")
         return unavailable()
 
     try:
@@ -265,7 +265,7 @@ async def screen(
 
     verdict = _extract_json(str(body))
     if verdict is None:
-        await _log_warning(user_oid, "AI 安全认证返回无法解析的结论，本次拒绝回答")
+        await _log_error(user_oid, "AI 安全认证返回无法解析的结论，本次拒绝回答")
         return unavailable()
 
     related = _as_bool(verdict.get("related"))

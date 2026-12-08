@@ -2,6 +2,7 @@ from fastapi import Request, Depends
 from datetime import datetime
 
 from db import backends
+from services.log_events import default_level
 from util.object_id import authenticated_log_user, log_level_floor
 
 
@@ -67,17 +68,20 @@ class ZVMSLog:
         return self
 
     def effective_level(self) -> str:
-        """应用请求级级别下限（临时密码会话内的 info 提升为 warning）。
+        """按事件类型补默认级别，并应用请求级级别下限。
 
         「提升」而不是「覆盖」：调用方显式写了 ``warning``/``error`` 的必须原样
         保留，下限只负责把**看起来正常**的 info 记录拉进安全审计的视野。
         空级别（``ZVMSLog`` 允许传 ``""``）按未指定处理，同样受下限约束——
         否则随手省略 level 的日志就能绕过这条规则。
         """
+        level = self.level
+        if level in ("", "info"):
+            level = default_level(self.type)
         floor = log_level_floor.get()
-        if floor == "warning" and self.level in ("", "info"):
+        if floor == "warning" and level == "info":
             return "warning"
-        return self.level
+        return level
 
     async def insert_log(self, session=None):
         repo = backends.get_applogs_repo(session) if session is not None else backends.get_applogs_repo()
