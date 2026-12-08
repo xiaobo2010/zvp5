@@ -53,12 +53,14 @@ if (staticBase !== "/" && !sw.includes(`${staticBase}assets/`)) {
   );
 }
 if (staticBase !== "/") {
-  const relativePrecacheUrls = [...sw.matchAll(/url:"([^"]+)"/g)]
+  // The app shell and PWA root files stay on the page origin; only hashed
+  // bundles under assets/ must be fetched from the configured static origin.
+  const relativeAssetUrls = [...sw.matchAll(/url:"([^"]+)"/g)]
     .map((match) => match[1])
-    .filter((url) => !url.startsWith("https://"));
-  if (relativePrecacheUrls.length > 0) {
+    .filter((url) => url.startsWith("assets/"));
+  if (relativeAssetUrls.length > 0) {
     throw new Error(
-      `service worker still precaches same-origin files: ${relativePrecacheUrls.join(", ")}`,
+      `service worker still precaches same-origin assets: ${relativeAssetUrls.join(", ")}`,
     );
   }
 }
