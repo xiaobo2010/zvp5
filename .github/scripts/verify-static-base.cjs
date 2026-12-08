@@ -14,7 +14,9 @@ for (const expected of [
   `href="${staticBase}favicon-32x32.png"`,
   `href="${staticBase}apple-touch-icon.png"`,
   `href="${staticBase}safari-pinned-tab.svg"`,
-  `href="${staticBase}manifest.webmanifest"`,
+  // vite-plugin-pwa keeps the manifest URL on the page origin so its
+  // start_url/scope remain valid when hashed assets use a separate CDN origin.
+  'href="/manifest.webmanifest"',
 ]) {
   if (!html.includes(expected)) {
     throw new Error(`missing ${expected} in dist/index.html`);
