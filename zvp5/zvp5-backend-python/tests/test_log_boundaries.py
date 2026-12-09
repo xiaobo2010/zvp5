@@ -55,6 +55,18 @@ def test_explicit_severity_is_preserved_and_historical_migration_is_rerunnable()
     ]
 
 
+def test_safety_guard_error_migration_corrects_previously_mislabeled_rows():
+    migration = (
+        __import__("pathlib").Path(__file__).parents[1]
+        / "db/oracle/ddl/V057__correct_safety_guard_error_level.sql"
+    ).read_text(encoding="utf-8").lower()
+
+    assert "set log_level = 'error'" in migration
+    assert "where ltype = 'ai_safety_guard_error'" in migration
+    assert "log_level <> 'error'" in migration
+    assert "set data" not in migration
+
+
 @pytest.mark.asyncio
 async def test_unicode_audit_data_is_split_without_loss_and_headers_fit_columns():
     rows = []
