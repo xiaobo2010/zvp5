@@ -21,7 +21,12 @@ def test_default_timestamp_is_evaluated_per_log(monkeypatch):
     ("event", "expected"),
     [
         ("activity_create", "info"),
-        ("attachment_view", "debug"),
+        ("attachment_view", "info"),
+        ("attachment_status", "info"),
+        ("attachment_verify", "info"),
+        ("system_db_read", "info"),
+        ("system_db_query", "info"),
+        ("ai_prompt_access", "info"),
         ("login_fail", "warning"),
         ("ai_safety_guard_error", "error"),
     ],
@@ -65,6 +70,29 @@ def test_safety_guard_error_migration_corrects_previously_mislabeled_rows():
     assert "where ltype = 'ai_safety_guard_error'" in migration
     assert "log_level <> 'error'" in migration
     assert "set data" not in migration
+
+
+def test_audit_event_migration_promotes_debug_rows_to_info_and_keeps_alerts():
+    migration = (
+        __import__("pathlib").Path(__file__).parents[1]
+        / "db/oracle/ddl/V058__classify_audit_reads_as_info.sql"
+    ).read_text(encoding="utf-8").lower()
+    statements = split_statements(migration)
+
+    assert len(statements) == 2
+    assert "set log_level = 'info'" in migration
+    assert "log_level is null or log_level in ('debug', 'info')" in migration
+    for event in (
+        "attachment_view",
+        "attachment_status",
+        "attachment_verify",
+        "system_db_read",
+        "system_db_query",
+        "ai_prompt_access",
+    ):
+        assert f"'{event}'" in migration
+    assert "log_level = 'warning'" not in migration
+    assert "log_level = 'error'" not in migration
 
 
 @pytest.mark.asyncio

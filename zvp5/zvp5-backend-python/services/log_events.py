@@ -114,18 +114,12 @@ PLATFORM_MISUSE_VIOLATION = "platform_misuse_violation"
 PLATFORM_MISUSE_EXEMPT = "platform_misuse_exempt"
 
 
-# 未显式指定级别时按事件语义归类。业务变更保持 info；只读诊断降为 debug；
+# 未显式指定级别时按事件语义归类。业务操作与审计记录保持 info；只读诊断降为 debug；
 # 可疑/拒绝/高风险操作提升为 warning；明确的内部安全处理故障记为 error。
 # login_fail 虽为 warning，但保留期会单独豁免该高频类型，避免无限期累积。
-# 这张表同时由 V056 的历史数据回填 SQL 镜像，新增类型需评估是否加入。
-DEBUG_TYPES = frozenset({
-    ATTACHMENT_VIEW,
-    ATTACHMENT_STATUS,
-    ATTACHMENT_VERIFY,
-    SYSTEM_DB_READ,
-    SYSTEM_DB_QUERY,
-    AI_PROMPT_ACCESS,
-})
+# 此表对应 V056 的初始历史回填及后续修正迁移；新增类型需评估是否加入。
+# 下列读取和审核事件都是正常、需要追责的业务访问，不属于开发诊断日志。
+DEBUG_TYPES = frozenset()
 
 WARNING_TYPES = frozenset({
     LOGIN_FAIL,

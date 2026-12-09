@@ -24,6 +24,7 @@ Versioned, hand-written Oracle DDL for the `zvms_new` → Oracle ADB migration.
 | `V036__system_settings.sql` | Adds `SYSTEM_SETTINGS` (one row per runtime setting, `VALUE_JSON` as plain CLOB), `USER_QUOTA_OVERRIDES` (per-user daily upload quota; NULL = inherit global) and `ix_ai_prompt_audit_created` (the existing unique index leads with `user_oid`, so the retention sweep by `created_at` cannot use it). Idempotent. |
 | `V056__classify_app_log_levels.sql` | Backfills known `APP_LOGS` event types from default `info` into `debug` / `warning` / `error`; preserves explicitly assigned levels and is safe to rerun. |
 | `V057__correct_safety_guard_error_level.sql` | Corrects every `ai_safety_guard_error` row to `error`, including historical rows previously mislabeled as `warning`; safe to rerun. |
+| `V058__classify_audit_reads_as_info.sql` | Reclassifies normal attachment, prompt and database read audit events from `debug` to `info`, while preserving `warning` and `error`; safe to rerun. |
 | `../models.py` (`db/models.py`) | SQLAlchemy 2.0 Core `MetaData` mirror of V001. |
 | `../ddl_check.py` (`db/ddl_check.py`) | Offline drift check between the two. |
 
