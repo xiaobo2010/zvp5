@@ -82,7 +82,8 @@ class _RouteStats:
         for index, bucket in enumerate(self.buckets):
             cumulative += bucket
             if cumulative >= target:
-                return BOUNDS_MS[index] if index < len(BOUNDS_MS) else self.max_ms
+                bucket_upper = BOUNDS_MS[index] if index < len(BOUNDS_MS) else self.max_ms
+                return min(bucket_upper, self.max_ms)
         return self.max_ms
 
     def item(self, method: str, route: str) -> dict[str, Any]:

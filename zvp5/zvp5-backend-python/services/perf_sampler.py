@@ -458,6 +458,8 @@ def query_endpoints(
     for row in rows:
         count = int(row["count"] or 0)
         weighted = _finite(row["weighted_ms"]) or 0.0
+        p95_raw = round(_finite(row["p95_ms"]) or 0.0, 2)
+        max_raw = round(_finite(row["max_ms"]) or 0.0, 2)
         items.append(
             {
                 "method": row["method"],
@@ -467,8 +469,8 @@ def query_endpoints(
                 "avg_ms": round(weighted / count, 2) if count else 0.0,
                 # p95 is not additive: the widest window in the range is the honest
                 # worst case for the whole range.
-                "p95_ms": round(_finite(row["p95_ms"]) or 0.0, 2),
-                "max_ms": round(_finite(row["max_ms"]) or 0.0, 2),
+                "p95_ms": min(p95_raw, max_raw),
+                "max_ms": max_raw,
             }
         )
     return {"window_seconds": seconds, "items": items}
