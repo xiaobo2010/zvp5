@@ -18,6 +18,7 @@ import ZBanScreen from '@/components/system/ZBanScreen.vue'
 import ZAuthAlert from '@/components/system/ZAuthAlert.vue'
 import ZLoginBackdrop from '@/components/system/ZLoginBackdrop.vue'
 import ZLoginReveal from '@/components/system/ZLoginReveal.vue'
+import Zvp5IntroVideo from '@/components/Zvp5IntroVideo.vue'
 import dayjs from 'dayjs'
 import { staticAssetUrl } from '@/utils/staticAssets'
 import type { User, UserProfile } from '@/../types'
@@ -145,6 +146,12 @@ let warmTimer: ReturnType<typeof setTimeout> | null = null
 const revealWarm = ref(false)
 let revealWarmTimer: ReturnType<typeof setTimeout> | null = null
 let warmAlive = true
+const showIntroVideo = ref(false)
+let introVideoMediaQuery: MediaQueryList | null = null
+
+function updateIntroVideoVisibility() {
+  showIntroVideo.value = introVideoMediaQuery?.matches === true
+}
 
 function warmBanScreen() {
   if (!warmAlive || banScreen.visible) {
@@ -176,6 +183,11 @@ function warmLoginReveal() {
 }
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    introVideoMediaQuery = window.matchMedia('(min-width: 960px)')
+    updateIntroVideoVisibility()
+    introVideoMediaQuery.addEventListener('change', updateIntroVideoVisibility)
+  }
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(
       () => {
@@ -194,6 +206,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   warmAlive = false
+  introVideoMediaQuery?.removeEventListener('change', updateIntroVideoVisibility)
+  introVideoMediaQuery = null
   if (warmTimer !== null) {
     clearTimeout(warmTimer)
     warmTimer = null
@@ -623,6 +637,7 @@ watch(user, async () => {
           <li>活动状态与参与记录</li>
           <li>个人资料与设备安全</li>
         </ul>
+        <Zvp5IntroVideo v-if="showIntroVideo" class="yg-login-v2__intro-video" />
       </div>
     </aside>
 
@@ -1040,6 +1055,11 @@ watch(user, async () => {
   background: var(--yg-color-primary);
   transform: rotate(45deg);
   box-shadow: 0 0 7px var(--yg-color-primary);
+}
+
+.yg-login-v2__intro-video {
+  max-width: 360px;
+  margin-top: var(--yg-space-7);
 }
 
 /* 卡片后面的超大编号：Phigros 式的几何锚点，不参与命中 */
