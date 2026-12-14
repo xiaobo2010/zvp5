@@ -781,6 +781,10 @@ export interface AiRun {
   status: AiRunStatus
   /** 本次使用的模型；null = 服务端默认。 */
   model: string | null
+  /** 提交时显式请求的服务商；null/空串 = 自动。 */
+  requested_provider?: string | null
+  /** 实际命中的服务商。 */
+  provider?: string | null
   stop_reason: AiRunStopReason | null
   /** 已完成的轮数。 */
   rounds: number
@@ -805,6 +809,8 @@ export interface AiRunSubmitResult {
   /** 提交时落库的那条用户消息。 */
   message_oid: string
   status: 'queued'
+  /** 提交时锁定的服务商（若有）。 */
+  provider?: string | null
   /** 命中 client_msg_id 幂等键时为 true：没有重复写消息、没有重复计费。 */
   deduped?: boolean
 }

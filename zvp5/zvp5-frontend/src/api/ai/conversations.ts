@@ -12,6 +12,7 @@ import type {
   AiThinkingLevel
 } from '@/../types/ai'
 import { aiRequest, aiRequestList } from './http'
+import { buildSubmitRunPayload } from './provider'
 
 /**
  * 持久会话面（/ai/conversations、/ai/runs）。
@@ -229,18 +230,12 @@ export async function listMessages(
 export async function submitRun(
   conversationOid: string,
   content: string,
-  options: { clientMsgId?: string; attachmentOids?: string[] } = {}
+  options: { clientMsgId?: string; attachmentOids?: string[]; provider?: string | null } = {}
 ): Promise<AiRunSubmitResult> {
   return aiRequest<AiRunSubmitResult>({
     method: 'post',
     url: `/ai/conversations/${oid(conversationOid)}/runs`,
-    data: {
-      content,
-      ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
-      ...(options.attachmentOids?.length
-        ? { attachment_oids: options.attachmentOids }
-        : {})
-    }
+    data: buildSubmitRunPayload(content, options)
   })
 }
 
@@ -315,6 +310,8 @@ function emptyRun(runId: string): AiRun {
     conversation_oid: '',
     status: 'interrupted',
     model: null,
+    requested_provider: null,
+    provider: null,
     stop_reason: 'error',
     rounds: 0,
     error_code: null,

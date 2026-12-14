@@ -388,10 +388,10 @@ def test_timeout_before_first_chunk_falls_back_without_caching(
     assert _cached(entry["key"], _qualified(entry)) is False
 
 
-def test_blocking_fallback_that_is_still_retryable_moves_to_the_next_candidate(
+def test_locked_qualified_model_disables_cross_provider_fallback(
     catalog, stream, blocking, audit_repo
 ):
-    """流式不支持 + 非流式也失败（可重试）→ 换下一候选（复用非流式重试语义）。"""
+    """合格 ID 锁定渠道时，流式退回同渠道非流式后若仍失败不得再切到别家。"""
     first = _entry("first", ENTRY_OID)
     second = _entry("second", SECOND_OID)
     catalog([first, second])
@@ -401,10 +401,57 @@ def test_blocking_fallback_that_is_still_retryable_moves_to_the_next_candidate(
         _ok_body("second 回答"),
     )
 
-    response = _post_stream(model=f"first/gpt-x")
+    response = _post_stream(model="first/gpt-x")
 
-    assert response.status_code == 200
-    frames = _frames(response.text)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "AI_UPSTREAM_ERROR"
+    assert [payload["model"] for payload in calls["payloads"]] == ["gpt-x"]
+    assert [(row["provider"], row["status"]) for row in audit_repo.rows] == [
+        ("first", "rejected"),
+        ("first", "error"),
+    ]
+
+
+def test_blocking_fallback_that_is_still_retryable_moves_to_the_next_candidate(
+    stream, blocking, audit_repo
+):
+    """非锁定多候选：流式不支持 + 非流式也失败（可重试）→ 换下一候选。"""
+    first = _entry("first", ENTRY_OID)
+    second = _entry("second", SECOND_OID)
+    route = asyncio.run(
+        routing.select_route_from_entries(
+            [first, second], "first/gpt-x", lock_qualified=False
+        )
+    )
+    stream(status_code=405, error_body="not supported")
+    calls = blocking(
+        routing.RouteError("AI_UPSTREAM_ERROR", "upstream failed", 502),
+        _ok_body("second 回答"),
+    )
+
+    async def _run() -> tuple[int, str]:
+        resp = await ai_router._stream_completion(
+            {
+                "model": route.resolved.model,
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            route.resolved.qualified,
+            route.candidates,
+            ADMIN,
+            "req-stream-fallback",
+            ["admin"],
+        )
+        chunks = [chunk async for chunk in resp.body_iterator]
+        body = b"".join(
+            chunk.encode() if isinstance(chunk, str) else chunk for chunk in chunks
+        ).decode()
+        return resp.status_code, body
+
+    status_code, body = asyncio.run(_run())
+
+    assert status_code == 200
+    frames = _frames(body)
     assert json.loads(frames[0])["choices"][0]["message"]["content"] == "second 回答"
     assert [payload["model"] for payload in calls["payloads"]] == ["gpt-x", "gpt-x"]
     assert [(row["provider"], row["status"]) for row in audit_repo.rows] == [

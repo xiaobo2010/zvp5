@@ -1,0 +1,37 @@
+[Unit]
+Description=Process ZVP5 Nginx IP ban requests
+After=local-fs.target
+# 正常运维会连续 list / 持续有 inbox，不能因为默认 5 次/10s 的启动限流把
+# path 单元永久打成 failed。限流交给 path 单元触发语义本身。
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/zvp5-nginx-ip-ban --config /etc/zvp5/nginx-ip-ban.toml --process-inbox
+User=root
+Group=root
+
+# 加固前提：本服务仍需要写 state_dir（默认 /var/lib/zvp5/nginx-ip-ban：inbox/results/
+# locks）、写 deny 片段目录、并让 nginx -t / nginx -s reload 能读 /etc 与 pid/run 路径。
+# 若改了 state_dir 或 deny_file，必须同步更新 ReadWritePaths，否则 helper 会因
+# EROFS/EACCES 失败（inbox 保留，不丢请求）。
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+# 片段目录用 '-' 前缀：本机只会有其中一个，路径不存在时 systemd 不应让 unit 起不来。
+ReadWritePaths=/var/lib/zvp5/nginx-ip-ban /run -/etc/nginx/snippets -/etc/edge/snippets
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0027
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zvp5-nginx-ip-ban

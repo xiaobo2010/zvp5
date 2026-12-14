@@ -13,7 +13,10 @@ function escapeHtml(value: string): string {
 
 function safeUrl(value: string): string {
   const url = value.trim()
-  if (/^(https?:|mailto:)/i.test(url) || url.startsWith('/')) return url
+  if (!url) return ''
+  if (/^(https?:|mailto:)/i.test(url)) return url
+  // 站内路径只接受单个斜杠；`//evil.com` 是协议相对外链，不能当站内放行。
+  if (url.startsWith('/') && !url.startsWith('//')) return url
   return ''
 }
 

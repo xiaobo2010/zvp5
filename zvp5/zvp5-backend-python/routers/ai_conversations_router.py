@@ -18,7 +18,7 @@ import logging
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -88,6 +88,14 @@ class RunCreate(BaseModel):
     client_msg_id: str | None = Field(default=None, max_length=64)
     # 管理员图片附件：只传附件 oid，图片本体留在 FILES 表；默认对学生会隐藏。
     attachment_oids: list[str] = Field(default_factory=list, max_length=4)
+    # 管理员显式指定 provider（缺省/空 = 自动路由；普通用户传入由服务层 403 拒绝）。
+    provider: str | None = Field(default=None, max_length=64)
+
+
+class CompactRequest(BaseModel):
+    """手动压缩可选请求体：允许管理员显式指定本轮 provider。"""
+
+    provider: str | None = Field(default=None, max_length=64)
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +440,7 @@ async def submit_run(
             content=payload.content,
             client_msg_id=payload.client_msg_id,
             attachment_oids=payload.attachment_oids,
+            provider=payload.provider,
             xuehai_id=xuehai_id_from(request),
             # 刚读过的行直接交下去：submit 不必再查一遍同一条会话。
             conversation=conversation,
@@ -445,6 +454,7 @@ async def submit_run(
 @router.post("/conversations/{oid}/compact")
 async def compact_conversation(
     oid: str,
+    payload: CompactRequest | None = Body(default=None),
     user=Depends(get_current_user),
     scene: str | None = Depends(ai_scene),
 ):
@@ -460,11 +470,15 @@ async def compact_conversation(
 
     async def action() -> dict:
         _require_agent_feature(user)
+        kwargs: dict[str, Any] = {}
+        if payload is not None and payload.provider is not None:
+            kwargs["provider"] = payload.provider
         return await run_queue.compact_conversation(
             user=user,
             conversation_oid=_require_oid(
                 oid, code=conversations.NOT_FOUND, message="conversation not found"
             ),
+            **kwargs,
         )
 
     return await _dispatch(action, user=user, scene=scene)

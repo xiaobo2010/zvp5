@@ -4,6 +4,7 @@ import { AiRequestError } from './errors'
 import { AI_SCENE_HEADER, aiFetchRaw, aiResponseError, isMaintenanceResponse } from './http'
 import { handleUserBanned, isUserBannedCode } from './banSignal'
 import type { AiChatScene } from './chat'
+import { buildStreamChatPayload } from './provider'
 
 /**
  * OpenAI 兼容面的流式客户端。
@@ -174,6 +175,8 @@ function firstChoice(frame: string): Record<string, unknown> | null {
 export interface AiStreamOptions {
   model: string
   messages: AiChatMessage[]
+  /** 管理员显式指定的服务商；普通用户或自动模式不传。 */
+  provider?: string | null
   signal?: AbortSignal
   /** 审计用的场景名（后端落 PURPOSE）；不传 = 来源未知。 */
   scene?: AiChatScene
@@ -267,11 +270,11 @@ async function consumeStream(
   options: AiStreamOptions,
   signal: AbortSignal
 ): Promise<AiStreamResult> {
-  const payload = {
+  const payload = buildStreamChatPayload({
     model: options.model,
     messages: options.messages,
-    stream: true
-  }
+    provider: options.provider
+  })
 
   const response = await aiFetchRaw('/ai/v1/chat/completions', {
     method: 'POST',

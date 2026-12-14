@@ -35,15 +35,23 @@ from db import backends
 from db.repos.oracle.users import UserGoneError
 from db.repos.protocols import ActiveRunConflict
 from services import violation_guard
-from services.agent import executor, live, proposal as proposal_service, run_cache
+from services.agent import (
+    executor,
+    live,
+    proposal as proposal_service,
+    run_cache,
+    run_lock,
+)
 from services.agent.tools import WRITE
 from services.agent.tool_impl import AgentError
 from services.ai import (
+    audit,
     ban_state,
     conversations,
     prompt_audit,
     safety_guard,
 )
+from services.ai.routing import RouteError
 from typings.log import ZVMSLog
 from util import agent_unlock
 from util.ban import ban_is_active
@@ -101,6 +109,15 @@ RUN_NOT_CANCELLABLE = "AI_RUN_NOT_CANCELLABLE"
 RUN_CONFLICT = conversations.RUN_CONFLICT
 INTERRUPTED_CODE = "AI_RUN_INTERRUPTED"
 INTERRUPTED_MESSAGE = "执行进程失去心跳"
+# 显式 provider 的持久化约束（``AI_RUNS.MODEL`` 里的 ``lock:<provider>``，见
+# :mod:`services.agent.run_lock`）读不懂时：run 直接失败，绝不退回自动路由。
+PROVIDER_LOCK_INVALID_CODE = "AI_RUN_PROVIDER_LOCK_INVALID"
+PROVIDER_LOCK_INVALID_MESSAGE = "provider 锁定信息损坏，已拒绝执行"
+# 幂等重试撞上「同一个 client_msg_id 已产生过另一种 provider 约束」：409，不静默忽略。
+PROVIDER_CONFLICT_CODE = "AI_RUN_PROVIDER_CONFLICT"
+PROVIDER_CONFLICT_MESSAGE = (
+    "this client_msg_id already produced a run with a different provider lock"
+)
 # 执行期封禁与 ``util.ban`` 的 detail 同字面量（前端按它分流到「账号封禁」页）；
 # 消息进 ``AI_RUNS.error_message``（VARCHAR2(500)），所以只写一句人话。
 USER_BANNED_CODE = "USER_BANNED"
@@ -211,12 +228,36 @@ def _clip(text: object, limit: int) -> str | None:
 
 def run_view(row: Mapping[str, Any]) -> dict:
     """run 视图（§3.2）。计数列 NULL 表示「还没有结果」，展示成 0 而不是 ``—``：
-    前端拿它画进度，缺字段比 0 更容易让页面崩。"""
+    前端拿它画进度，缺字段比 0 更容易让页面崩。
+
+    ``model`` / ``requested_provider`` 的真相分两层：显式 provider 的约束编码在
+    ``AI_RUNS.MODEL`` 里（:mod:`services.agent.run_lock`，跨重启有效），进程内
+    ``run_cache`` 只是快路径与「实际命中」。所以锁标记优先，且**绝不**把
+    ``lock:<provider>`` 当模型名发给前端。
+    """
+    oid = str(row.get("_id") or "")
+    meta = run_cache.get_provider_meta(oid)
+    lock = run_lock.decode(row.get("model"))
+    provider = meta.get("provider") if meta.get("provider") is not None else row.get("provider")
+    if lock.provider is not None:
+        requested_provider = lock.provider
+    elif lock.corrupt:
+        # 标记损坏时 run 已按 fail-closed 失败；不要用内存值假装「请求方已知」，
+        # 否则一个坏标记会同时显示「锁定未知」和「请求了某家」。
+        requested_provider = None
+    elif "requested_provider" in meta:
+        requested_provider = meta.get("requested_provider")
+    else:
+        requested_provider = row.get("requested_provider")
     return {
-        "oid": str(row.get("_id") or ""),
+        "oid": oid,
         "conversation_oid": str(row.get("conversation_oid") or ""),
         "status": row.get("status") or "interrupted",
-        "model": row.get("model"),
+        # 锁标记是内部编码：对外的「模型」要么是真的模型名，要么是空。
+        "model": None if lock.marked else row.get("model"),
+        "provider": provider,
+        "requested_provider": requested_provider,
+        "provider_locked": lock.marked,
         "stop_reason": row.get("stop_reason"),
         "rounds": _int(row.get("rounds")),
         "error_code": row.get("error_code"),
@@ -431,12 +472,59 @@ async def _expand_agent_images(
     return out
 
 
+def _persisted_model(*, model: str | None, provider: str | None) -> str | None:
+    """写进 ``AI_RUNS.MODEL`` 的值：显式 provider → 锁标记，其余保持原表达式。
+
+    自动 run 这里一个字节都不改（仍然是「本次提交的模型记录」，可以为 NULL）。
+    显式 provider 则必须落库：解锁内存之后（重启续跑 / LRU 淘汰），这一列是
+    唯一还能证明「用户要求只跑这一家」的地方。
+
+    唯一的例外是**保留前缀**：自动路径的模型名来自用户（定时任务里甚至可以是
+    裸文本），字面写成 ``lock:openai`` 落库后会被误当成显式锁。这类名字只丢
+    「记录」，不丢执行——该列本来就不参与选路，所以不写它比拒绝提交更符合
+    「自动 run 行为不变」。
+    """
+    if provider is not None:
+        try:
+            return run_lock.encode(provider)
+        except ValueError as exc:
+            # 目录里的名字不合规范 charset（只可能来自历史数据）：明确拒绝，
+            # 绝不能「编码不了就退回自动」——那等于把硬约束悄悄降级。
+            raise AgentError("provider_not_found", str(exc), 404) from None
+    if model and run_lock.is_reserved(model):
+        # 不写标记，也不猜「用户本意」：执行仍走会话/覆盖模型，只是不留这条记录。
+        _logger.warning(
+            "ai run model %r collides with the provider lock prefix, record dropped",
+            str(model).strip(),
+        )
+    return run_lock.stored_model(model)
+
+
+def _provider_conflict(existing: "run_lock.LockMark", requested: str | None) -> bool:
+    """幂等命中时两次请求的 provider 约束是否相容（5 格矩阵）。
+
+    + 原自动 + 本次未传 → 相容（纯重试）；
+    + 原自动 + 本次指定 → **冲突**：重试不能把一个自动 run 改写成锁定；
+    + 原锁 X + 本次 X    → 相容；
+    + 原锁 X + 本次未传 → 相容且保留 X（客户端重试漏传字段是常态）;
+    + 原锁 X + 本次 Y    → 冲突。
+
+    损坏的标记同样按冲突处理：「读不懂的约束」不能被静默忽略或改写。
+    """
+    if existing.corrupt:
+        return True
+    if existing.provider is None:
+        return requested is not None
+    return requested is not None and requested.strip().lower() != existing.provider
+
+
 async def submit(
     *,
     user: Mapping[str, Any],
     conversation_oid: str,
     content: str,
     model: str | None = None,
+    provider: str | None = None,
     client_msg_id: str | None = None,
     xuehai_id: str = "",
     conversation: Mapping[str, Any] | None = None,
@@ -456,6 +544,12 @@ async def submit(
     ``model`` 只是**记录**（写进 ``AI_RUNS.model`` 备查）：实际执行用的模型一律
     取 ``conversation.model``（R2）。``conversation`` 是调用方刚读过的那一行——
     传进来就省掉一次同为「会话 + 归属」的查询，不传则自己查（语义完全一样）。
+
+    显式 ``provider`` 例外：它不能只靠内存（``_OVERRIDES`` / ``run_cache``），
+    否则进程重启后 queued 的 run 续跑、或 run_cache 被 LRU 淘汰时，约束就没了，
+    run 会退回自动路由。所以这一列被借去放 :func:`run_lock.encode` 的锁标记
+    ``lock:<provider>``——零 DDL，跨重启有效；``model`` / ``client_msg_id`` 等
+    其余语义不变。
 
     ``reference`` 是只读场景的参考内容（已脱敏）：**不落消息表**，只在进程内随
     run_id 交给执行器（单 worker，与队列本身同一个前提），并由执行器随 prompt
@@ -482,6 +576,69 @@ async def submit(
     text = str(content or "").strip()
     if not text:
         raise AgentError("AI_AGENT_BAD_ARGUMENTS", "content must not be empty", 400)
+
+    # 显式 provider 仅管理员可用；入队前校验权限、可用性与模型归属，拒绝同样写审计流水。
+    requested_provider = (
+        str(provider).strip() or None if isinstance(provider, str) else None
+    )
+    canonical_provider: str | None = None
+    if requested_provider is not None:
+        effective_model = (overrides or {}).get("model") or conversation.get("model")
+        roles_snap = audit.roles_snapshot(user.get("per"))
+        if not is_admin(user):
+            await audit.record(
+                user_oid=owner_oid,
+                capability="chat",
+                endpoint=audit.ENDPOINT_AGENT,
+                provider=requested_provider,
+                model=str(effective_model or "") or None,
+                status="rejected",
+                http_status=403,
+                error_code="provider_forbidden",
+                latency_ms=0,
+                request_id=uuid4().hex,
+                roles_snapshot=roles_snap,
+            )
+            raise AgentError(
+                "provider_forbidden",
+                "provider is only allowed for administrators",
+                403,
+            )
+        try:
+            route = await executor.select_run_route(
+                owner_oid,
+                effective_model,
+                provider=requested_provider,
+            )
+        except RouteError as exc:
+            await audit.record(
+                user_oid=owner_oid,
+                capability="chat",
+                endpoint=audit.ENDPOINT_AGENT,
+                provider=requested_provider,
+                model=str(effective_model or "") or None,
+                status="rejected",
+                http_status=exc.status_code,
+                error_code=exc.code,
+                latency_ms=0,
+                request_id=uuid4().hex,
+                roles_snapshot=roles_snap,
+            )
+            raise AgentError(exc.code, exc.message, exc.status_code) from None
+        canonical_provider = route.requested_provider
+        if canonical_provider is None:
+            # 不变式：显式请求必须解析出规范名。为空说明选路层把锁丢了（未来重构
+            # 最典型的事故）。宁可 500，也不能静默入队一个「看起来显式、实际
+            # 自动」的 run——那正好是本次持久化修复要消灭的语义。
+            _logger.error(
+                "explicit provider %r was not canonicalized by routing", requested_provider
+            )
+            raise AgentError(
+                PROVIDER_LOCK_INVALID_CODE,
+                "explicit provider could not be canonicalized",
+                500,
+            )
+
     image_oids = await _validate_agent_attachments(user, attachment_oids)
 
     # 密码门在审核之前：没有解锁的人连「被审核的机会」都不该有——否则审核命中
@@ -550,13 +707,18 @@ async def submit(
         if len(active) >= max_runs_per_user():
             raise AgentError(RUN_CONFLICT, "too many active runs", 409)
 
+    persisted_model = _persisted_model(model=model, provider=canonical_provider)
     run_id = uuid4().hex
-    # 覆盖先登记、后插入：行可见之后泵随时可能 `claim_next` 到它。
+    # 覆盖先登记、后插入：行可见之后泵随时可能 `claim_next` 到它。这只是快路径
+    # （同进程内少读一次库）；唯一真相是即将写进 AI_RUNS.MODEL 的锁标记。
     _remember_override(
         run_id,
         model=(overrides or {}).get("model"),
         thinking=(overrides or {}).get("thinking"),
+        provider=canonical_provider,
     )
+    if canonical_provider is not None:
+        run_cache.set_provider_meta(run_id, requested_provider=canonical_provider)
     try:
         row, created = await _runs().insert_queued(
             run_id=run_id,
@@ -565,11 +727,12 @@ async def submit(
             message_oid=uuid4().hex,
             content=_agent_content(text, image_oids),
             client_msg_id=(str(client_msg_id).strip() or None) if client_msg_id else None,
-            model=(str(model).strip() or None) if model else None,
+            model=persisted_model,
         )
     except ActiveRunConflict as exc:
         # 没入队就没有 run 能消费这份覆盖：留着会污染同一会话的下一次 run。
         _OVERRIDES.pop(run_id, None)
+        run_cache.clear_provider_meta(run_id)
         raise AgentError(
             RUN_CONFLICT, "an active run already exists", 409
         ) from exc
@@ -577,11 +740,13 @@ async def submit(
         # 会话在 require_row 之后、插入之前被删：仓储拒绝写入（不落孤儿消息/run）。
         # 对调用方与「一开始就读不到」是同一件事，回同一个 404。
         _OVERRIDES.pop(run_id, None)
+        run_cache.clear_provider_meta(run_id)
         raise AgentError(
             conversations.NOT_FOUND, "conversation not found", 404
         ) from exc
     except BaseException:
         _OVERRIDES.pop(run_id, None)
+        run_cache.clear_provider_meta(run_id)
         raise
 
     # 首条用户消息定标题（§2.1）。只在「还没有标题」时写一次：之后改名是用户的
@@ -594,19 +759,51 @@ async def submit(
         except Exception:  # noqa: BLE001 - 标题是展示信息，写失败不该废掉这次提交
             _logger.warning("ai conversation title backfill failed")
 
+    actual_run_id = str(row.get("_id") or run_id)
+    # 落库后的真相：新建行的锁标记来自本次参数；去重命中时来自**已有**那一行。
+    lock = run_lock.decode(row.get("model"))
+    if not created:
+        # 命中的是**已有**的 run：覆盖登记在本次新生成的 run_id 上，没人会消费它。
+        _OVERRIDES.pop(run_id, None)
+        run_cache.clear_provider_meta(run_id)
+        if _provider_conflict(lock, canonical_provider):
+            # 同一个幂等键产生了两种不同的 provider 约束：既不能静默沿用旧的
+            # （用户以为换了渠道却没换），也不能把已有 run 改写。409 + rejected
+            # 流水——「悄悄忽略」正是这条矩阵要消灭的行为。
+            await audit.record(
+                user_oid=owner_oid,
+                capability="chat",
+                endpoint=audit.ENDPOINT_AGENT,
+                provider=canonical_provider or lock.provider,
+                model=str(conversation.get("model") or "") or None,
+                status="rejected",
+                http_status=409,
+                error_code=PROVIDER_CONFLICT_CODE,
+                latency_ms=0,
+                request_id=uuid4().hex,
+                roles_snapshot=audit.roles_snapshot(user.get("per")),
+            )
+            raise AgentError(
+                PROVIDER_CONFLICT_CODE, PROVIDER_CONFLICT_MESSAGE, 409
+            )
+    else:
+        _remember_reference(actual_run_id, reference)
+    if lock.provider is not None:
+        # 快路径：让紧随其后的 run_view / SSE 不必解释锁标记就能显示请求方。
+        run_cache.set_provider_meta(actual_run_id, requested_provider=lock.provider)
+    meta = run_cache.get_provider_meta(actual_run_id)
     payload = {
-        "run_id": str(row.get("_id") or run_id),
+        "run_id": actual_run_id,
         "message_oid": str(row.get("message_oid") or ""),
         # 去重命中的是**已有** run，它的状态不一定还是 queued（客户端在 run
         # 结束后重试同一个键很常见）。硬写 queued 会让调用方以为任务还在排队。
         "status": str(row.get("status") or "queued"),
+        # 锁是持久化事实，内存元信息只是补充：重启/淘汰之后仍要能回显。
+        "provider": lock.provider or meta.get("requested_provider"),
+        "provider_locked": lock.marked,
     }
     if not created:
         payload["deduped"] = True
-        # 命中的是**已有**的 run：覆盖登记在本次新生成的 run_id 上，没人会消费它。
-        _OVERRIDES.pop(run_id, None)
-    else:
-        _remember_reference(payload["run_id"], reference)
     return payload
 
 
@@ -643,16 +840,27 @@ def _take_reference(run_id: str) -> str | None:
 #: 为什么不写进 ``AI_RUNS``：该表只有 ``MODEL`` 一列，``THINKING`` 没有列，而 DDL
 #: 本期不动。与参考内容同一前提（单 worker），进程重启后 queued 的 run 续跑时
 #: 覆盖丢失 → 退回会话现有值（不会丢消息、不会改变计费口径）。
+#:
+#: ``provider`` 是个例外，它同时被编码写进 ``AI_RUNS.MODEL``（:mod:`run_lock`）：
+#: 模型退一级只是「换了档」，provider 退一级等于**换了一家上游**，那是用户明确
+#: 禁止的。这里的 provider 因此只当快路径，``_execute`` 以落库的锁为准。
 _OVERRIDES: dict[str, dict[str, str]] = {}
 OVERRIDES_MAX = 64
 
 
 def _remember_override(
-    run_id: str, model: str | None = None, thinking: str | None = None
+    run_id: str,
+    model: str | None = None,
+    thinking: str | None = None,
+    provider: str | None = None,
 ) -> None:
     values = {
-        key: value
-        for key, value in (("model", model), ("thinking", thinking))
+        key: value.strip()
+        for key, value in (
+            ("model", model),
+            ("thinking", thinking),
+            ("provider", provider),
+        )
         if isinstance(value, str) and value.strip()
     }
     if not values:
@@ -746,7 +954,12 @@ async def cancel(*, user: Mapping[str, Any], run_id: str) -> dict:
     return {"status": str(latest.get("status"))}
 
 
-async def compact_conversation(*, user: Mapping[str, Any], conversation_oid: str) -> dict:
+async def compact_conversation(
+    *,
+    user: Mapping[str, Any],
+    conversation_oid: str,
+    provider: str | None = None,
+) -> dict:
     """手动压缩一次会话（``POST /conversations/{oid}/compact`` 的服务层）。
 
     顺序固定，每一步都省不得：
@@ -795,6 +1008,7 @@ async def compact_conversation(*, user: Mapping[str, Any], conversation_oid: str
         messages=messages,
         summary=text or None,
         model=conversation.get("model"),
+        provider=provider,
         request_id=uuid4().hex,
         prompt_tokens=_optional_int(conversation.get("context_tokens")),
         scene=conversations.scene_of(conversation),
@@ -1053,6 +1267,10 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
     reference = _take_reference(run_id)
     # 按次覆盖同样一次性取走：它只属于这一次 run，取不到就退回会话行上的值。
     overrides = _take_override(run_id)
+    # 持久化的 provider 约束是唯一真相：``_OVERRIDES`` 与 ``run_cache`` 只是同进程
+    # 快路径，进程重启（queued 续跑）或 LRU 淘汰之后它们都不在了，只剩
+    # ``AI_RUNS.MODEL`` 里的锁标记（见 :mod:`services.agent.run_lock`）。
+    persisted = run_lock.decode(run.get("model"))
     state: dict[str, Any] = {
         "rounds": 0,
         "result_message_oid": None,
@@ -1065,6 +1283,22 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
         _heartbeat_loop(run_id, stop, state), name=f"ai-run-heartbeat-{run_id}"
     )
     try:
+        if persisted.corrupt:
+            # 「有前缀但读不懂」不等于「没有约束」：自动执行等于替用户改掉了他
+            # 明确要求的那件事，所以一次上游调用都不发，直接失败收尾。
+            _logger.error(
+                "ai run %s holds an invalid provider lock marker: %r",
+                run_id,
+                run.get("model"),
+            )
+            await _finish(
+                run_id,
+                status="failed",
+                stop_reason="error",
+                error_code=PROVIDER_LOCK_INVALID_CODE,
+                error_message=PROVIDER_LOCK_INVALID_MESSAGE,
+            )
+            return
         user = await _owner_user(owner_oid)
         # 提交到执行之间可能已经落封（提交时审核命中、管理员手工封、并发的另一
         # 条请求触发梯度）。已封就不发起上游调用：一次 run 能跑几十轮工具，让
@@ -1112,6 +1346,27 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
                 return
             live.publish(run_id, frame)
 
+        selected_provider = persisted.provider
+        memory_provider = (
+            overrides.get("provider")
+            or run_cache.get_provider_meta(run_id).get("requested_provider")
+        )
+        if selected_provider is None:
+            # 没有落库的锁（自动 run，或本次进程内就有的旧路径）：退回内存。
+            selected_provider = memory_provider
+        elif memory_provider and str(memory_provider).strip().lower() != selected_provider:
+            # 两者不一致时持久化胜出：内存可能是提交期的旧快照，也可能是别处
+            # 写坏的；而持久化约束是用户在提交时明确表达的意图。
+            _logger.warning(
+                "ai run %s provider lock %r overrides in-memory %r",
+                run_id,
+                selected_provider,
+                memory_provider,
+            )
+        run_kwargs: dict[str, Any] = {}
+        if selected_provider is not None:
+            run_kwargs["provider"] = selected_provider
+
         result = await executor.run(
             user=user,
             messages=messages,
@@ -1136,6 +1391,7 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             reference=reference,
             on_delta=_on_delta,
             on_tool=_on_tool,
+            **run_kwargs,
         )
         status, stop_reason = _outcome(result, state)
         # 执行期被封：终态与错误码以封禁为准（``_outcome`` 只会说「cancelled」，

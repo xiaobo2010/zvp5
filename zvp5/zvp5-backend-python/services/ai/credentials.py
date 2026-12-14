@@ -512,6 +512,8 @@ class ResolvedModel:
     model: str
     #: 对外/落库的合格 ID。
     qualified: str
+    #: 是否通过 ``provider/model`` 显式锁定渠道；锁定后禁用跨 provider 回退。
+    locked: bool = False
 
 
 class ModelAmbiguous(Exception):
@@ -545,15 +547,52 @@ def catalog_models(entries: list[dict] | None) -> list[tuple[dict, str, str]]:
     return rows
 
 
-def resolve_model(entries: list[dict] | None, model: object) -> ResolvedModel | None:
+def find_provider(entries: list[dict] | None, provider: object) -> dict | None:
+    """在可见目录里按 name（大小写不敏感）或 oid 精确查找 provider。"""
+    target = str(provider or "").strip()
+    if not target:
+        return None
+    lowered = target.lower()
+    for entry in entries or []:
+        if target == str(entry.get("oid") or ""):
+            return entry
+        if lowered == str(entry.get("name") or "").lower():
+            return entry
+    return None
+
+
+def qualified_provider_prefix(
+    entries: list[dict] | None, model: object
+) -> str | None:
+    """``model`` 形如 ``provider/model`` 且前缀命中目录渠道名时返回规范 provider 名。"""
+    name = str(model or "").strip()
+    prefix, sep, _rest = name.partition("/")
+    if not sep or not prefix:
+        return None
+    lowered = prefix.lower()
+    for entry in entries or []:
+        entry_name = str(entry.get("name") or "")
+        if entry_name and lowered == entry_name.lower():
+            return entry_name
+    return None
+
+
+def resolve_model(
+    entries: list[dict] | None,
+    model: object,
+    *,
+    lock_qualified: bool = False,
+) -> ResolvedModel | None:
     """把客户端给的 model 解析成 ``(entry, 上游模型名)``。
 
     规则（顺序固定）：
 
     1. 含 ``/`` 且第一段能（大小写不敏感地）匹配某个 entry 的 ``name`` —— 按
-       ``provider/model`` 解释，只认这个 provider。该 provider 没有这个模型时
-       返回 ``None``：**不**退化成裸名再去别的 provider 里猜，否则「我明确指定了
-       渠道」会被静默改写成另一个渠道。
+       ``provider/model`` 解释，命中该 provider；仅当 ``lock_qualified=True``
+       （例如直接 ``/v1/chat/completions``）时锁定渠道，否则作为首选允许跨
+       provider 自动兜底。该 provider 没有这个模型时返回 ``None``：**不**退化成
+       裸名再去别的 provider 里猜，否则「我明确指定了渠道」会被静默改写成另一
+       个渠道。
     2. 否则按裸名在目录里精确匹配：唯一命中用它；多个命中抛
        :class:`ModelAmbiguous`；零命中返回 ``None``。
     3. 第一段不是任何 provider 名（模型 id 自己带 ``/``，如
@@ -576,9 +615,12 @@ def resolve_model(entries: list[dict] | None, model: object) -> ResolvedModel | 
             models = [m for m in matched.get("models") or [] if isinstance(m, str)]
             if not rest or rest not in models:
                 return None
-            # 前缀大小写不敏感，但落库/回显统一用目录里的规范名。
+            # 前缀大小写不敏感，但落库/回显统一用目录里的规范名；是否锁定由调用方决定。
             return ResolvedModel(
-                entry=matched, model=rest, qualified=qualified_model_id(matched, rest)
+                entry=matched,
+                model=rest,
+                qualified=qualified_model_id(matched, rest),
+                locked=bool(lock_qualified),
             )
 
     hits = [
@@ -594,19 +636,29 @@ def resolve_model(entries: list[dict] | None, model: object) -> ResolvedModel | 
         )
     entry, bare = hits[0]
     return ResolvedModel(
-        entry=entry, model=bare, qualified=qualified_model_id(entry, bare)
+        entry=entry,
+        model=bare,
+        qualified=qualified_model_id(entry, bare),
+        locked=False,
     )
 
 
-def route_candidates(candidates: list[dict] | None, resolved: ResolvedModel) -> list[dict]:
-    """在「未冷却的候选」里挑出能跑这个模型的项，命中的 provider 排最前。
+def route_candidates(
+    candidates: list[dict] | None,
+    resolved: ResolvedModel,
+    *,
+    lock_provider: bool = False,
+) -> list[dict]:
+    """在「未冷却的候选」里挑出能跑这个模型的项。
 
-    命中项一定在最前：合格 ID 指定了渠道就是首选，不会被目录顺序改写。其余提供
-    **同一上游模型名**的渠道保留在后面，只用于「可重试的上游错误」兜底（与改造前
-    的多 provider 重试同一语义），而不是把「用户明确指定 A」悄悄变成「跑在 B」。
+    ``lock_provider=True`` 或 ``resolved.locked=True``（合格 ID ``provider/model``
+    或显式指定 ``provider``）时严格锁定命中的 provider，禁止跨 provider 回退；
+    仅非锁定的自动解析才允许同模型名多候选兜底。
     """
     items = list(candidates or [])
     head = [entry for entry in items if entry is resolved.entry]
+    if lock_provider or getattr(resolved, "locked", False):
+        return head
     tail = [
         entry
         for entry in items
@@ -1424,12 +1476,14 @@ __all__ = [
     "clear_ssrf_cache",
     "create_entry",
     "delete_entry",
+    "find_provider",
     "host_is_private",
     "host_of_url",
     "invalidate",
     "list_entries",
     "public_view",
     "qualified_model_id",
+    "qualified_provider_prefix",
     "resolve_api_key",
     "resolve_model",
     "route_candidates",

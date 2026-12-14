@@ -411,88 +411,57 @@ async def chat_completions(
         return safety_error
 
     model = payload.get("model")
-    entries = await credentials.catalog(user_oid)
-    if not entries:
-        # 一个可用 provider 都没有 = 服务端/个人都没配好，不是客户端选错模型：
-        # 先报 503，否则所有 model 都会被误判成 404，运维看不出是配置问题。
-        return await _reject(
-            RouteError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503),
-            user_oid=user_oid,
-            model=str(model or ""),
-            request_id=request_id,
-            latency_ms=0,
-            purpose=purpose,
-            roles_snapshot=scene_roles,
-        )
-
-    # 客户端给的是合格 ID（``provider/model``）或老数据里的裸名，统一在这里解析：
-    # 同名模型只能靠合格 ID 区分，裸名有多家命中时要求客户端明确指定渠道。
-    requested = model
-    try:
-        resolved = credentials.resolve_model(entries, model)
-    except credentials.ModelAmbiguous as ambiguous:
-        await _reject_http(
-            user_oid=user_oid,
-            model=str(requested or "") or None,
-            request_id=request_id,
-            status_code=400,
-            code="model_ambiguous",
-            purpose=purpose,
-            roles_snapshot=scene_roles,
-        )
-        return _openai_error(
-            400, "model_ambiguous", ambiguous.message, request_id=request_id
-        )
-    if resolved is None:
-        await _reject_http(
-            user_oid=user_oid,
-            model=str(requested or "") or None,
-            request_id=request_id,
-            status_code=404,
-            code="model_not_found",
-            purpose=purpose,
-            roles_snapshot=scene_roles,
-        )
-        return _openai_error(
-            404,
-            "model_not_found",
-            "the requested model is not available",
-            request_id=request_id,
-        )
-    # 对外/审计/回显用合格 ID，发给上游的仍是裸模型名。
-    model = resolved.qualified
-    upstream_model = resolved.model
-
     # ``provider`` 不是 OpenAI 协议字段，只有 admin 能拿它做定向调试；普通用户
-    # 传了也忽略（报错会让第三方 SDK 多一个必填字段，得不偿失）。
-    forced = payload.get("provider") if _is_admin(user) else None
+    # 传了也忽略（避免第三方 SDK 报错），且绝对无法借此越权或强制选路。
+    forced: str | None = None
+    if _is_admin(user):
+        raw_provider = payload.get("provider")
+        if raw_provider is not None:
+            if not isinstance(raw_provider, str):
+                await _reject_http(
+                    user_oid=user_oid,
+                    model=str(model or "") or None,
+                    request_id=request_id,
+                    status_code=400,
+                    code=INVALID_BODY_CODE,
+                    purpose=purpose,
+                    roles_snapshot=scene_roles,
+                )
+                return _openai_error(
+                    400,
+                    INVALID_BODY_CODE,
+                    "provider must be a string",
+                    request_id=request_id,
+                )
+            forced = raw_provider.strip() or None
 
+    entries = await credentials.catalog(user_oid)
     try:
-        selected = await routing.candidates(
-            entries, forced=str(forced) if forced else None
+        route = await routing.select_route_from_entries(
+            entries,
+            model,
+            forced=forced,
+            allow_default=False,
+            lock_qualified=True,
+            max_attempts=MAX_PROVIDER_ATTEMPTS,
         )
     except RouteError as exc:
         return await _reject(
             exc,
             user_oid=user_oid,
-            model=model,
+            model=str(model or ""),
             request_id=request_id,
             latency_ms=0,
+            provider=forced,
             purpose=purpose,
             roles_snapshot=scene_roles,
         )
 
-    candidates = credentials.route_candidates(selected, resolved)[:MAX_PROVIDER_ATTEMPTS]
-    if not candidates:
-        # 模型在目录里但对应 provider 正在冷却。
-        return await _reject(
-            RouteError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503),
-            user_oid=user_oid,
-            model=model,
-            request_id=request_id,
-            latency_ms=0,
-            purpose=purpose,
-        )
+    resolved = route.resolved
+    # 对外/审计/回显用合格 ID，发给上游的仍是裸模型名。
+    model = resolved.qualified
+    upstream_model = resolved.model
+    candidates = route.candidates
 
     # 分钟级频控：月额度防长期滥用，这一层防「一个用户在一分钟内把单 worker 打满」。
     # 位置在配额预检之前、角色门禁之后——被门禁拒掉的请求不计数。
@@ -549,9 +518,10 @@ async def chat_completions(
                 },
             )
 
-    # 上游只认裸模型名：``provider/model`` 是我们自己的命名空间。``payload`` 是
-    # 客户端原文，这里用一份浅拷贝改写，避免把合格 ID 发出去。
+    # 上游只认裸模型名：``provider/model`` 是我们自己的命名空间，``provider``
+    # 也只是网关选路字段。这里用浅拷贝改写，避免把内部字段发往上游。
     upstream_payload = {**payload, "model": upstream_model}
+    upstream_payload.pop("provider", None)
 
     if bool(payload.get("stream")):
         return await _stream_completion(

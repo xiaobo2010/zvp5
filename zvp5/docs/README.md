@@ -14,6 +14,7 @@
 | [`AI_CONVERSATION_DESIGN.md`](./AI_CONVERSATION_DESIGN.md) | AI 会话管理 + 公开渠道契约（冻结稿 v2） |
 | [`AI_AGENT_OPS_DESIGN.md`](./AI_AGENT_OPS_DESIGN.md) | ZVAgent 运维设计（文件 / SSH / 数据库） |
 | [`AGENT_SCRIPTS.md`](./AGENT_SCRIPTS.md) | ZVAgent 脚本工具（script_catalog / script_run） |
+| [`NGINX_IP_BAN.md`](./NGINX_IP_BAN.md) | ZVAgent 本机 Nginx IP 封禁闭环（受限 helper + systemd path） |
 | [`FILES_API_DESIGN.md`](./FILES_API_DESIGN.md) | Files API 设计（照片上传 / 义工单取证） |
 | [`DEVICE_TRACKING_DESIGN.md`](./DEVICE_TRACKING_DESIGN.md) | 设备追踪 / 学海 ID 日志设计（APP_LOGS.XUEHAI_ID） |
 | [`LOG_VIEWING.md`](./LOG_VIEWING.md) | 日志复制、详情折叠与高级组合筛选契约 |

@@ -376,6 +376,8 @@ PROTECTED_LTYPES = (
     # AI 起草的命令建议（脱敏后的前 200 字符）：它本身没被执行，但「谁让模型
     # 起草了什么」是同一份运维责任链的上游一环，保留期与 system_ssh_command 同级。
     "system_ssh_suggest",
+    # Nginx 公网 IP 封禁/解封/查询审计，与系统级运维同级保护。
+    "nginx_ip_ban",
 )
 
 # Warning-level rows are protected as well, except high-volume login_fail rows;

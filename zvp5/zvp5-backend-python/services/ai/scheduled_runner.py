@@ -48,7 +48,7 @@ from db import backends
 from db.repos.oracle.ai_scheduled_tasks import OracleAiScheduledTasksRepo  # noqa: F401 - 测试按符号打桩
 from db.repos.protocols import ActiveRunConflict
 from services import violation_guard
-from services.agent import run_queue
+from services.agent import run_lock, run_queue
 from services.ai import conversations, credentials, moderation, quota, safety_guard
 from typings.log import ZVMSLog
 from util.ban import ban_is_active
@@ -324,6 +324,12 @@ async def _canonical_model(owner_oid: str, model: object) -> str | None:
     所以提交时解析一次。解析不了（未知模型 / 有歧义 / 目录读失败）就原样保留：
     这里不是拒绝用户任务的地方，执行期遇到问题会给出 ``model_ambiguous`` /
     ``model_not_found``，比在凌晨的 tick 里静默改选一个渠道好排障。
+
+    唯一的例外是 ``lock:`` **保留前缀**：``AI_RUNS.MODEL`` 用它编码显式 provider
+    约束（:mod:`services.agent.run_lock`）。任务模型写死成 ``lock:openai`` 时若原样
+    落库，会被执行器当成「用户锁定了这家」（非 admin owner 403，admin 被钉渠道）。
+    所以所有「原样保留」的出口都过一层 :func:`run_lock.stored_model`：只丢这条
+    记录，不改变执行——定时任务的 run 本来就从会话/目录决定模型。
     """
     text = str(model).strip() if model else ""
     if not text:
@@ -332,11 +338,13 @@ async def _canonical_model(owner_oid: str, model: object) -> str | None:
         entries = await credentials.catalog(owner_oid)
         resolved = credentials.resolve_model(entries, text)
     except credentials.ModelAmbiguous:
-        return text
+        return run_lock.stored_model(text)
     except Exception:  # noqa: BLE001 - 目录读失败不该让任务不跑
         _logger.warning("ai scheduled task model resolve failed", exc_info=True)
-        return text
-    return resolved.qualified if resolved is not None else text
+        return run_lock.stored_model(text)
+    if resolved is not None:
+        return resolved.qualified
+    return run_lock.stored_model(text)
 
 
 async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:

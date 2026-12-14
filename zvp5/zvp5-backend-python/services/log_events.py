@@ -87,6 +87,7 @@ SYSTEM_MAINTENANCE_DISABLE = "system_maintenance_disable"
 SYSTEM_SSH = "system_ssh"
 SYSTEM_SSH_COMMAND = "system_ssh_command"
 SYSTEM_SSH_SUGGEST = "system_ssh_suggest"
+NGINX_IP_BAN = "nginx_ip_ban"
 SECURITY_ALERT = "security_alert"
 
 AI_API_KEY_CREATE = "ai_api_key_create"

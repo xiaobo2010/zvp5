@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --port 5273",
     "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "test": "vitest run",
     "preview": "vite preview --port 5274"
   },
   "dependencies": {
@@ -15,8 +16,10 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@vitejs/plugin-vue": "^6.0.11",
+    "jsdom": "^31.3.0",
     "typescript": "~6.0.3",
     "vite": "^8.4.0",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.3.14"
   }
 }

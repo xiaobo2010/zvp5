@@ -36,6 +36,12 @@ REJECTED_CODES = frozenset(
         "AI_UPSTREAM_AUTH",
         "AI_UPSTREAM_REJECTED",
         "AI_UPSTREAM_UNREACHABLE",
+        "provider_not_found",
+        "provider_forbidden",
+        "model_provider_mismatch",
+        "provider_unavailable",
+        "model_not_found",
+        "model_ambiguous",
     }
 )
 PERSONAL_SCOPE = credentials.SCOPE_PERSONAL
@@ -463,6 +469,7 @@ async def _reject_http(
     capability: str = "chat",
     endpoint: str = audit.ENDPOINT_CHAT,
     roles_snapshot: str | None = None,
+    provider: str | None = None,
 ) -> None:
     """门禁类拒绝（权限 / 关闭 / 模型不存在 / 额度 / 频控）的审计落行。
 
@@ -478,6 +485,7 @@ async def _reject_http(
         user_oid=user_oid,
         capability=capability,
         endpoint=endpoint,
+        provider=provider,
         model=model,
         status="rejected",
         http_status=status_code,

@@ -117,7 +117,7 @@
 | `owner_oid` | VARCHAR2(24) | NOT NULL |
 | `client_msg_id` | VARCHAR2(64) | 客户端幂等键；可空 |
 | `status` | VARCHAR2(16) | CHECK `IN ('queued','running','succeeded','failed','cancelled','interrupted')` |
-| `model` | VARCHAR2(120) | 本次模型 |
+| `model` | VARCHAR2(120) | 本次模型记录（可空）。显式 `provider` 提交时该列被 provider 锁占用：`lock:<provider>`（`services/agent/run_lock.py`，零 DDL、跨重启保留硬约束）；锁标记不会作为模型名回显，读侧显示为 `null`。自动路径下与保留前缀同名的模型名**不写该列**（只丢记录、不影响执行） |
 | `stop_reason` | VARCHAR2(24) | `completed/max_iterations/token_budget/timeout/cancelled/error` |
 | `rounds` | NUMBER(3) | 实际轮数 |
 | `error_code` | VARCHAR2(40) | 失败码（`AI_AGENT_*` / `AI_RUN_INTERRUPTED`） |
@@ -157,6 +157,12 @@ COMMIT
 并发两个 POST：第二个在唯一索引上吃 ORA-00001 → 409 `AI_RUN_CONFLICT`，不产生孤儿用户消息（事务回滚）。
 
 客户端重试：带 `client_msg_id` 时命中唯一索引 → 返回**已存在**的 `run_id` 与 `message_oid`，不重复写消息、不重复计费。
+
+provider 约束按矩阵判定（`run_queue._provider_conflict`，详见 `AI_AGENT_OPS_DESIGN.md` §13）：
+原自动 + 本次不传 → dedupe；原自动 + 本次指定 → 409 `AI_RUN_PROVIDER_CONFLICT`；
+原锁 X + 本次 X 或不传 → dedupe（保留 X）；原锁 X + 本次 Y → 409。冲突另落一条
+`status='rejected'` 流水，不静默忽略。锁标记损坏时同一 `client_msg_id` 的重试也按
+冲突处理，**换新键**才能重新提交（旧 run 已以 `AI_RUN_PROVIDER_LOCK_INVALID` 终止）。
 
 ---
 
@@ -210,8 +216,8 @@ COMMIT
 
 | 方法 | 路径 | 入参 | 出参 |
 |---|---|---|---|
-| POST | `/conversations/{oid}/runs` | `{content, client_msg_id?}` | **202** `{run_id, message_oid, status:"queued", deduped?:true}`。**不收 `model`**：执行模型一律取会话行；老客户端多传的 `model` 被忽略（不是 422） |
-| GET | `/runs/{run_id}?after_round=0&since_msg_seq=` | — | `{run, events, proposals}`；给 `since_msg_seq` 时额外带 `messages`（§12.5） |
+| POST | `/conversations/{oid}/runs` | `{content, client_msg_id?, provider?}` | **202** `{run_id, message_oid, status:"queued", provider:string\|null, provider_locked:bool, deduped?:true}`。**不收 `model`**：执行模型一律取会话行；老客户端多传的 `model` 被忽略（不是 422）。`provider` 仅 admin 可用（非空时按裸名在目标 provider 重解析并**硬锁**该 provider，非 admin 返回 403 `provider_forbidden`；缺省/空串按自动模式）。约束编码进 `AI_RUNS.MODEL`（`lock:<provider>`），跨重启有效；同一 `client_msg_id` 撞上不同约束 → 409 `AI_RUN_PROVIDER_CONFLICT` |
+| GET | `/runs/{run_id}?after_round=0&since_msg_seq=` | — | `{run, events, proposals}`；给 `since_msg_seq` 时额外带 `messages`（§12.5）。`run` 透出 `requested_provider`（优先来自 `AI_RUNS.MODEL` 的 provider 锁，重启后仍有效）、`provider_locked` 与实际 `provider`（来自进程内 `run_cache`，不落新列，重启后可为空）；锁标记不会作为 `model` 回显 |
 | POST | `/runs/{run_id}/cancel` | — | `{status}` |
 | GET | `/runs?active=1` | — | `{runs:[...]}` |
 | GET | `/runs?active=0&limit=5` | `limit` 1..10，默认 5 | `{runs:[...]}`（任意状态，`created_at` 倒序） |
@@ -239,8 +245,10 @@ COMMIT
 | `AI_CONVERSATION_NOT_FOUND` | 404 | 不存在或不属于本人 |
 | `AI_CONVERSATION_MODE_MISMATCH` | 409 | 往 chat 会话提交 agent run（或反之） |
 | `AI_RUN_CONFLICT` | 409 | 同会话/同用户已有活跃 run；或删会话时有活跃 run |
+| `AI_RUN_PROVIDER_CONFLICT` | 409 | 同一 `client_msg_id` 重试时 provider 约束不相容（自动↔锁定、锁 A↔锁 B）；同时落 rejected 流水 |
 | `AI_RUN_NOT_FOUND` | 404 | run 不存在或不属于本人 |
 | `AI_RUN_NOT_CANCELLABLE` | 409 | 已是终态 |
+| `AI_RUN_PROVIDER_LOCK_INVALID` | — | `AI_RUNS.MODEL` 里的 provider 锁标记损坏（有前缀、名字非法）：run 直接 failed，不发上游（出现在 `ai_runs.error_code`） |
 | `AI_CONTEXT_UNAVAILABLE` | 503 | 压缩所需上游不可用（已降级为截断时**不**抛此码） |
 
 全部进 `zvp5/docs/AI_GATEWAY_API.md` §11 与前端 `src/api/ai/errors.ts`。
@@ -295,13 +303,13 @@ UPDATE ai_runs SET status='interrupted', error_code='AI_RUN_INTERRUPTED',
 
 ```python
 executor.run(
-    user=..., messages=..., model=..., request_id=run_id,
+    user=..., messages=..., model=..., provider=..., request_id=run_id,
     on_round=callable,      # 每轮收尾：事务内写 assistant+tool 消息、累加 token、更新会话
     should_stop=callable,   # 轮边界 + 每次工具执行前：cancel_requested / deadline / 已中断
 )
 ```
 
-executor 内不碰会话表；`on_round` 由 `run_queue` 提供。
+executor 内不碰会话表；`on_round` 由 `run_queue` 提供。若提交时指定了 `provider`，`run_queue` 把约束编码进 `AI_RUNS.MODEL`（`lock:<provider>`，`services/agent/run_lock.py`），执行时 `_execute` 以这一列为准（进程内 `_OVERRIDES` / `run_cache` 只是同进程快路径，不一致时落库的锁胜出并告警），把 `provider=...` 传给 `executor.run`，贯穿整个 run 的每轮上游调用与自动压缩；失败或冷却时不切到其他 provider。进程重启后 `queued` 的 run 续跑、或 `run_cache` 被 LRU 淘汰，都不影响这条约束；持久化标记损坏时 run failed `AI_RUN_PROVIDER_LOCK_INVALID`，绝不自动执行。
 
 ### 4.5 幂等边界（承重墙）
 
@@ -596,3 +604,14 @@ GET /api/ai/runs/{run_id}?after_round=2&since_msg_seq=17
 
 这些压缩都以**字符数**衡量（确定性下界），不声称线上 token 百分比；具体收益见
 `tests/test_agent_token_compaction.py`。
+
+### 12.7 前端工作区与服务商交互语义（Pro / 主站 / Art）
+
+- **工作区布局与滚动**：Pro 桌面端聊天工作区（`AiGatewayView.vue` + `AiChatPanel.vue`）采用 `70dvh`（`70vh` 降级）与 `clamp(240px, 20vw, 280px)` 左侧会话栏，移除消息区 `520px` 固定上限，会话栏与消息列表各自独立滚动，输入区固定尾部；`<=768px` 移动端改为不透明抽屉收纳会话栏，输入区贴底并兼容 `safe-area-inset-bottom`。主站与 Art 对话工具结果块增加内部纵向滚动与长串换行。
+- **服务商（`provider`）控制语义**：
+  - 「自动」模式等价于请求体省略 `provider` 字段，由服务端按既有目录顺序与熔断状态自动选择与故障转移；非 `admin` 账号不渲染控件，也不在请求体中附带 `provider`。
+  - 服务商归属于提交动作而非会话字段（`PATCH /api/ai/conversations/{oid}` 不含 `provider`）；UI 明确说明该选择作用于当前或后续提交的运行，不会改写历史轮次。
+  - 显式服务商是**硬锁且跨重启**：约束编码在 `AI_RUNS.MODEL`（`lock:<provider>`），进程重启后 `queued` 的 run 续跑或 `run_cache` 被淘汰仍只打该渠道；同一 `client_msg_id` 重试撞上不同约束回 409 `AI_RUN_PROVIDER_CONFLICT`（前端按 `errors.ts` 提示，不要自动重试）。管理员删掉该渠道后，run 以 `provider_not_found` 失败而非改选别家。
+  - 空会话切换服务商时，主站复用既有的空会话 `PATCH model` 链路同步调整不兼容模型；已锁定的历史会话若所选服务商与当前会话模型不兼容，前端展示警告而非静默放行或清空选择。
+  - 状态区区分展示 `requested_provider`（未指定显示「自动」）、实际命中的 `provider` 与执行 `model`，避免「选了服务商但实际走了哪个渠道」不透明。
+- **Pro 写操作提案确认**：Pro 端补齐提案查询、确认/驳回、密码解锁重试与双人 6 位 TOTP 动态码输入弹窗，所有鉴权与校验完全依赖服务端原有接口。

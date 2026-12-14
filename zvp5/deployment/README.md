@@ -11,6 +11,7 @@ Oracle Autonomous Database。
 | `zvp5.service` | 后端 systemd unit（`uvicorn main:app`，监听 `127.0.0.1:8018`） |
 | `zvp5.nginx.conf` | 站点反代模板（HTTP/2、TLS、静态资源、`/api` 与 WebSocket 升级） |
 | `nginx/` | 分项 nginx 片段（按 location 拆分） |
+| `nginx-ip-ban/` | Agent 本机 Nginx IP 封禁受限 helper、systemd `.path`/`.service`、`tmpfiles.d` 与安装脚本，见 [`nginx-ip-ban/README.md`](./nginx-ip-ban/README.md) |
 | `redis-zvp5.conf` | Redis 样例配置（可选读穿缓存） |
 | `configure_runtime.py` | 运行时配置生成（写 `settings.py` 所需项） |
 | `adb-backup/` | 数据库备份：安装脚本 + systemd timer + `sync_adb.py`，见 [`adb-backup/README.md`](./adb-backup/README.md) |

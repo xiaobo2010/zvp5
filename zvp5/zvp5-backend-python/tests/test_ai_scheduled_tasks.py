@@ -1097,3 +1097,54 @@ def test_status_constants_fit_the_column():
         runner.STATUS_SKIPPED_FLAGGED,
     ):
         assert len(value) <= 16, value
+
+
+# ---------------------------------------------------------------------------
+# provider 锁的保留前缀（AI_RUNS.MODEL 里的 `lock:<provider>`）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_oid", [ADMIN, DEPARTMENT])
+async def test_reserved_prefix_task_model_never_becomes_a_provider_lock(
+    env, monkeypatch, owner_oid
+) -> None:
+    """任务模型字面写成 ``lock:openai``：只丢记录，不落成 provider 约束。
+
+    定时任务的模型名是用户写的，解析不了会「原样保留」进 ``AI_RUNS.MODEL``；
+    而该列现在承载显式 provider 的锁编码。若不拦，非 admin owner 的每次计划执行
+    都会在执行期 ``provider_forbidden``，admin owner 则被悄悄钉到某一家。
+    """
+    async def _allowed(*_args, **_kwargs):
+        return SimpleNamespace(allowed=True, category=None, unavailable=False)
+
+    monkeypatch.setattr(runner.safety_guard, "screen", _allowed)
+    task = _seed(env.repo, owner=owner_oid, model="lock:openai")
+
+    run_id = await runner.submit_task_run(task, now=NOW)
+
+    inserted = env.runs.inserted[-1]
+    assert inserted["run_id"] == run_id
+    assert inserted["model"] is None
+    assert runner.run_lock.decode(inserted["model"]).marked is False
+    # 提交语义不变：仍归因到任务、仍 kick、仍复用/新建会话。
+    assert env.repo.run_tasks[run_id] == task["_id"]
+    assert env.kicks == [1]
+    assert env.conversations
+
+
+@pytest.mark.asyncio
+async def test_task_model_resolution_keeps_qualified_and_unresolved_semantics(env) -> None:
+    """非保留前缀的模型口径不变：能解析写合格 ID，解析不了原样保留。"""
+    assert await runner._canonical_model(ADMIN, "m1") == "acme/m1"
+    assert await runner._canonical_model(ADMIN, "unknown-model") == "unknown-model"
+    # 保留前缀（合法与损坏形态）一律不写。
+    assert await runner._canonical_model(ADMIN, "lock:openai") is None
+    assert await runner._canonical_model(ADMIN, "lock:bad name") is None
+
+    # 「有歧义就原样保留」的分支同样不能漏掉保留前缀。
+    env.catalog[:] = [
+        {"name": "acme", "models": ["lock:openai"]},
+        {"name": "beta", "models": ["lock:openai"]},
+    ]
+    assert await runner._canonical_model(ADMIN, "lock:openai") is None

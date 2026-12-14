@@ -21,8 +21,8 @@ import type { ChatTurn } from './chatSession'
  * 工具白名单：只用于把名字翻成中文标签。
  *
  * 与后端封闭注册表逐条对齐（`services/agent/tools.py` + `ops_tools` +
- * `tools_platform` + `tools_governance` + `tools_ops_extra` + `tools_scripts`，共
- * 57 条；`platform_help` 走 `TOOL_LABEL_KEYS` 覆盖，不在此列）。
+ * `tools_platform` + `tools_governance` + `tools_ops_extra` + `tools_scripts` +
+ * `tools_nginx`，共 60 条；`platform_help` 走 `TOOL_LABEL_KEYS` 覆盖，不在此列）。
  *
  * 这张表**不是权限判据**（权限在服务端），漏一条的后果只是界面显示「未知工具」；
  * 所以这里宁可列全，也不要靠「名字看着像就通配」——那会把模型编的名字也翻成
@@ -91,7 +91,11 @@ const KNOWN_TOOLS = [
   'backup_run',
   // 白名单脚本（2）
   'script_catalog',
-  'script_run'
+  'script_run',
+  // 本机 Nginx IP 封禁（3）
+  'nginx_ip_ban_list',
+  'nginx_ip_ban_add',
+  'nginx_ip_ban_remove'
 ]
 
 const KNOWN_TOOL_SET = new Set(KNOWN_TOOLS)
@@ -99,7 +103,7 @@ const KNOWN_TOOL_SET = new Set(KNOWN_TOOLS)
 /**
  * 平台使用帮助：所有角色都可见（学生会也要查「这个功能怎么用」）。
  *
- * 它不在 KNOWN_TOOLS 里——那张表是与后端注册表对齐的 57 条，这一条是独立的
+ * 它不在 KNOWN_TOOLS 里——那张表是与后端注册表对齐的 60 条，这一条是独立的
  * 只读帮助入口，标签键也不走 snake_case 通配（`platformHelp`，与后端别名
  * `platformHelp → platform_help` 对应）。
  */
@@ -125,7 +129,7 @@ export const VOLUNTEER_AGENT_TOOLS = [
   'set_member_status'
 ] as const
 
-/** admin 的可见集合：注册表里的 57 条加平台帮助。 */
+/** admin 的可见集合：注册表里的 60 条加平台帮助。 */
 const ALL_AGENT_TOOLS = [...KNOWN_TOOLS, PLATFORM_HELP_TOOL]
 
 /**
@@ -214,7 +218,9 @@ const OPS_WRITE_TOOLS = new Set([
   'db_update',
   'db_delete',
   'db_ddl',
-  'ssh_exec'
+  'ssh_exec',
+  'nginx_ip_ban_add',
+  'nginx_ip_ban_remove'
 ])
 
 /** 提案卡的状态机：pending → confirming/rejecting → confirmed/rejected/expired/error。 */

@@ -731,7 +731,11 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
                 ...activeRun.value,
                 status: frame.status as AiRunStatus,
                 stop_reason: frame.stop_reason as AiRunStopReason | null,
-                error_code: frame.error_code
+                error_code: frame.error_code,
+                ...(frame.requested_provider !== undefined
+                  ? { requested_provider: frame.requested_provider }
+                  : {}),
+                ...(frame.provider !== undefined ? { provider: frame.provider } : {})
               }
             },
             onError: (frame) => {
@@ -852,6 +856,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       clientMsgId?: string
       streaming?: boolean
       attachmentOids?: string[]
+      provider?: string | null
     } = {}
   ): Promise<void> {
     const epoch = conversationEpoch
@@ -872,6 +877,8 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         conversation_oid: conversationOid,
         status: result.status,
         model: current.value?.model ?? null,
+        requested_provider: options.provider?.trim() || null,
+        provider: result.provider ?? null,
         stop_reason: null,
         rounds: 0,
         error_code: null,

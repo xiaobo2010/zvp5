@@ -204,7 +204,17 @@ def _audit_status(code: str) -> str:
         return "timeout"
     if code == "AI_BUSY":
         return "busy"
-    if code in ("AI_NO_PROVIDER", "AI_UPSTREAM_AUTH", "AI_UPSTREAM_REJECTED"):
+    if code in (
+        "AI_NO_PROVIDER",
+        "AI_UPSTREAM_AUTH",
+        "AI_UPSTREAM_REJECTED",
+        "provider_not_found",
+        "provider_forbidden",
+        "model_provider_mismatch",
+        "provider_unavailable",
+        "model_not_found",
+        "model_ambiguous",
+    ):
         return "rejected"
     if code in ("AI_RATE_LIMITED", "insufficient_quota", "AI_FORBIDDEN"):
         return "rejected"
@@ -268,50 +278,67 @@ def run_timeout_seconds() -> int:
     return raw
 
 
-async def _select_model(user_oid: str, model: object) -> tuple[str, list[dict]]:
+async def select_run_route(
+    user_oid: str, model: object, *, provider: str | None = None
+) -> routing.SelectedRoute:
+    """agent 侧选路：自动模式允许 qualified 跨 provider 兜底；显式 provider 取裸名重解析并锁定。"""
+    entries = await credentials.catalog(user_oid)
+    forced = str(provider).strip() or None if isinstance(provider, str) else None
+    if forced is None:
+        return await routing.select_route_from_entries(
+            entries,
+            model,
+            forced=None,
+            allow_default=True,
+            lock_qualified=False,
+            max_attempts=MAX_PROVIDER_ATTEMPTS,
+        )
+
+    if credentials.find_provider(entries, forced) is None:
+        raise RouteError(
+            "provider_not_found",
+            f"provider '{forced}' is not available",
+            404,
+        )
+
+    target_model = str(model or "").strip()
+    if target_model:
+        prefix = credentials.qualified_provider_prefix(entries, target_model)
+        if prefix is not None:
+            _prefix, _sep, bare = target_model.partition("/")
+            bare = bare.strip()
+            if not bare:
+                raise RouteError(
+                    "model_not_found",
+                    f"model '{target_model}' is missing a model name",
+                    404,
+                )
+            target_model = bare
+
+    return await routing.select_route_from_entries(
+        entries,
+        target_model,
+        forced=forced,
+        allow_default=True,
+        lock_qualified=True,
+        max_attempts=MAX_PROVIDER_ATTEMPTS,
+    )
+
+
+async def _select_model(
+    user_oid: str, model: object, *, provider: str | None = None
+) -> tuple[str, list[dict]]:
     """确定这次 run 用的模型（合格 ID）与候选 provider。
 
     ``model`` 来自**会话行**（R2：模型只在建会话时确定），null 时取目录里第一个
-    可用模型——老会话/手工造的行的兜底，正常路径上 ``conversations.create`` 已经
-    把第一个模型写进去了。显式指定的模型必须在**该用户可见目录**里（个人 key 只对
-    本人可见，不能靠猜名字用别人的模型）。
-
-    返回值是**合格 ID**（``provider/model``）：同名模型在多渠道上只有它能把
-    「用哪家」表达清楚。裸名仍接受（老会话/老定时任务存的就是裸名），但只在这家
-    唯一提供它时成立，否则报 ``model_ambiguous`` 并列出候选。
+    可用模型；显式 ``provider`` 存在时严格只路由该 provider，并在该 provider 内
+    按裸名重解析模型。
     """
-    entries = await credentials.catalog(user_oid)
-    if not entries:
-        raise AgentError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503)
-
-    # 目录与「可见模型映射」同源：``allowed_models_for`` 内部也是这次 catalog，
-    # 缓存未命中时就是两遍同样的查询。
-    available = ai_config.allowed_models_from(entries)
-    if not available:
-        raise AgentError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503)
-
-    wanted = next(iter(available)) if model is None or model == "" else model
     try:
-        resolved = credentials.resolve_model(entries, wanted)
-    except credentials.ModelAmbiguous as ambiguous:
-        raise AgentError("model_ambiguous", ambiguous.message, 400) from None
-    if resolved is None:
-        raise AgentError(
-            "model_not_found", "the requested model is not available", 404
-        )
-
-    try:
-        selected = await routing.candidates(entries)
+        route = await select_run_route(user_oid, model, provider=provider)
     except RouteError as exc:
         raise AgentError(exc.code, exc.message, exc.status_code) from None
-
-    candidates = credentials.route_candidates(selected, resolved)[
-        :MAX_PROVIDER_ATTEMPTS
-    ]
-    if not candidates:
-        # 模型在目录里但 provider 正在冷却。
-        raise AgentError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503)
-    return resolved.qualified, candidates
+    return route.resolved.qualified, route.candidates
 
 
 def _attach_entry(exc: AgentError, entry: dict | None) -> AgentError:
@@ -1933,9 +1960,14 @@ async def _summarize_history(
             last_entry = getattr(exc, "entry", None) or (
                 candidates[0] if candidates else None
             )
+            actual_model = (
+                credentials.qualified_model_id(last_entry, payload["model"])
+                if last_entry
+                else model
+            )
             await _audit_round(
                 user_oid=user_oid,
-                model=model,
+                model=actual_model,
                 request_id=request_id,
                 round_no=None,
                 snapshot=snapshot,
@@ -1949,12 +1981,13 @@ async def _summarize_history(
             )
             raise
 
+        actual_model = credentials.qualified_model_id(entry, payload["model"])
         text, _calls, _thought = _message_of(result)
         tokens = ai_usage.token_fields(result.get("usage"))
         # 压缩调用的 AF：与常规轮同一个公式（千 token × 倍率），估算兜底同源。
         units = ai_usage.af_units(
             _round_tokens(tokens, payload, text),
-            await model_rates.resolve_rate(model),
+            await model_rates.resolve_rate(actual_model),
         )
         if _billable(entry):
             try:
@@ -1968,7 +2001,7 @@ async def _summarize_history(
                 )
         await _audit_round(
             user_oid=user_oid,
-            model=model,
+            model=actual_model,
             request_id=request_id,
             round_no=None,
             snapshot=snapshot,
@@ -1987,12 +2020,71 @@ async def _summarize_history(
     return await agent_context.compact(items, recent, complete=complete)
 
 
+async def _resolve_run_model(
+    *,
+    user_oid: str,
+    roles: object,
+    model: object,
+    provider: object,
+    request_id: str,
+    snapshot: str | None,
+    purpose: str = PURPOSE_AGENT,
+) -> tuple[str, list[dict], str | None]:
+    """统一校验管理员 provider 权限、选路并记录拒绝审计。"""
+    requested_provider = (
+        str(provider).strip() or None if isinstance(provider, str) else None
+    )
+    if requested_provider is not None and not (
+        isinstance(roles, (list, tuple, set, frozenset)) and "admin" in roles
+    ):
+        await _audit_round(
+            user_oid=user_oid,
+            model=str(model or "") or None,
+            request_id=request_id,
+            round_no=None,
+            snapshot=snapshot,
+            status="rejected",
+            http_status=403,
+            error_code="provider_forbidden",
+            latency_ms=0,
+            provider=requested_provider,
+            purpose=purpose,
+        )
+        raise AgentError(
+            "provider_forbidden", "provider is only allowed for administrators", 403
+        )
+    try:
+        if requested_provider is not None:
+            chosen, candidates = await _select_model(
+                user_oid, model, provider=requested_provider
+            )
+        else:
+            chosen, candidates = await _select_model(user_oid, model)
+    except AgentError as exc:
+        await _audit_round(
+            user_oid=user_oid,
+            model=str(model or "") or None,
+            request_id=request_id,
+            round_no=None,
+            snapshot=snapshot,
+            status=_audit_status(exc.code),
+            http_status=exc.status_code,
+            error_code=exc.code,
+            latency_ms=0,
+            provider=requested_provider,
+            purpose=purpose,
+        )
+        raise
+    return chosen, candidates, requested_provider
+
+
 async def compact_messages(
     *,
     user: dict,
     messages: list[dict],
     summary: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
     request_id: str | None = None,
     prompt_tokens: int | None = None,
     scene: str | None = None,
@@ -2008,7 +2100,9 @@ async def compact_messages(
     ``summary_upto_seq``，结果会是 ``compacted=False / reason="no_seq"``。
     """
     user_oid = str(user.get("id") or "")
-    snapshot = audit.roles_snapshot(user.get("per"))
+    roles = user.get("per")
+    snapshot = audit.roles_snapshot(roles)
+    req_id = request_id or uuid4().hex
     client_messages = _validate_messages(messages)
     scene_prompt = SCENE_PROMPTS.get(str(scene)) if scene else None
     conversation = agent_context.build_messages(
@@ -2018,14 +2112,22 @@ async def compact_messages(
         [],
         scene_prompt=scene_prompt,
     )
-    chosen, candidates = await _select_model(user_oid, model)
+    chosen, candidates, _requested_provider = await _resolve_run_model(
+        user_oid=user_oid,
+        roles=roles,
+        model=model,
+        provider=provider,
+        request_id=req_id,
+        snapshot=snapshot,
+        purpose=PURPOSE_COMPACT,
+    )
     return await compact_history(
         conversation=conversation,
         model=chosen,
         candidates=candidates,
         user_oid=user_oid,
-        roles=user.get("per"),
-        request_id=request_id or uuid4().hex,
+        roles=roles,
+        request_id=req_id,
         snapshot=snapshot,
         prompt_tokens=prompt_tokens,
         force=force,
@@ -2039,6 +2141,7 @@ async def run(
     messages: list[dict],
     model: str | None = None,
     thinking: str | None = None,
+    provider: str | None = None,
     request_id: str | None = None,
     summary: str | None = None,
     on_round: Callable | None = None,
@@ -2119,7 +2222,33 @@ async def run(
                 {"role": "system", "content": REFERENCE_HEADER + reference}
             )
         conversation.extend(client_messages)
-    chosen, candidates = await _select_model(user_oid, model)
+    chosen, candidates, requested_provider = await _resolve_run_model(
+        user_oid=user_oid,
+        roles=roles,
+        model=model,
+        provider=provider,
+        request_id=run_id,
+        snapshot=snapshot,
+        purpose=PURPOSE_AGENT,
+    )
+
+    actual_provider: str | None = (
+        str(candidates[0].get("name") or "") or None if candidates else None
+    )
+    actual_model: str = chosen
+    if requested_provider is not None:
+        run_cache.set_provider_meta(
+            run_id,
+            requested_provider=actual_provider or requested_provider,
+            provider=actual_provider,
+            model=actual_model,
+        )
+    else:
+        run_cache.set_provider_meta(
+            run_id,
+            provider=actual_provider,
+            model=actual_model,
+        )
 
     max_iterations = ai_config.agent_max_iterations()
     budget = ai_config.agent_token_budget()
@@ -2288,9 +2417,25 @@ async def run(
             last_entry = getattr(exc, "entry", None) or (
                 candidates[0] if candidates else None
             )
+            failed_provider = (
+                str(last_entry.get("name") or "") or None
+                if last_entry
+                else requested_provider
+            )
+            failed_model = (
+                credentials.qualified_model_id(last_entry, payload["model"])
+                if last_entry
+                else chosen
+            )
+            if failed_provider or failed_model:
+                actual_provider = failed_provider
+                actual_model = failed_model or chosen
+                run_cache.set_provider_meta(
+                    run_id, provider=actual_provider, model=actual_model
+                )
             await _audit_round(
                 user_oid=user_oid,
-                model=chosen,
+                model=failed_model,
                 request_id=run_id,
                 round_no=round_no,
                 snapshot=snapshot,
@@ -2298,11 +2443,17 @@ async def run(
                 http_status=exc.status_code,
                 error_code=exc.code,
                 latency_ms=_elapsed_ms(started),
-                provider=last_entry.get("name") if last_entry else None,
+                provider=failed_provider,
                 key_scope=last_entry.get("scope") if last_entry else None,
             )
             exc.audited = True  # type: ignore[attr-defined]
             raise
+
+        actual_provider = str(entry.get("name") or "") or None
+        actual_model = credentials.qualified_model_id(entry, payload["model"])
+        run_cache.set_provider_meta(
+            run_id, provider=actual_provider, model=actual_model
+        )
 
         rounds += 1
         tokens = ai_usage.token_fields(result.get("usage"))
@@ -2315,7 +2466,7 @@ async def run(
         except AgentError as exc:
             await _audit_round(
                 user_oid=user_oid,
-                model=chosen,
+                model=actual_model,
                 request_id=run_id,
                 round_no=round_no,
                 snapshot=snapshot,
@@ -2323,7 +2474,7 @@ async def run(
                 http_status=exc.status_code,
                 error_code=exc.code,
                 latency_ms=_elapsed_ms(started),
-                provider=entry.get("name"),
+                provider=actual_provider,
                 key_scope=entry.get("scope"),
                 tokens=tokens,
                 cache_key=cache_key,
@@ -2337,7 +2488,7 @@ async def run(
         # 本轮的 AF：与预算闸同一口径（实测 → prompt+completion → 字符估算），
         # 再乘模型倍率。放在解析之后是为了让估算也能算上本轮回答的字符数。
         units = ai_usage.af_units(
-            round_tokens, await model_rates.resolve_rate(chosen)
+            round_tokens, await model_rates.resolve_rate(actual_model)
         )
 
         if _billable(entry):
@@ -2353,14 +2504,14 @@ async def run(
 
         await _audit_round(
             user_oid=user_oid,
-            model=chosen,
+            model=actual_model,
             request_id=run_id,
             round_no=round_no,
             snapshot=snapshot,
             status="success",
             http_status=200,
             latency_ms=_elapsed_ms(started),
-            provider=entry.get("name"),
+            provider=actual_provider,
             key_scope=entry.get("scope"),
             units=units,
             tokens=tokens,
@@ -2633,13 +2784,16 @@ async def run(
         "usage": usage,
         "events": events,
         "proposals": proposals,
+        "model": actual_model,
+        "provider": actual_provider,
+        "requested_provider": requested_provider,
     }
 
 
 async def _audit_round(
     *,
     user_oid: str,
-    model: str,
+    model: str | None,
     request_id: str,
     round_no: int | None,
     snapshot: str | None,

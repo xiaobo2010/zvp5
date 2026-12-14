@@ -268,6 +268,8 @@ def terminal_frame(run_id: str, detail: Mapping[str, Any]) -> dict:
         "status": run.get("status"),
         "stop_reason": run.get("stop_reason"),
         "error_code": run.get("error_code"),
+        "provider": run.get("provider"),
+        "requested_provider": run.get("requested_provider"),
     }
 
 

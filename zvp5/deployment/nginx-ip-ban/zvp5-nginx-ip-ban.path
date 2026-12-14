@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch ZVP5 Nginx IP ban inbox directory
+Documentation=https://github.com/xiaobo2010/zvp5
+
+[Path]
+DirectoryNotEmpty=/var/lib/zvp5/nginx-ip-ban/inbox
+Unit=zvp5-nginx-ip-ban.service
+
+[Install]
+WantedBy=multi-user.target

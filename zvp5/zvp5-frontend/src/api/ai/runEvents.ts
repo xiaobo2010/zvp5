@@ -78,6 +78,8 @@ export interface AiRunTerminalFrame {
   status: string
   stop_reason: string | null
   error_code: string | null
+  requested_provider?: string | null
+  provider?: string | null
 }
 
 export interface AiRunErrorFrame {
@@ -240,7 +242,16 @@ export async function streamRunEvents(
             run_id: stringValue(frame.run_id),
             status: stringValue(frame.status),
             stop_reason: typeof frame.stop_reason === 'string' ? frame.stop_reason : null,
-            error_code: typeof frame.error_code === 'string' ? frame.error_code : null
+            error_code: typeof frame.error_code === 'string' ? frame.error_code : null,
+            ...('requested_provider' in frame
+              ? {
+                  requested_provider:
+                    typeof frame.requested_provider === 'string' ? frame.requested_provider : null
+                }
+              : {}),
+            ...('provider' in frame
+              ? { provider: typeof frame.provider === 'string' ? frame.provider : null }
+              : {})
           })
           continue
         }

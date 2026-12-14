@@ -119,6 +119,7 @@ jobs:
         working-directory: zvp5/zvp5-frontend-pro
         run: |
           pnpm install --frozen-lockfile
+          pnpm test
           pnpm run build --base=/themes/canary-pro/
       - name: Upload frontend build
         uses: actions/upload-artifact@v7

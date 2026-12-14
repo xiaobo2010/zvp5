@@ -455,4 +455,39 @@ describe('流内 USER_BANNED 帧', () => {
     expect(storeMock.bannedNoticeAt).toBe(0)
     expect(storeMock.banReason).toBe('')
   })
+
+  it('传了 provider 就写入请求体，未传/空串时不带该字段', async () => {
+    const fetchSpy = vi.fn(async () => fakeResponse(['data: [DONE]\n\n']))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    await streamChatCompletion({
+      model: 'gpt-x',
+      messages: [{ role: 'user', content: 'hi' }],
+      provider: 'team'
+    })
+    const bodyWithProvider = JSON.parse(
+      (fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
+    )
+    expect(bodyWithProvider).toEqual({
+      model: 'gpt-x',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+      provider: 'team'
+    })
+
+    await streamChatCompletion({
+      model: 'gpt-x',
+      messages: [{ role: 'user', content: 'hi' }],
+      provider: ''
+    })
+    const bodyWithoutProvider = JSON.parse(
+      (fetchSpy.mock.calls[1] as unknown as [string, RequestInit])[1].body as string
+    )
+    expect(bodyWithoutProvider).toEqual({
+      model: 'gpt-x',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true
+    })
+    expect('provider' in bodyWithoutProvider).toBe(false)
+  })
 })

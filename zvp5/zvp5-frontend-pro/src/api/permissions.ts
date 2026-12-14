@@ -6,17 +6,13 @@
 
 let cachedToken = ''
 let cachedRoles: string[] | null = null
+let cachedUserId = ''
 
-function decodeRoles(token: string): string[] {
-  if (token === cachedToken && cachedRoles) return cachedRoles
-
-  cachedToken = token
-  cachedRoles = []
-  if (!token) return cachedRoles
-
+function decodePayload(token: string): Record<string, unknown> | null {
+  if (!token) return null
   try {
     const encoded = token.split('.')[1]
-    if (!encoded) return cachedRoles
+    if (!encoded) return null
     const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/')
     const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4)
     const json = decodeURIComponent(
@@ -24,24 +20,42 @@ function decodeRoles(token: string): string[] {
         .map((char) => '%' + char.charCodeAt(0).toString(16).padStart(2, '0'))
         .join('')
     )
-    const payload = JSON.parse(json) as { per?: unknown; roles?: unknown }
-    const raw = Array.isArray(payload.per)
-      ? payload.per
-      : Array.isArray(payload.roles)
-        ? payload.roles
-        : []
-    cachedRoles = Array.from(
-      new Set(raw.filter((role): role is string => typeof role === 'string' && Boolean(role)))
-    )
+    const parsed = JSON.parse(json)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
   } catch {
-    cachedRoles = []
+    return null
   }
+}
 
-  return cachedRoles
+function decodeToken(token: string): void {
+  if (token === cachedToken && cachedRoles) return
+
+  cachedToken = token
+  cachedRoles = []
+  cachedUserId = ''
+  const payload = decodePayload(token)
+  if (!payload) return
+
+  const raw = Array.isArray(payload.per)
+    ? payload.per
+    : Array.isArray(payload.roles)
+      ? payload.roles
+      : []
+  cachedRoles = Array.from(
+    new Set(raw.filter((role): role is string => typeof role === 'string' && Boolean(role)))
+  )
+  const uid = payload.sub ?? payload._id ?? payload.id
+  cachedUserId = typeof uid === 'string' ? uid.trim() : typeof uid === 'number' ? String(uid) : ''
 }
 
 export function currentRoles(): string[] {
-  return decodeRoles(localStorage.getItem('token') ?? '')
+  decodeToken(localStorage.getItem('token') ?? '')
+  return cachedRoles ?? []
+}
+
+export function currentUserId(): string {
+  decodeToken(localStorage.getItem('token') ?? '')
+  return cachedUserId
 }
 
 export function hasAnyRole(...roles: string[]): boolean {

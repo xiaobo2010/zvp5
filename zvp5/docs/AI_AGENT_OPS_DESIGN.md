@@ -45,6 +45,19 @@
 - `messages`：1–50 条，`role ∈ {user, assistant}`。**`system` 由服务端注入，客户端传 → 400
   `AI_AGENT_BAD_ARGUMENTS`**（缓存前缀与行为护栏都归服务端）。
 - `model` 可省；显式指定必须在当前用户可见目录内，否则 404 `model_not_found`。
+  - **存量 `provider/model` 合格 ID 只是首选**：agent 会话 run 在未传 `provider`
+    （自动模式）时仍允许按同裸名跨 provider 兜底。
+  - 任务化 run 提交（`POST /api/ai/conversations/{oid}/runs`）另支持 admin-only 可选
+    `provider` 字段：按**裸名在目标 provider 上重新解析**（合格 ID 的前缀只用来取裸名），
+    目标没声明该模型就是 404 `model_not_found`——不是 400 `model_provider_mismatch`；
+    那个 400 只属于 `/v1/chat/completions` 的「`provider` 与合格 ID 前缀指向不同渠道」。
+  - 显式 `provider` 是**硬锁**，且约束必须跨进程存活：入队时编码进 `AI_RUNS.MODEL`
+    （`lock:<provider>`，零 DDL，见 §13）。进程重启后 queued 的 run 续跑、或
+    `run_cache` 被 LRU 淘汰之后，仍然只打这一家；失败/冷却不切候选。标记损坏
+    （有前缀、后缀不是规范名）时 run 直接 `failed` + `AI_RUN_PROVIDER_LOCK_INVALID`，
+    **绝不**退回自动路由。
+  - 实际命中的 provider 以 `AI_CALL_LOGS`（`provider` / `model`，qualified）为唯一真相；
+    进程内 `run_cache` 里的 `provider` 只是同进程展示快路径，重启后可以为空。
 
 响应：
 
@@ -404,3 +417,68 @@ AI 产品对外统一称 **ZVAgent**。文档、界面文案、日志描述里�
 - **历史**：回放时最新 2 轮工具链保留原文，更早结果按 1200 字符收紧。
 - **实时**：`GET /api/ai/runs/{run_id}/events` 提供 SSE；事件契约、背压、单
   worker 限制见 `AI_CONVERSATION_DESIGN.md` §13。轮询端点不变。
+
+---
+
+## 12. 本机 Nginx IP 封禁工具（`nginx_ip_ban_*`）
+
+针对生产后端 `zvp5.service`（`User=www-data`、`NoNewPrivileges=true`、`ProtectSystem=full`）无法使用 `sudo`/setuid 的约束，新增受限文件队列桥接的本机 Nginx IP 封禁能力（完整设计见 [`NGINX_IP_BAN.md`](./NGINX_IP_BAN.md)）：
+
+- **工具集合**（`services/agent/tools_nginx.py` + `nginx_ip_ban.py`，仅 `admin` 可见且现查库 `guard=ops_auth.ensure_system_admin`）：
+  - `nginx_ip_ban_list`（read）：经受限 helper `list` 请求查询本机托管封禁清单与可用 target，不泄露主配置、`protected_ips` 或命令；
+  - `nginx_ip_ban_add` / `nginx_ip_ban_remove`（write，走提案 + `WRITE_AUTH_ACTION` 双人 TOTP，不进入 `DIRECT_WRITE_TOOL_NAMES`）：只接受单个公网 IPv4/IPv6，拒绝 CIDR/主机名/端口/空白/注入字符及私网/回环/保留/多播/链路本地/配置保护地址。
+- **特权解耦**：`www-data` 只向 `/var/lib/zvp5/nginx-ip-ban/inbox/<request_id>.json` 原子写入期望状态并轮询 `results/<request_id>.json`；由 systemd `zvp5-nginx-ip-ban.path` 拉起 root helper `/usr/local/sbin/zvp5-nginx-ip-ban` 读取 `/etc/zvp5/nginx-ip-ban.toml`、按 target 加 `flock`、原子替换 `deny` 片段并在 `reload` 前强制执行 `nginx -t`（失败自动回滚）。
+- **独立性与审计**：`zvp-backend`（`normal`）与 `zvp-frontend`（`edge`）各自独立安装，不跨机同步；所有执行落 `APP_LOGS`（`ltype='nginx_ip_ban'`，纳入 `PROTECTED_LTYPES`）。
+
+---
+
+## 13. 显式 provider 的持久化约束（2026-12 增补）
+
+管理员在提交 run 时选的 `provider` 是**硬约束**：失败、冷却、限流都不切候选。它原来
+只活在进程内（`run_queue._OVERRIDES` + `run_cache` 元信息），于是两个场景会把约束
+弄丢：进程重启后 `queued` 的 run 续跑、或 `run_cache` 被 LRU 淘汰之后的同一进程。
+两种情况下 run 都会退回自动路由——「只跑这一家」变成「谁有空跑谁」。
+
+修法不引入 DDL：把约束编码进唯一一个既有可写列 `AI_RUNS.MODEL`（`VARCHAR2(120)`，
+允许 NULL），由 `services/agent/run_lock.py` 统一编解码。
+
+- **编码**：`lock:<provider>`，`<provider>` 必须是规范名
+  `[a-z0-9][a-z0-9_-]{1,63}`（与建渠道时的名字校验同一口径），整串最长 69。
+- **解码三分支**：无前缀 = 不是锁（该列仍是「本次提交的模型记录」，可为 NULL）；
+  有前缀 + 合法后缀 = 锁；有前缀 + 非法后缀 = **损坏**。
+- **fail-closed**：损坏时 `_execute` 不发起任何上游调用，run 直接 `failed` +
+  `error_code=AI_RUN_PROVIDER_LOCK_INVALID`。「读不懂就当没约束」是明令禁止的行为。
+- **真相分层**：`AI_RUNS.MODEL` 的锁标记是唯一真相；`_OVERRIDES` / `run_cache` 只是
+  同进程快路径。两者不一致时落库的锁胜出并记 warning。实际命中的 provider 与
+  qualified model 以 `AI_CALL_LOGS` 为真相。
+- **读侧**：`run_view` 的 `requested_provider` 优先取锁标记、`provider_locked` 暴露
+  「这次 run 是否被锁」，锁标记**不会**作为 `model` 回显（显示为 `null`）；实际
+  `provider` 仍可来自 `run_cache`，重启后允许为空。标记损坏时 `provider_locked=true`
+  但 `requested_provider=null`（不拿内存值假装「请求方已知」）。
+- **保留前缀与自动 run**：`lock:` 是保留前缀，而自动路径的模型记录来自用户
+  （scene 的按次模型、定时任务里解析不了的裸文本）。这类名字**只丢记录、不丢
+  执行**：`_persisted_model`（交互提交）与 `scheduled_runner._canonical_model`
+  （定时任务的三个「原样保留」出口）见到任何 `lock:` 前缀（大小写不敏感，含损坏
+  形态）一律写 `NULL`；该列本来就不参与选路，所以自动 run 照常按会话/覆盖模型
+  执行，`provider_locked=false`、不会 403、也不会钉渠道。
+- **不变式**：显式请求必须解析出规范 provider 名。选路层若返回空（未来重构丢了
+  锁），`submit` 直接 `AI_RUN_PROVIDER_LOCK_INVALID` 500，绝不静默入队一个
+  「看起来显式、实际自动」的 run。
+- **损坏标记不可靠旧幂等键恢复**：同一 `client_msg_id` 的重试会被判成
+  `AI_RUN_PROVIDER_CONFLICT`（无法证明与旧约束相容），换新键重新提交才会走正常
+  入队；旧 run 已经以 `AI_RUN_PROVIDER_LOCK_INVALID` 终止，不会重跑。
+- **幂等矩阵**（同一 `client_msg_id` 重试）：
+
+  | 已有 run | 本次请求 | 结果 |
+  |---|---|---|
+  | 自动（无锁） | 不传 `provider` | 202 dedupe |
+  | 自动（无锁） | 指定 X | 409 `AI_RUN_PROVIDER_CONFLICT` |
+  | 锁 X | 指定 X | 202 dedupe |
+  | 锁 X | 不传 `provider` | 202 dedupe，保留 X |
+  | 锁 X | 指定 Y | 409 `AI_RUN_PROVIDER_CONFLICT` |
+
+  冲突额外落一条 `status='rejected'` 的 `AI_CALL_LOGS`，不静默忽略；损坏的旧标记
+  同样按冲突处理。
+- **权限仍走原路**：锁定的 provider 被删除、不再可见、或执行身份已非 admin 时，
+  由既有选路 fail-closed（`provider_not_found` / `provider_forbidden` /
+  `provider_unavailable`），不新增旁路。

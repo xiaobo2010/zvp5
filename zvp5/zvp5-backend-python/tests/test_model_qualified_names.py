@@ -137,10 +137,29 @@ def test_resolve_model_id_that_itself_contains_a_slash():
 def test_route_candidates_puts_the_requested_provider_first():
     resolved = credentials.resolve_model(DUPLICATE, "openai/gpt-4o-mini")
 
-    ordered = credentials.route_candidates(list(DUPLICATE), resolved)
+    assert resolved is not None and resolved.locked is False
+    # 默认（非锁定）qualified 只作为首选，允许回退到同裸名的其他渠道。
+    assert [
+        entry["name"]
+        for entry in credentials.route_candidates(list(DUPLICATE), resolved)
+    ] == ["openai", "siliconflow"]
 
-    # 指定的渠道排最前（可重试错误时才用到后面那家），裸名一样的两家都在。
-    assert [entry["name"] for entry in ordered] == ["openai", "siliconflow"]
+    # lock_provider=True 或 lock_qualified=True 时锁定该渠道，禁止跨 provider 回退。
+    assert [
+        entry["name"]
+        for entry in credentials.route_candidates(
+            list(DUPLICATE), resolved, lock_provider=True
+        )
+    ] == ["openai"]
+
+    locked = credentials.resolve_model(
+        DUPLICATE, "openai/gpt-4o-mini", lock_qualified=True
+    )
+    assert locked is not None and locked.locked is True
+    assert [
+        entry["name"]
+        for entry in credentials.route_candidates(list(DUPLICATE), locked)
+    ] == ["openai"]
 
 
 # ---------------------------------------------------------------------------

@@ -386,8 +386,8 @@ Content-Type: application/json
 | `user_oid` | VARCHAR2(24) | 调用者；**不建外键**（审计要活过账号删除） |
 | `capability` | VARCHAR2(16) | `ocr` / `chat` |
 | `endpoint` | VARCHAR2(40) | 网关入口 |
-| `provider` | VARCHAR2(40) | 服务商名 / OCR 引擎名 |
-| `model` | VARCHAR2(80) | 模型名 / OCR 引擎名 |
+| `provider` | VARCHAR2(40) | 实际使用的服务商名 / OCR 引擎名；显式选路被拒时记录被拒的请求 provider |
+| `model` | VARCHAR2(80) | 实际使用的模型（合格 ID `provider/model`）/ OCR 引擎名 |
 | `status` | VARCHAR2(16) | `success` / `error` / `timeout` / `rejected` / `busy` |
 | `http_status` | NUMBER(3) | 返回给客户端的状态码（流式失败为 NULL） |
 | `error_code` | VARCHAR2(40) | 稳定错误码 |
@@ -589,10 +589,28 @@ run 的两面）与 `AI_PROMPT_AUDIT`（`AI_PROMPT_RETENTION_DAYS`，默认 30 �
 
 | 字段 | 说明 |
 |---|---|
-| `model` | 必填，须在可见凭据的 `models` 里，否则 404 `model_not_found` |
+| `model` | 必填，须在可见凭据的 `models` 里，否则 404 `model_not_found`；支持裸名或 `provider/model` 合格 ID |
 | `messages` | 必填 |
 | `stream` | `true` 时返回 `text/event-stream` |
-| `provider` | **仅 admin 可用**，强制指定某条凭据/上游 |
+| `provider` | 可选（`string \| null`），**仅 admin 可用**；缺省/空串按自动路由，非空时强制锁定到该 provider（支持 `name` 或 `oid`），普通用户传入时按既定策略忽略、不得越权 |
+
+显式路由与 `provider/model` 合格 ID 语义（与会话 run 提交共用 `routing.select_route_from_entries`）：
+
+- **缺省 / 空 `provider` + 非锁定模型**：按目录顺序（个人 > 共享 > 服务端）过滤冷却项后路由，保留自动故障转移与候选排序。
+- **显式 `provider`**：仅在该 provider 内解析模型（同名多渠道的裸模型名不再报 `model_ambiguous`）；若该 provider 不可见/不存在报 404 `provider_not_found`，不包含该模型报 404 `model_not_found`，处于冷却期报 503 `provider_unavailable`。失败、冷却或限流时**禁止跨 provider 回退**（含流式降级到非流式路径）。
+- **只传合格 ID（`provider/model`）**：等价于锁定该 provider，禁用跨 provider 回退；该 provider 冷却时直接返回 503 `provider_unavailable`。
+- **同时传 `provider` 与合格 ID**：两者指向不同 provider 时直接返回 400 `model_provider_mismatch`，不自动改选。
+
+`/v1` 入口的 `provider/model` 是**硬锁**：客户端自己写出渠道，网关不会也不承诺在失败/冷却时
+替它换一家（自动兜底只存在于未锁定的裸名请求）。与 agent 会话 run 的差异要注意：**存量**
+会话 model 里的 `provider/model` 在自动模式下只是首选（可跨 provider 兜底），而显式
+`provider` 提交才是硬锁；会话 run 的显式 provider 会**按裸名在目标渠道重新解析**——目标
+渠道没声明该模型是 404 `model_not_found`，不是 400 `model_provider_mismatch`（后者只属于
+`/v1` 的「显式 provider 与合格 ID 前缀冲突」）。
+
+> 单测里可以验证 `routing.select_route_from_entries` 的自动兜底行为，但那只说明**内部函数**
+> 允许兜底；`/v1/chat/completions` 在「锁定的 provider/model」与「显式 provider」两条入口上
+> 都硬锁，入口可观测的语义不由内部函数单独决定。
 
 可选请求头 `X-AI-Scene`（如 `chat` / `markdown-assistant`）只是**审计元数据**：后端把它
 落进 `AI_CALL_LOGS.PURPOSE`，不参与鉴权、额度或路由。缺失即记为 NULL。
@@ -608,11 +626,15 @@ OpenAI 兼容面里，严格校验请求体的网关会直接 400——为了多
 
 | 状态 | code | 触发 |
 |---|---|---|
+| 400 | `invalid_request_body` | 请求体不是合法 JSON 对象，或 `provider` 不是字符串 |
+| 400 | `model_ambiguous` | 裸模型名命中多个可见 provider，需改用 `provider/model` 或指定 `provider` |
+| 400 | `model_provider_mismatch` | `model` 前缀指定的 provider 与显式 `provider` 不一致 |
 | 401 | `AI_API_KEY_INVALID` | 用了 API key 但无效（不存在/已禁用/已过期/用户已删） |
 | 403 | `AI_FORBIDDEN` | 角色无 AI 权限 |
 | 403 | `AI_SAFETY_REJECTED` | 内容安全判定成立或判定不可用（fail-closed），固定文案「该请求未通过内容安全审核。」 |
 | 403 | `USER_BANNED` | 账号处于封禁中（带 `X-Ban-Reason` / `X-Ban-Until`） |
-| 404 | `model_not_found` | 没有任何可见凭据声明该模型 |
+| 404 | `provider_not_found` | 显式指定的 `provider` 不存在或当前用户不可见 |
+| 404 | `model_not_found` | 没有任何可见凭据（或指定 `provider`）声明该模型 |
 | 429 | `AI_RATE_LIMITED` | 用户维度超过 20 次/分钟，或单把 API key 超过 60 次/分钟 |
 | 429 | `insufficient_quota` | 个人 `chat` 月额度耗尽 |
 | 429 | `AI_BUSY` | 全局并发闸门已满 |
@@ -621,7 +643,7 @@ OpenAI 兼容面里，严格校验请求体的网关会直接 400——为了多
 | 502 | `AI_UPSTREAM_RATE_LIMIT` | 上游 429 |
 | 502 | `AI_UPSTREAM_ERROR` | 上游 5xx |
 | 502 | `AI_CREDENTIAL_UNREADABLE` | 凭证解密失败 |
-| 503 | `AI_DISABLED` / `AI_NO_PROVIDER` | 网关关闭 / 没有可用候选 |
+| 503 | `AI_DISABLED` / `AI_NO_PROVIDER` / `provider_unavailable` | 网关关闭 / 自动模式无可用候选 / 锁定 provider 冷却不可用 |
 | 504 | `AI_TIMEOUT` | 上游超时 |
 
 ### 8.3 SDK 接入
@@ -808,8 +830,9 @@ client = OpenAI(
 ### 10.4 计费与审计口径
 
 - **一次 `run` 的每一轮各记一条流水、各扣一次额度**：`AI_CALL_LOGS` 里 `capability='chat'`、
-  `purpose='agent'`、`round_no` 递增、`request_id` 全轮共用。所以配额面板上「10 轮的一次
-  run」看起来是 10 次调用——按真实上游成本记账，而不是按用户点了几个按钮。
+  `purpose='agent'`、`round_no` 递增、`request_id` 全轮共用；自动/手动压缩记 `purpose='compact'`、`round_no=NULL`。
+  `provider` 与 `model` 均记录**实际执行使用的 provider 与 qualified model**；显式 `provider` 校验或选路被拒时同样落一条 `status='rejected'` 流水。
+- 会话 run 提交 `POST /api/ai/conversations/{oid}/runs` 支持可选 `provider`（`string | null`，**仅 admin 可用**）：缺省/空串按自动模式，非空时在入队前校验权限与目录，并把约束编码进 `AI_RUNS.MODEL`（`lock:<provider>`，零 DDL；`services/agent/run_lock.py`）——进程重启后 queued 的 run 续跑、或 `run_cache` 被 LRU 淘汰，仍只打该 provider；内存里的 `_OVERRIDES` / `run_cache` 只是同进程快路径。锁标记损坏时 run failed `AI_RUN_PROVIDER_LOCK_INVALID`，绝不自动执行。`GET /api/ai/runs`、`GET /api/ai/runs/{id}` 与 `/events` 通过 `requested_provider`、`provider_locked` 与 `provider` 回显选择与实际命中；`requested_provider` 来自持久化锁，实际 `provider` 来自 `run_cache`（重启后可为空），真正发生了什么的真相在 `AI_CALL_LOGS`。
 - 每一轮都走与 `/v1/chat/completions` 相同的频控、额度预检、并发闸门与熔断；
   `AI_CALL_LOGS.roles_snapshot` 冻结该轮调用时的角色。
 - 每次工具调用写一条 `AI_AGENT_EVENTS`（含被拒/过期/驳回的）；prompt 正文按受控规则
@@ -835,6 +858,11 @@ client = OpenAI(
 | `AI_QUOTA_EXCEEDED` / `insufficient_quota` | 429 | 用户月额度耗尽 |
 | `AI_BUSY` | 429 | 并发闸门满 |
 | `AI_NO_PROVIDER` | 503 | 无可用上游 |
+| `provider_forbidden` | 403 | 非管理员在 run 提交/执行接口传了非空 `provider` |
+| `provider_not_found` | 404 | 显式 `provider` 不存在或当前用户无权访问 |
+| `model_provider_mismatch` | 400 | 显式 `provider` 与 `provider/model` 前缀不一致 |
+| `provider_unavailable` | 503 | 显式或合格 ID 锁定的 `provider` 处于熔断冷却期 |
+| `model_ambiguous` | 400 | 裸模型名命中多个可见 provider |
 | `AI_OCR_NO_ENGINE` | 503 | 无启用 OCR 引擎（含 `provider` 指定的 kind 没配） |
 | `AI_OCR_SITE_QUOTA_EXHAUSTED` | 503 | 全部 OCR 引擎站点额度耗尽 |
 | `AI_UNSUPPORTED_MEDIA` | 400 | OCR 入队 mime 不支持 |
@@ -873,9 +901,11 @@ client = OpenAI(
 | `AI_CONVERSATION_NOT_FOUND` | 404 | 会话不存在或不属于本人 |
 | `AI_CONVERSATION_MODE_MISMATCH` | 409 | 会话模式与端点不符（`chat` 模式已下线：新建回 409，存量只可读/归档/删除） |
 | `AI_RUN_CONFLICT` | 409 | 同会话/同用户已有活跃 run；删除有活跃 run 的会话 |
+| `AI_RUN_PROVIDER_CONFLICT` | 409 | 同一 `client_msg_id` 重试的 provider 约束不相容（自动↔锁定、锁 A↔锁 B）；同时落 rejected 流水 |
 | `AI_RUN_NOT_FOUND` | 404 | run 不存在或不属于本人 |
 | `AI_RUN_NOT_CANCELLABLE` | 409 | run 已是终态 |
 | `AI_RUN_INTERRUPTED` | — | run 因进程重启/心跳丢失被收敛（出现在 `ai_runs.error_code`） |
+| `AI_RUN_PROVIDER_LOCK_INVALID` | — | `AI_RUNS.MODEL` 里的 provider 锁标记损坏：run 直接 failed 且不发上游（出现在 `ai_runs.error_code`） |
 | `AI_CONTEXT_UNAVAILABLE` | 503 | 压缩所需上游不可用（已降级为截断时不抛） |
 
 前端映射在 `zvp5-frontend/src/api/ai/errors.ts` + `src/i18n/locales/ai.ts`；新增错误码必须两处同步。
@@ -1104,8 +1134,8 @@ CAS `proposed → executing → confirmed|failed`。
 | PATCH | `/api/ai/conversations/{oid}` | 本人 | `{title?,status?,thinking?}`；**`model` 不可改** → 409 `AI_CONVERSATION_MODEL_LOCKED` |
 | DELETE | `/api/ai/conversations/{oid}` | 本人 | 硬删；有活跃 run → 409 `AI_RUN_CONFLICT` |
 | GET | `/api/ai/conversations/{oid}/messages?after_seq=&limit=` | 本人 | `seq > after_seq` 的增量消息 |
-| POST | `/api/ai/conversations/{oid}/runs` | 本人 + 解锁 | `{content, client_msg_id?}` → **202** `{run_id,message_oid,status:"queued"}`；**不收 `model`** |
-| GET | `/api/ai/runs/{run_id}?after_round=&since_msg_seq=` | 本人 | `{run,events,proposals}`；传 `since_msg_seq` 时额外带 `messages` |
+| POST | `/api/ai/conversations/{oid}/runs` | 本人 + 解锁 | `{content, client_msg_id?, attachment_oids?, provider?}` → **202** `{run_id,message_oid,status:"queued",provider, provider_locked, deduped?}`；**不收 `model`**；非空 `provider` 仅 admin 可传，按裸名在目标渠道重解析并硬锁（约束落在 `AI_RUNS.MODEL`，跨重启有效；同一幂等键撞不同约束 → 409 `AI_RUN_PROVIDER_CONFLICT`） |
+| GET | `/api/ai/runs/{run_id}?after_round=&since_msg_seq=` | 本人 | `{run,events,proposals}`；传 `since_msg_seq` 时额外带 `messages`；`run` 含 `requested_provider`（持久化锁）、`provider_locked` 与实际 `provider`（`run_cache`） |
 | POST | `/api/ai/runs/{run_id}/cancel` | 本人 | 请求中止 |
 | POST | `/api/ai/scenes/{scene}/runs` | admin + `ai.agent` | 见 16.3 |
 
@@ -1137,3 +1167,15 @@ GET /api/ai/runs/9f2c...?after_round=2&since_msg_seq=17
 | 保留期 | 场景会话 14 天（`scene_conversations` 清理项），级联删除 messages / runs |
 
 错误码：`AI_FORBIDDEN`(403)、`AI_SCENE_UNKNOWN`(400)、`AI_SAFETY_REJECTED`(422)、`AI_AGENT_INTERNAL_ERROR`(500)。
+
+### 16.4 前端工作区、服务商切换与 Pro 提案确认
+
+- **管理员服务商（`provider`）选择**：
+  - 主站（`ZAiChat.vue` / `zvp5-frontend-art`）与 Pro 控制台（`AiChatPanel.vue`）仅在当前账号具备 `admin` 角色时渲染服务商选择器（默认「自动」）；非管理员隐藏控件，且提交 `runs` 或 `/ai/v1/chat/completions` 请求体不带 `provider` 字段。
+  - 从 `/ai/v1/models` 响应（`id` 的 `provider/model` 前缀或 `owned_by`）提取可用服务商；选中具体服务商后，模型下拉只保留该服务商下的模型。
+  - `PATCH /api/ai/conversations/{oid}` 不接收 `provider`：管理员切换服务商时，主站空会话仅同步调用空会话 `PATCH model` 调整模型；已有消息锁定模型后如模型与所选服务商冲突，前端给出明确提示并保持只读，不会私自改写会话 `model`；显式 `provider` 随每次提交 run 生效，并在运行状态栏同时展示 `requested_provider`（自动模式显示「自动」）、实际命中的 `provider` 与 `model`。
+  - 管理员选择按用户维度保存在 `localStorage`（主站 `zvms.ai.provider.<userId>`、Pro `zvms.pro.ai.provider.<userId>`）；模型目录刷新成功后校验可用性，仅在明确不可用时回退「自动」并提示，不因网络抖动或解锁重试清空选择。
+- **Pro 控制台提案确认闭环**：
+  - `AiChatPanel.vue` 通过 `GET /api/ai/agent/proposals?status=proposed&limit=20` 与轮询 `GET /api/ai/runs/{run_id}` 展示待确认提案（影响范围、风险提示、变更预览、剩余有效期）。
+  - 确认走 `POST /api/ai/agent/proposals/{oid}/confirm`、驳回走 `POST /api/ai/agent/proposals/{oid}/reject`；若遇 `AI_AGENT_UNLOCK_REQUIRED`（422），弹出密码解锁窗口后自动重试同一请求。
+  - 运维写工具或服务端返回 `AI_AGENT_TOTP_REQUIRED` 时，二次确认弹窗（`AiProposalConfirmDialog.vue`）要求输入另一位管理员的 6 位动态码，不在前端绕过服务端校验。

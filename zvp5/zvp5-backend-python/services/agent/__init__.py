@@ -17,11 +17,13 @@ from . import tools_governance  # noqa: F401  (导入即自注册平台治理工
 from . import tools_ops_extra  # noqa: F401  (运维补充：4 读 + 3 写)
 from . import tools_domain  # noqa: F401  (用户/义工管理专用：1 读 + 4 写)
 from . import tools_scripts  # noqa: F401  (白名单脚本：1 读 + 1 提案写)
+from . import tools_nginx  # noqa: F401  (本机 Nginx IP 封禁：1 读 + 2 提案写)
 
 __all__ = [
     "ops_tools",
     "tools",
     "tools_domain",
+    "tools_nginx",
     "tools_platform",
     "tools_scripts",
 ]

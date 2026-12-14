@@ -233,12 +233,15 @@ function buildError(status: number, body: unknown, requestId: string | null): Ai
       const code = typeof e.code === 'string' ? e.code : typeof e.type === 'string' ? e.type : ''
       return { status, code, message, requestId }
     }
-    // The conversation routes answer with `{detail: "<CODE>"}`.
-    if (typeof record.detail === 'string' && record.detail) {
-      return { status, code: record.detail, message: record.detail, requestId }
-    }
-    if (typeof record.message === 'string' && record.message) {
-      return { status, code: '', message: record.message, requestId }
+    const parsedCode = parseCode(body)
+    const parsedMessage = parseMessage(body)
+    if (parsedCode || parsedMessage) {
+      return {
+        status,
+        code: parsedCode,
+        message: parsedMessage || parsedCode || `请求失败（${status}）`,
+        requestId
+      }
     }
   }
   return {
@@ -386,13 +389,14 @@ async function aiEnvelopeRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   if (!response.ok) {
+    const requestId = response.headers.get('X-AI-Request-Id')
     if (response.status === 401) {
       if (token && authToken() === token) localStorage.removeItem('token')
-      throw new ApiError('登录状态已失效，请重新登录。', 401, 'UNAUTHORIZED')
+      throw new ApiError('登录状态已失效，请重新登录。', 401, 'UNAUTHORIZED', requestId)
     }
     const code = parseCode(payload) || `AI_HTTP_${response.status}`
     const message = parseMessage(payload) || code
-    throw new ApiError(message, response.status, code)
+    throw new ApiError(message, response.status, code, requestId)
   }
 
   const record = asLooseRecord(payload)
@@ -633,11 +637,141 @@ export type AiRunStopReason =
   | 'cancelled'
   | 'error'
 
+export type AiAgentPreviewKind =
+  | 'diff'
+  | 'new_file'
+  | 'mkdir'
+  | 'rename'
+  | 'delete'
+  | 'chmod'
+  | 'row_insert'
+  | 'row_update'
+  | 'row_delete'
+  | 'sql'
+  | 'command'
+  | 'args'
+
+export interface AiAgentPreviewDiff {
+  kind: 'diff'
+  path: string
+  diff: string
+  truncated?: boolean
+}
+
+export interface AiAgentPreviewNewFile {
+  kind: 'new_file'
+  path: string
+  content: string
+  truncated?: boolean
+}
+
+export interface AiAgentPreviewMkdir {
+  kind: 'mkdir'
+  path: string
+}
+
+export interface AiAgentPreviewRename {
+  kind: 'rename'
+  from: string
+  to: string
+}
+
+export interface AiAgentPreviewDelete {
+  kind: 'delete'
+  path: string
+  entries: string[]
+  entries_truncated?: boolean
+}
+
+export interface AiAgentPreviewChmod {
+  kind: 'chmod'
+  path: string
+  from: string
+  to: string
+}
+
+export interface AiAgentPreviewRowInsert {
+  kind: 'row_insert'
+  table: string
+  columns: string[]
+  values: Record<string, unknown>
+}
+
+export interface AiAgentPreviewRowUpdate {
+  kind: 'row_update'
+  table: string
+  key: Record<string, unknown>
+  values: Record<string, unknown>
+}
+
+export interface AiAgentPreviewRowDelete {
+  kind: 'row_delete'
+  table: string
+  key: Record<string, unknown>
+}
+
+export interface AiAgentPreviewSql {
+  kind: 'sql'
+  sql: string
+  summary: string
+  verb: string
+  target: string
+  destructive: boolean
+}
+
+export interface AiAgentPreviewCommand {
+  kind: 'command'
+  target: string
+  command: string
+}
+
+export interface AiAgentPreviewArgs {
+  kind: 'args'
+  args: Record<string, unknown>
+}
+
+export type AiAgentPreview =
+  | AiAgentPreviewDiff
+  | AiAgentPreviewNewFile
+  | AiAgentPreviewMkdir
+  | AiAgentPreviewRename
+  | AiAgentPreviewDelete
+  | AiAgentPreviewChmod
+  | AiAgentPreviewRowInsert
+  | AiAgentPreviewRowUpdate
+  | AiAgentPreviewRowDelete
+  | AiAgentPreviewSql
+  | AiAgentPreviewCommand
+  | AiAgentPreviewArgs
+
+export interface AiAgentProposal {
+  oid: string
+  tool_name: string
+  args_summary: string
+  preview: AiAgentPreview | null
+  expires_at: string
+  requires_dual_auth: boolean
+  dual_auth_cached: boolean
+}
+
+export interface AiAgentProposalListResponse {
+  proposals: AiAgentProposal[]
+}
+
+export interface AiAgentProposalResult {
+  status: string
+  result_summary?: string
+  approver_oid?: string
+  dual_auth_cached: boolean
+}
+
 export interface AiRun {
   oid: string
   conversation_oid: string
   status: AiRunStatus
   model: string | null
+  requested_provider?: string | null
+  provider?: string | null
   stop_reason: AiRunStopReason | null
   rounds: number
   error_code: string | null
@@ -657,16 +791,17 @@ export interface AiRunSubmitResult {
   /** The user message written in the same transaction as the run. */
   message_oid: string
   status: 'queued'
+  provider?: string | null
   /** True when `client_msg_id` hit its idempotency key (no duplicate write/billing). */
   deduped?: boolean
 }
 
 export interface AiRunDetail {
   run: AiRun
-  /** Incremental agent events (`round_no > after_round`); not rendered by Pro. */
+  /** Incremental agent events (`round_no > after_round`). */
   events: unknown[]
-  /** Pending write-tool proposals; Pro is read-only and never confirms them. */
-  proposals: unknown[]
+  /** Pending write-tool proposals emitted during the run. */
+  proposals: AiAgentProposal[]
   /** Incremental conversation messages (`seq > since_msg_seq`, ascending). */
   messages: AiMessage[]
 }
@@ -682,15 +817,17 @@ export interface AiRunDetail {
 export async function submitRun(
   conversationOid: string,
   content: string,
-  options: { clientMsgId?: string } = {}
+  options: { clientMsgId?: string; provider?: string | null } = {}
 ): Promise<AiRunSubmitResult> {
+  const provider = typeof options.provider === 'string' ? options.provider.trim() : ''
   const { data } = await aiEnvelopeRequest<AiRunSubmitResult>(
     `/ai/conversations/${oidPath(conversationOid)}/runs`,
     {
       method: 'post',
       body: JSON.stringify({
         content,
-        ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {})
+        ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
+        ...(provider ? { provider } : {})
       })
     }
   )
@@ -716,7 +853,7 @@ export async function fetchRunDetail(
   const { data } = await aiEnvelopeRequest<{
     run?: AiRun
     events?: unknown[]
-    proposals?: unknown[]
+    proposals?: AiAgentProposal[]
     messages?: AiMessage[]
   }>(`/ai/runs/${oidPath(runId)}${query}`)
   const run = data?.run
@@ -766,6 +903,32 @@ export async function unlockAgent(password: string): Promise<string> {
   return typeof record.unlocked_until === 'string' ? record.unlocked_until : ''
 }
 
+export async function fetchPendingProposals(limit = 20): Promise<AiAgentProposal[]> {
+  const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit)))
+  const query = buildQuery({ status: 'proposed', limit: safeLimit })
+  const body = await aiFetchJson<AiAgentProposalListResponse>(`/ai/agent/proposals${query}`, {
+    method: 'GET'
+  })
+  return Array.isArray(body?.proposals) ? body.proposals : []
+}
+
+export async function confirmProposal(
+  proposalOid: string,
+  totpCode?: string
+): Promise<AiAgentProposalResult> {
+  return aiFetchJson<AiAgentProposalResult>(`/ai/agent/proposals/${oidPath(proposalOid)}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify(totpCode ? { totp_code: totpCode } : {})
+  })
+}
+
+export async function rejectProposal(proposalOid: string): Promise<AiAgentProposalResult> {
+  return aiFetchJson<AiAgentProposalResult>(`/ai/agent/proposals/${oidPath(proposalOid)}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({})
+  })
+}
+
 /** Shape-safe placeholder when the detail body is malformed. */
 function emptyRun(runId: string): AiRun {
   return {
@@ -773,6 +936,8 @@ function emptyRun(runId: string): AiRun {
     conversation_oid: '',
     status: 'interrupted',
     model: null,
+    requested_provider: null,
+    provider: null,
     stop_reason: 'error',
     rounds: 0,
     error_code: null,
@@ -803,6 +968,7 @@ export async function listModels(): Promise<AiModelList> {
 export interface StreamChatOptions {
   model: string
   messages: AiChatMessage[]
+  provider?: string | null
   signal?: AbortSignal
   /** Audit-only scene name; not part of the request body. */
   scene?: AiChatScene
@@ -830,6 +996,7 @@ export interface StreamChatResult {
  * `AbortError`, which callers treat as the user pressing "stop".
  */
 export async function streamChatCompletion(options: StreamChatOptions): Promise<StreamChatResult> {
+  const provider = typeof options.provider === 'string' ? options.provider.trim() : ''
   const response = await aiFetch('/ai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -840,7 +1007,8 @@ export async function streamChatCompletion(options: StreamChatOptions): Promise<
     body: JSON.stringify({
       model: options.model,
       messages: options.messages,
-      stream: true
+      stream: true,
+      ...(provider ? { provider } : {})
     }),
     signal: options.signal
   })

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -271,41 +272,64 @@ def test_non_stream_partial_usage_keeps_the_missing_keys_null(
 
 
 def test_retry_chain_numbers_each_attempt_from_one(
-    catalog, credentials_ok, quotas, upstream, audit_repo
+    credentials_ok, quotas, upstream, audit_repo
 ):
-    """第一次可重试失败、第二次成功 ⇒ 两行，attempt_no = 1 / 2，同一个 request_id。
-
-    两家渠道都提供 ``gpt-x``，所以必须用合格 ID（``team/gpt-x``）指定首选渠道——
-    裸名在这里是歧义的，而这条用例要验的正是「首选失败后兜底到第二家」。
-    """
-    catalog.set([_entry(), _entry("backup", "c" * 24)])
+    """第一次可重试失败、第二次成功 ⇒ 两行，attempt_no = 1 / 2，同一个 request_id。"""
+    team = _entry()
+    backup = _entry("backup", "c" * 24)
+    route = asyncio.run(
+        routing.select_route_from_entries(
+            [team, backup], "team/gpt-x", lock_qualified=False
+        )
+    )
     upstream(
         routing.RouteError("AI_UPSTREAM_ERROR", "upstream failed", 502),
         {"usage": {"total_tokens": 10}},
     )
 
-    response = _post(_chat(model="team/gpt-x"))
+    response = asyncio.run(
+        ai_router._blocking_completion(
+            {"model": route.resolved.model, "messages": [{"role": "user", "content": "hi"}]},
+            route.resolved.qualified,
+            route.candidates,
+            ADMIN,
+            "req-retry-1",
+            ["admin"],
+        )
+    )
 
     assert response.status_code == 200
     assert [row["attempt_no"] for row in audit_repo.rows] == [1, 2]
     assert [row["provider"] for row in audit_repo.rows] == ["team", "backup"]
-    assert {row["request_id"] for row in audit_repo.rows} == {
-        response.headers["X-AI-Request-Id"]
-    }
+    assert {row["request_id"] for row in audit_repo.rows} == {"req-retry-1"}
 
 
 def test_non_retryable_failure_after_a_retry_keeps_its_attempt_number(
-    catalog, credentials_ok, quotas, upstream, audit_repo
+    credentials_ok, quotas, upstream, audit_repo
 ):
     """重试之后才被拒的那一行也要带序号（否则链上看不出它排第几）。"""
-    catalog.set([_entry(), _entry("backup", "c" * 24)])
+    team = _entry()
+    backup = _entry("backup", "c" * 24)
+    route = asyncio.run(
+        routing.select_route_from_entries(
+            [team, backup], "team/gpt-x", lock_qualified=False
+        )
+    )
     upstream(
         routing.RouteError("AI_UPSTREAM_ERROR", "upstream failed", 502),
         routing.RouteError("AI_UPSTREAM_REJECTED", "bad request", 502),
     )
 
-    # 同名模型要用合格 ID 才能指定首选渠道（裸名两家都有 = 歧义）。
-    response = _post(_chat(model="team/gpt-x"))
+    response = asyncio.run(
+        ai_router._blocking_completion(
+            {"model": route.resolved.model, "messages": [{"role": "user", "content": "hi"}]},
+            route.resolved.qualified,
+            route.candidates,
+            ADMIN,
+            "req-retry-2",
+            ["admin"],
+        )
+    )
 
     assert response.status_code == 502
     assert [row["attempt_no"] for row in audit_repo.rows] == [1, 2]

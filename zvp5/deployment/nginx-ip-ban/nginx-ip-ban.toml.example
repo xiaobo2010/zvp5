@@ -1,0 +1,74 @@
+# /etc/zvp5/nginx-ip-ban.toml (root:root 0640)
+#
+# 说明：
+# 1. 两台机器的 nginx 完全独立（zvp-backend 跑 normal，zvp-frontend 跑 edge），
+#    各自在本机安装本配置并仅启用本机对应的 target，不存在跨机同步。
+# 2. 模型/HTTP 客户端只能传 target 名称，不能传路径、nginx 参数或 systemd service 名。
+#    Agent 本版本模型可见 target 只有 normal；edge 仅供本机受控运维（前端没有
+#    Agent 生产者，不要把 edge 暴露给工具调用方）。
+# 3. 务必在 protected_ips 中填入本机公网 IP、上游/后端互联 IP、管理员常用出口 IP
+#    （支持单个 IP 或 CIDR），防止误封自锁。至少需要一个 is_global（公网）条目，
+#    否则 helper 会拒绝所有 add（fail-closed，返回 PROTECTED_IPS_UNCONFIGURED）。
+#    CGNAT 100.64.0.0/10 不算有效保护；0.0.0.0/0 与 ::/0 会被配置校验直接拒绝。
+
+[global]
+state_dir = "/var/lib/zvp5/nginx-ip-ban"
+allowed_request_users = ["www-data", "root"]
+max_entries = 2000
+
+# 防自锁保护名单（除 loopback/private/reserved/multicast/link-local 外额外保护）
+# 只填下面两条 loopback 等于没配：add 会被 fail-closed 拒绝，必须先补真实公网条目；
+# 不要写 0.0.0.0/0 或 ::/0（会被 CONFIG_ERROR 拒绝）。
+protected_ips = [
+  "127.0.0.1",
+  "::1",
+  # "<BACKEND_IP>",
+  # "<FRONTEND_IP>",
+  # "<ADMIN_EXIT_IP>",
+]
+
+# ---------------------------------------------------------------------------
+# zvp-backend 本机主站 nginx（/etc/nginx/sites-enabled/zvp, zvpapi）
+# 安装在 zvp-backend 时设 enabled = true；安装在 zvp-frontend 时设 enabled = false
+#
+# 人工前置：在 /etc/nginx/nginx.conf 的 http {} 或站点 server {}（zvp 与 zvpapi）
+# 中手动加入：
+#     include /etc/nginx/snippets/zvp5-ip-ban.conf;
+# 并先 touch /etc/nginx/snippets/zvp5-ip-ban.conf && nginx -t
+# ---------------------------------------------------------------------------
+[targets.normal]
+enabled = true
+deny_file = "/etc/nginx/snippets/zvp5-ip-ban.conf"
+test_cmd = ["/usr/sbin/nginx", "-t"]
+reload_cmd = ["/usr/sbin/nginx", "-g", "daemon on; master_process on;", "-s", "reload"]
+include_check_files = [
+  "/etc/nginx/nginx.conf",
+  "/etc/nginx/sites-enabled/zvp",
+  "/etc/nginx/sites-enabled/zvpapi",
+]
+require_include = true
+# 上限 15s（helper 会 clamp）；后端等待预算 65s，调大这里不会让后端等更久。
+cmd_timeout_seconds = 15
+
+# ---------------------------------------------------------------------------
+# zvp-frontend 公网边缘 edge-nginx（/etc/edge/nginx.conf, /etc/edge/sites/zvp.conf）
+# 注意：绝不使用内部 bt/nginx.service 替代 edge-nginx。
+# 安装在 zvp-frontend 时设 enabled = true；安装在 zvp-backend 时设 enabled = false
+#
+# 人工前置：在 /etc/edge/nginx.conf（http {}）或 /etc/edge/sites/zvp.conf（server {}）
+# 中手动加入：
+#     include /etc/edge/snippets/zvp5-ip-ban.conf;
+# 并先 touch /etc/edge/snippets/zvp5-ip-ban.conf && nginx -t -c /etc/edge/nginx.conf
+# ---------------------------------------------------------------------------
+[targets.edge]
+enabled = false
+deny_file = "/etc/edge/snippets/zvp5-ip-ban.conf"
+test_cmd = ["/usr/sbin/nginx", "-t", "-c", "/etc/edge/nginx.conf"]
+reload_cmd = ["/usr/sbin/nginx", "-c", "/etc/edge/nginx.conf", "-s", "reload"]
+include_check_files = [
+  "/etc/edge/nginx.conf",
+  "/etc/edge/sites/zvp.conf",
+]
+require_include = true
+# 上限 15s（helper 会 clamp）；后端等待预算 65s，调大这里不会让后端等更久。
+cmd_timeout_seconds = 15

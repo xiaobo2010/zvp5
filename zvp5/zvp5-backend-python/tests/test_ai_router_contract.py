@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -530,12 +531,10 @@ def test_chat_quota_exhausted_is_429_with_headers(catalog, upstream, monkeypatch
     assert calls == []  # 先预检再花钱
 
 
-def test_chat_fails_over_on_upstream_5xx(catalog, upstream, monkeypatch, audit_repo):
-    """合格 ID 指定 first 时它是首选，可重试错误仍会兜底到同一模型名的第二家。
-
-    裸名在这里是**不可用**的：两家都叫 ``gpt-x``，按裸名选等于让目录顺序决定渠道
-    （另一个渠道永远调不到），所以客户端要用 ``first/gpt-x``。
-    """
+def test_chat_qualified_model_locks_provider_without_failover(
+    catalog, upstream, monkeypatch, audit_repo
+):
+    """合格 ID 等价于锁定该 provider：上游 5xx 不得静默回退到别家。"""
     catalog(
         [
             _entry("first", "a" * 24, scope="shared"),
@@ -556,8 +555,48 @@ def test_chat_fails_over_on_upstream_5xx(catalog, upstream, monkeypatch, audit_r
 
     response = _chat(model="first/gpt-x")
 
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "AI_UPSTREAM_ERROR"
+    assert [call["entry"]["name"] for call in calls] == ["first"]
+    assert [(row["provider"], row["status"]) for row in audit_repo.rows] == [
+        ("first", "error")
+    ]
+
+
+def test_chat_fails_over_on_upstream_5xx(upstream, monkeypatch, audit_repo):
+    """非锁定多候选（经真实 select_route_from_entries）遇到可重试错误仍会兜底到下一候选。"""
+    first = _entry("first", "a" * 24, scope="shared")
+    second = _entry("second", "b" * 24, scope="shared")
+    route = asyncio.run(
+        routing.select_route_from_entries(
+            [first, second], "first/gpt-x", lock_qualified=False
+        )
+    )
+
+    async def _resolve(entry):
+        return SECRET
+
+    monkeypatch.setattr(credentials, "resolve_api_key", _resolve)
+    monkeypatch.setattr(quota, "peek", Recorder((True, 0, 100)))
+    monkeypatch.setattr(quota, "consume", Recorder((True, 1, 100)))
+    calls = upstream(
+        routing.RouteError("AI_UPSTREAM_ERROR", "upstream failed", 502),
+        {"id": "second-ok", "usage": {"total_tokens": 1}},
+    )
+
+    response = asyncio.run(
+        ai_router._blocking_completion(
+            {"model": route.resolved.model, "messages": [{"role": "user", "content": "hi"}]},
+            route.resolved.qualified,
+            route.candidates,
+            ADMIN,
+            "req-failover",
+            ["admin"],
+        )
+    )
+
     assert response.status_code == 200
-    assert response.json()["id"] == "second-ok"
+    assert json.loads(response.body)["id"] == "second-ok"
     assert [call["entry"]["name"] for call in calls] == ["first", "second"]
     # 上游请求体里永远是裸模型名：合格 ID 是我们自己的命名空间。
     assert [call["payload"]["model"] for call in calls] == ["gpt-x", "gpt-x"]

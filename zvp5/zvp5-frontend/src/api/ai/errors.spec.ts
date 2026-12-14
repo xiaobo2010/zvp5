@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { zhCN } from '@/i18n/locales'
 import {
   AI_ERROR_CODES,
   AI_ERROR_FALLBACK_SECTION,
@@ -21,6 +22,16 @@ describe('错误码到人话文案的映射', () => {
       'AI_DISABLED',
       'AI_NO_PROVIDER',
       'model_not_found',
+      'model_ambiguous',
+      'provider_forbidden',
+      'provider_not_found',
+      'model_provider_mismatch',
+      'provider_unavailable',
+      'invalid_request_body',
+      'AI_AGENT_TOTP_REQUIRED',
+      'AI_AGENT_TOTP_INVALID',
+      'AI_AGENT_TOTP_USED',
+      'AI_AGENT_TOTP_RATE_LIMITED',
       'AI_UPSTREAM_AUTH',
       'AI_UPSTREAM_RATE_LIMIT',
       'AI_UPSTREAM_ERROR',
@@ -55,6 +66,26 @@ describe('错误码到人话文案的映射', () => {
     expect(aiErrorSection('AI_RATE_LIMITED')).toBe('AI_RATE_LIMITED')
     expect(aiErrorSection('Permission denied')).toBe('PERMISSION_DENIED')
     expect(aiErrorSection('Attachment not found')).toBe('ATTACHMENT_NOT_FOUND')
+    expect(aiErrorSection('provider_forbidden')).toBe('PROVIDER_FORBIDDEN')
+    expect(aiErrorSection('provider_not_found')).toBe('PROVIDER_NOT_FOUND')
+    expect(aiErrorSection('model_provider_mismatch')).toBe('MODEL_PROVIDER_MISMATCH')
+    expect(aiErrorSection('provider_unavailable')).toBe('PROVIDER_UNAVAILABLE')
+    expect(aiErrorSection('model_ambiguous')).toBe('MODEL_AMBIGUOUS')
+    expect(aiErrorSection('AI_RUN_PROVIDER_CONFLICT')).toBe('AI_RUN_PROVIDER_CONFLICT')
+    expect(aiErrorSection('AI_RUN_PROVIDER_LOCK_INVALID')).toBe('AI_RUN_PROVIDER_LOCK_INVALID')
+    expect(aiErrorSection('AI_AGENT_TOOL_TIMEOUT')).toBe('AI_AGENT_TOOL_TIMEOUT')
+  })
+
+  it('运行服务商冲突/锁损坏/工具超时都有中文标题与建议动作', () => {
+    const errors = zhCN.ai.errors as Record<string, { title?: string; hint?: string }>
+    for (const code of [
+      'AI_RUN_PROVIDER_CONFLICT',
+      'AI_RUN_PROVIDER_LOCK_INVALID',
+      'AI_AGENT_TOOL_TIMEOUT'
+    ]) {
+      expect(errors[code]?.title, code).toBeTruthy()
+      expect(errors[code]?.hint, code).toBeTruthy()
+    }
   })
 
   it('未知码回落到 UNKNOWN', () => {

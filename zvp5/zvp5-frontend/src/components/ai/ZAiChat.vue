@@ -10,6 +10,7 @@ import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
+import { ElOption, ElSelect } from 'element-plus/es/components/select/index.mjs'
 import { ElSwitch } from 'element-plus/es/components/switch/index.mjs'
 import { ElTag } from 'element-plus/es/components/tag/index.mjs'
 import { CaretLeft, CaretRight, Close, Menu, Picture, Promotion, VideoPause, WarningFilled } from '@element-plus/icons-vue'
@@ -20,12 +21,20 @@ import {
   aiErrorCopy,
   aiErrorSection,
   confirmProposal,
+  extractProviders,
   fetchPendingProposals,
   fetchRunDetail,
+  filterModelsByProvider,
   getAgentRiskAck,
   listModels,
+  modelMatchesProvider,
+  readSavedProvider,
+  reconcileSavedProvider,
   rejectProposal,
-  unlockAgent
+  resolveModelForProvider,
+  resolveProviderModel,
+  unlockAgent,
+  writeSavedProvider
 } from '@/api/ai'
 import { useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
@@ -85,8 +94,29 @@ const model = ref('')
 const thinkingChoice = ref<AiThinkingLevel | ''>('')
 const thinkingSaving = ref(false)
 
-/** 模型下拉的候选项（共享选择器只收字符串）。 */
-const modelOptions = computed(() => models.value.map((item) => item.id))
+/** 管理员角色：允许显式指定服务商与图片附件。 */
+const isAdmin = computed(() => userStore.position.includes('admin'))
+
+/** 管理员显式指定服务商；'' 表示自动模式。 */
+const selectedProvider = ref('')
+const providerNotice = ref('')
+
+watch(
+  [isAdmin, () => userStore._id],
+  ([admin, userId]) => {
+    selectedProvider.value = admin ? readSavedProvider(userId) : ''
+  },
+  { immediate: true }
+)
+
+const providerOptions = computed(() => extractProviders(models.value))
+
+/** 模型下拉的候选项（管理员指定服务商时只显示对应模型）。 */
+const modelOptions = computed(() =>
+  filterModelsByProvider(models.value, isAdmin.value ? selectedProvider.value : '').map(
+    (item) => item.id
+  )
+)
 
 const thinkingOptions = computed(() => [
   { label: t('ai.chat.thinkingDefault'), value: '' },
@@ -130,6 +160,74 @@ async function changeModel(value: string) {
     modelSaving.value = false
   }
 }
+
+async function onProviderChange(value: string) {
+  if (!isAdmin.value) {
+    return
+  }
+  const nextProvider = typeof value === 'string' ? value.trim() : ''
+  selectedProvider.value = nextProvider
+  writeSavedProvider(userStore._id, nextProvider)
+  providerNotice.value = ''
+  if (!nextProvider) {
+    if (!model.value && models.value.length > 0) {
+      model.value = models.value[0]!.id
+    }
+    return
+  }
+  const resolved = resolveModelForProvider(models.value, nextProvider, currentModel.value)
+  if (!resolved.changed) {
+    return
+  }
+  if (canChangeModel.value) {
+    if (resolved.model) {
+      await changeModel(resolved.model)
+      providerNotice.value = t('ai.chat.providerClearedModel', { provider: nextProvider })
+    } else if (!store.current) {
+      model.value = ''
+      providerNotice.value = t('ai.chat.providerClearedModel', { provider: nextProvider })
+    }
+  }
+}
+
+function resetProviderToAuto() {
+  if (!isAdmin.value) return
+  selectedProvider.value = ''
+  writeSavedProvider(userStore._id, '')
+  providerNotice.value = ''
+}
+
+const providerMismatchWarning = computed(() => {
+  if (!isAdmin.value || !selectedProvider.value || !store.current || canChangeModel.value) {
+    return ''
+  }
+  if (!currentModel.value || modelMatchesProvider(currentModel.value, selectedProvider.value, models.value)) {
+    return ''
+  }
+  return t('ai.chat.providerMismatchLocked', {
+    model: currentModel.value,
+    provider: selectedProvider.value
+  })
+})
+
+const providerReResolveNotice = computed(() => {
+  if (!isAdmin.value || !selectedProvider.value || !store.current || canChangeModel.value) {
+    return ''
+  }
+  const resolution = resolveProviderModel(
+    currentModel.value,
+    selectedProvider.value,
+    models.value
+  )
+  if (resolution.conflict !== 'compatible' || !resolution.reResolved) {
+    return ''
+  }
+  return t('ai.chat.providerReResolve', {
+    bare: resolution.bareModel,
+    provider: selectedProvider.value,
+    model: resolution.targetModelId
+  })
+})
 
 /**
  * 设置卡折叠：默认收成一行摘要（对话区纵向像素优先），用户按账号记住选择。
@@ -264,8 +362,7 @@ const pendingUser = ref('')
    管理员图片附件
    --------------------------------------------------------------------------- */
 
-/** 只有管理员能用图片：学生会没有 agent 图片的读写权限。 */
-const isAdmin = computed(() => userStore.position.includes('admin'))
+/** 待上传图片配置。 */
 
 /** 待发送图片：oid → 本地预览 URL（预览只活在内存里）。 */
 const pendingImageOids = ref<string[]>([])
@@ -490,7 +587,8 @@ const canSend = computed(
     cooldown.value <= 0 &&
     Boolean(store.current) &&
     !uploadingImages.value &&
-    !runActive.value
+    !runActive.value &&
+    !providerMismatchWarning.value
 )
 
 /**
@@ -834,11 +932,25 @@ async function loadModels() {
     const result = await listModels()
     const list = Array.isArray(result?.data) ? result.data : []
     models.value = list
-    if (!model.value && list.length > 0) {
-      model.value = list[0]!.id
+    if (isAdmin.value && selectedProvider.value) {
+      const reconciled = reconcileSavedProvider(selectedProvider.value, extractProviders(list))
+      if (reconciled.fellBack) {
+        selectedProvider.value = ''
+        writeSavedProvider(userStore._id, '')
+        providerNotice.value = t('ai.chat.providerFallbackAuto', {
+          provider: reconciled.previousProvider
+        })
+      }
     }
     if (list.length === 0) {
       model.value = ''
+    } else if (isAdmin.value && selectedProvider.value) {
+      const resolved = resolveModelForProvider(list, selectedProvider.value, model.value)
+      if (resolved.model) {
+        model.value = resolved.model
+      }
+    } else if (!model.value) {
+      model.value = list[0]!.id
     }
   } catch {
     models.value = []
@@ -1580,6 +1692,9 @@ function onComposerKeydown(event: Event | KeyboardEvent): void {
 }
 
 async function send() {
+  if (providerMismatchWarning.value) {
+    return
+  }
   if (!(await passRiskGate())) {
     return
   }
@@ -1640,7 +1755,8 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
       store.submitRun(conversation.oid, text, {
         clientMsgId: msgId,
         streaming: streamingEnabled.value,
-        attachmentOids
+        attachmentOids,
+        ...(isAdmin.value && selectedProvider.value ? { provider: selectedProvider.value } : {})
       })
     )
     if (unmounted || store.currentOid !== conversation.oid) {
@@ -1941,6 +2057,10 @@ onUnmounted(() => {
         <!-- 收起态：一行摘要，够看清现在跑哪个模型、哪档思考 -->
         <p v-if="settingsFolded" class="ai-chat__settings-summary">
           <span>{{ t('ai.chat.model') }}：{{ currentModel || '—' }}</span>
+          <template v-if="isAdmin">
+            <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
+            <span>{{ t('ai.chat.provider') }}：{{ selectedProvider || t('ai.chat.providerAuto') }}</span>
+          </template>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
           <span>{{ t('ai.chat.thinking') }}：{{ thinkingLabel }}</span>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
@@ -1977,6 +2097,32 @@ onUnmounted(() => {
                 </ElButton>
               </template>
             </ZAiModelThinkingPicker>
+
+            <template v-if="isAdmin">
+              <span class="ai-chat__settings-sep" aria-hidden="true" />
+              <div class="ai-chat__provider">
+                <span class="ai-chat__settings-label">{{ t('ai.chat.provider') }}</span>
+                <ElSelect
+                  :model-value="selectedProvider"
+                  size="small"
+                  :disabled="modelsLoading || runActive"
+                  :aria-label="t('ai.chat.provider')"
+                  class="ai-chat__provider-select"
+                  @update:model-value="onProviderChange"
+                >
+                  <ElOption :label="t('ai.chat.providerAuto')" value="" />
+                  <ElOption
+                    v-for="item in providerOptions"
+                    :key="item"
+                    :label="item"
+                    :value="item"
+                  />
+                </ElSelect>
+                <span class="ai-chat__settings-hint" :title="t('ai.chat.providerHint')">
+                  {{ t('ai.chat.providerHint') }}
+                </span>
+              </div>
+            </template>
 
             <!-- 流式输出：开着时逐字显示，关闭时按轮次刷新；运行中不允许切换 -->
             <span class="ai-chat__settings-sep" aria-hidden="true" />
@@ -2060,6 +2206,23 @@ onUnmounted(() => {
                 }}
               </ElButton>
             </div>
+          </div>
+          <div
+            v-if="isAdmin && (providerMismatchWarning || providerReResolveNotice || providerNotice)"
+            class="ai-chat__provider-notice-row"
+          >
+            <p class="ai-chat__provider-notice" role="status">
+              {{ providerMismatchWarning || providerReResolveNotice || providerNotice }}
+            </p>
+            <ElButton
+              v-if="providerMismatchWarning"
+              size="small"
+              text
+              type="primary"
+              @click="resetProviderToAuto"
+            >
+              {{ t('ai.chat.providerUseAuto') }}
+            </ElButton>
           </div>
           <p v-if="store.streamFallback" class="ai-chat__stream-fallback" role="status">
             {{ t('ai.chat.streamFallback') }}
@@ -2418,6 +2581,20 @@ onUnmounted(() => {
               />
 
               <div class="ai-agent__meta">
+                <span>
+                  {{ t('ai.agent.run.requestedProvider') }}：{{
+                    store.activeRun.requested_provider || t('ai.agent.run.providerAuto')
+                  }}
+                </span>
+                <span>
+                  {{ t('ai.agent.run.actualProvider') }}：{{
+                    store.activeRun.provider ||
+                    (runActive ? t('ai.agent.run.providerPending') : t('ai.common.none'))
+                  }}
+                </span>
+                <span v-if="store.activeRun.model">
+                  {{ t('ai.agent.run.modelLabel') }}：{{ store.activeRun.model }}
+                </span>
                 <span v-if="store.activeRun.rounds">{{
                   t('ai.agent.run.rounds', { rounds: store.activeRun.rounds })
                 }}</span>
@@ -2777,6 +2954,7 @@ onUnmounted(() => {
 .ai-chat__text {
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
   line-height: 1.55;
 }
 
@@ -2881,6 +3059,31 @@ onUnmounted(() => {
   margin: var(--yg-space-2) 0 0;
   font-size: var(--yg-font-size-xs);
   color: var(--yg-text-tertiary);
+}
+
+.ai-chat__provider {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yg-space-2);
+}
+
+.ai-chat__provider-select {
+  width: 140px;
+}
+
+.ai-chat__provider-notice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--yg-space-2);
+}
+
+.ai-chat__provider-notice {
+  margin: var(--yg-space-2) 0 0;
+  font-size: var(--yg-font-size-xs);
+  color: var(--yg-text-warning);
 }
 
 /* 流式气泡：正文照常走 Markdown，末尾只加一个轻量光标，不改变气泡尺寸 */
@@ -3321,10 +3524,13 @@ onUnmounted(() => {
 }
 
 .ai-agent__result-text {
+  max-height: 240px;
+  overflow-y: auto;
   font-family: var(--yg-font-mono);
   font-size: var(--yg-font-size-xs);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
   color: var(--yg-text-secondary);
 }
 

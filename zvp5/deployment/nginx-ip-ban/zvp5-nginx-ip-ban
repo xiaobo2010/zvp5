@@ -1,0 +1,1281 @@
+#!/usr/bin/env python3
+"""受限 root helper：通过固定 inbox/results 队列管理本机 Nginx IP 封禁片段。
+
+安全不变量：
+1. 只读 root-owned 配置文件（默认 ``/etc/zvp5/nginx-ip-ban.toml``），客户端/后端
+   不能传任何路径、nginx 参数或 service 名。
+2. 对请求文件校验文件名、常规文件（非符号链接）、大小、属主、严格 JSON schema。
+3. 仅接受单个公网 IPv4/IPv6；拒绝 CIDR、主机名、端口、空白/控制字符、私网、
+   回环、保留、多播、链路本地及配置中的 ``protected_ips``。
+4. 每次按 target 取 ``flock``；片段原子替换（同目录临时文件 + fsync + replace）；
+   reload 前强制 ``nginx -t``，失败自动回滚原文件且不 reload；所有子进程调用
+   ``shell=False`` + 固定 argv 数组。
+5. ``list`` 只返回受管封禁列表与可用 target 名，不泄露配置文件内容、保护地址或命令。
+6. 先落 result 再删 inbox：result 写失败时保留 inbox 供重试（add/remove 幂等），
+   不会出现「deny 已改但结果永久丢失」。``nginx -t`` / reload 的原始输出只写
+   journal（stderr + systemd），result 里只给 exit code 与磁盘/运行态摘要。
+7. 封禁（add）在配置尚未提供至少一个非 loopback/内网的 ``protected_ips`` 时拒绝
+   执行，防止自锁；解封（remove）只做单 IP 语法规范化，不套公网/保护名单判定，
+   保证事后加入保护名单的地址仍可解封。
+8. reload 失败后回滚 deny 片段并重新 ``nginx -t``，result 明确区分
+   ``disk_rollback``（磁盘是否已恢复）与 ``runtime_state``（运行态是否确认），
+   不谎报「完全恢复」。
+"""
+
+from __future__ import annotations
+
+import argparse
+import errno
+import fcntl
+import ipaddress
+import json
+import os
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:  # pragma: no cover - Python <3.11 fallback
+    tomllib = None  # type: ignore[assignment]
+
+DEFAULT_CONFIG_PATH = "/etc/zvp5/nginx-ip-ban.toml"
+MANAGED_HEADER = "# Managed by zvp5-nginx-ip-ban. DO NOT EDIT MANUALLY."
+
+MAX_REQUEST_BYTES = 8192
+MAX_REASON_CHARS = 200
+MAX_ACTOR_CHARS = 64
+MAX_IP_CHARS = 64
+DEFAULT_MAX_ENTRIES = 2000
+DEFAULT_CMD_TIMEOUT = 15.0
+MAX_CMD_TIMEOUT = 15.0
+RESULT_RETENTION_SECONDS = 86400
+STALE_TMP_SECONDS = 60.0
+WRITE_RETRY_ATTEMPTS = 3
+WRITE_RETRY_DELAY_SECONDS = 0.5
+
+REQUEST_FILE_RE = re.compile(r"^([0-9a-f]{32})\.json$")
+TARGET_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+DENY_LINE_RE = re.compile(r"^deny\s+([^\s;]+)\s*;(?:\s*#\s*(.*))?$")
+INCLUDE_LINE_RE = re.compile(r"^\s*include\s+([^;#]+?)\s*;")
+
+ALLOWED_ACTIONS = frozenset({"list", "add", "remove"})
+ALLOWED_REQUEST_KEYS = frozenset(
+    {"request_id", "action", "target", "ip", "reason", "actor_oid", "created_at"}
+)
+FORBIDDEN_IP_CHARS = set("/[];#{},\x00\\")
+
+
+class HelperError(Exception):
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+@dataclass(frozen=True)
+class TargetConfig:
+    name: str
+    enabled: bool
+    deny_file: Path
+    test_cmd: tuple[str, ...]
+    reload_cmd: tuple[str, ...]
+    include_check_files: tuple[Path, ...]
+    require_include: bool
+    cmd_timeout: float
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    state_dir: Path
+    inbox_dir: Path
+    results_dir: Path
+    lock_dir: Path
+    protected_nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+    protected_ips_ready: bool
+    allowed_uids: frozenset[int]
+    max_entries: int
+    targets: dict[str, TargetConfig]
+
+
+# --------------------------------------------------------------------------- #
+# 最小 TOML 兜底解析器（仅当 Python < 3.11 无 tomllib 时启用）
+# --------------------------------------------------------------------------- #
+
+
+def _strip_toml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    out: list[str] = []
+    for ch in line:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            out.append(ch)
+            escaped = True
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == "#" and not in_single and not in_double:
+            break
+        out.append(ch)
+    return "".join(out).strip()
+
+
+def _parse_toml_value(raw: str) -> Any:
+    val = raw.strip()
+    if val == "true":
+        return True
+    if val == "false":
+        return False
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        if val.startswith('"'):
+            return bytes(val[1:-1], "utf-8").decode("unicode_escape")
+        return val[1:-1]
+    if val.startswith("[") and val.endswith("]"):
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        items: list[Any] = []
+        buf: list[str] = []
+        in_single = False
+        in_double = False
+        escaped = False
+        for ch in inner:
+            if escaped:
+                buf.append(ch)
+                escaped = False
+                continue
+            if in_double and ch == "\\":
+                buf.append(ch)
+                escaped = True
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+            elif ch == "'" and not in_double:
+                in_single = not in_single
+            elif ch == "," and not in_single and not in_double:
+                token = "".join(buf).strip()
+                if token:
+                    items.append(_parse_toml_value(token))
+                buf = []
+                continue
+            buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            items.append(_parse_toml_value(tail))
+        return items
+    if re.fullmatch(r"-?\d+", val):
+        return int(val)
+    if re.fullmatch(r"-?\d+\.\d+", val):
+        return float(val)
+    raise ValueError(f"unsupported TOML value: {raw}")
+
+
+def _parse_toml_fallback(text: str) -> dict[str, Any]:
+    root: dict[str, Any] = {}
+    current: dict[str, Any] = root
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        cleaned = _strip_toml_comment(lines[idx])
+        idx += 1
+        if not cleaned:
+            continue
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            section = cleaned[1:-1].strip()
+            parts = [part.strip() for part in section.split(".") if part.strip()]
+            node = root
+            for part in parts:
+                nxt = node.get(part)
+                if nxt is None:
+                    nxt = {}
+                    node[part] = nxt
+                if not isinstance(nxt, dict):
+                    raise ValueError(f"conflicting section {section}")
+                node = nxt
+            current = node
+            continue
+        if "=" not in cleaned:
+            raise ValueError(f"invalid TOML line: {cleaned}")
+        key, rhs = cleaned.split("=", 1)
+        key = key.strip()
+        rhs = rhs.strip()
+        while rhs.startswith("[") and not rhs.endswith("]") and idx < len(lines):
+            rhs = rhs + " " + _strip_toml_comment(lines[idx])
+            idx += 1
+        current[key] = _parse_toml_value(rhs)
+    return root
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise HelperError("CONFIG_ERROR", f"cannot stat config: {exc}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise HelperError("CONFIG_ERROR", "config must be a regular file (not symlink)")
+    euid = os.geteuid()
+    allowed_owners = {0} if euid == 0 else {0, euid}
+    if st.st_uid not in allowed_owners:
+        raise HelperError("CONFIG_ERROR", f"config owner uid={st.st_uid} is not trusted")
+    if st.st_mode & 0o022:
+        raise HelperError("CONFIG_ERROR", "config must not be group/world writable")
+    raw = path.read_text(encoding="utf-8")
+    if tomllib is not None:
+        data = tomllib.loads(raw)
+    else:  # pragma: no cover
+        data = _parse_toml_fallback(raw)
+    if not isinstance(data, dict):
+        raise HelperError("CONFIG_ERROR", "config root must be a table")
+    return data
+
+
+# --------------------------------------------------------------------------- #
+# 配置与 IP 校验
+# --------------------------------------------------------------------------- #
+
+
+def _parse_network(item: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    text = item.strip()
+    if "/" in text:
+        return ipaddress.ip_network(text, strict=False)
+    addr = ipaddress.ip_address(text)
+    return ipaddress.ip_network(addr)
+
+
+def _protected_ips_ready(
+    nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+) -> bool:
+    """是否至少有一个「真正额外」的保护地址（本机公网/上游/管理员出口）。
+
+    只认 ``is_global``：loopback、内网、CGNAT（100.64.0.0/10）、保留网段都不算，
+    否则「只填了 127.0.0.1/::1/CGNAT」的配置会被误判为已就绪，add 仍可能自锁。
+    """
+    return any(net.is_global for net in nets)
+
+
+def _resolve_allowed_uids(global_cfg: dict[str, Any]) -> frozenset[int]:
+    uids: set[int] = set()
+    raw_uids = global_cfg.get("allowed_request_uids")
+    if raw_uids is not None:
+        if not isinstance(raw_uids, list) or not all(
+            isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in raw_uids
+        ):
+            raise HelperError("CONFIG_ERROR", "allowed_request_uids must be non-negative integers")
+        uids.update(raw_uids)
+
+    raw_users = global_cfg.get("allowed_request_users")
+    if raw_users is None and raw_uids is None:
+        raw_users = ["www-data", "root"]
+    if raw_users is not None:
+        if not isinstance(raw_users, list) or not all(isinstance(x, str) for x in raw_users):
+            raise HelperError("CONFIG_ERROR", "allowed_request_users must be strings")
+        for username in raw_users:
+            try:
+                uids.add(pwd.getpwnam(username).pw_uid)
+            except KeyError:
+                continue
+    if not uids:
+        raise HelperError("CONFIG_ERROR", "no valid allowed_request_uids resolved")
+    return frozenset(uids)
+
+
+def _validate_cmd(raw_cmd: Any, label: str) -> tuple[str, ...]:
+    if not isinstance(raw_cmd, list) or not raw_cmd or not all(
+        isinstance(arg, str) and arg for arg in raw_cmd
+    ):
+        raise HelperError("CONFIG_ERROR", f"{label} must be a non-empty list of strings")
+    exe = Path(raw_cmd[0])
+    if not exe.is_absolute():
+        raise HelperError("CONFIG_ERROR", f"{label}[0] must be an absolute path")
+    return tuple(raw_cmd)
+
+
+def load_config(path: Path) -> AppConfig:
+    data = _load_toml(path)
+    global_cfg = data.get("global")
+    if global_cfg is None:
+        global_cfg = {}
+    if not isinstance(global_cfg, dict):
+        raise HelperError("CONFIG_ERROR", "[global] must be a table")
+
+    state_dir_raw = global_cfg.get("state_dir", "/var/lib/zvp5/nginx-ip-ban")
+    if not isinstance(state_dir_raw, str) or not Path(state_dir_raw).is_absolute():
+        raise HelperError("CONFIG_ERROR", "global.state_dir must be an absolute path")
+    state_dir = Path(state_dir_raw)
+
+    protected_raw = global_cfg.get("protected_ips", ["127.0.0.1", "::1"])
+    if not isinstance(protected_raw, list) or not all(isinstance(x, str) for x in protected_raw):
+        raise HelperError("CONFIG_ERROR", "global.protected_ips must be a list of strings")
+    try:
+        protected_nets = tuple(_parse_network(item) for item in protected_raw if item.strip())
+    except ValueError as exc:
+        raise HelperError("CONFIG_ERROR", f"invalid protected_ips entry: {exc}") from None
+    for net in protected_nets:
+        if net.prefixlen == 0:
+            raise HelperError(
+                "CONFIG_ERROR",
+                "global.protected_ips must not contain a default route (0.0.0.0/0 or ::/0)",
+            )
+
+    max_entries = global_cfg.get("max_entries", DEFAULT_MAX_ENTRIES)
+    if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+        raise HelperError("CONFIG_ERROR", "global.max_entries must be a positive integer")
+
+    allowed_uids = _resolve_allowed_uids(global_cfg)
+
+    targets_raw = data.get("targets")
+    if not isinstance(targets_raw, dict) or not targets_raw:
+        raise HelperError("CONFIG_ERROR", "[targets] must define at least one target")
+
+    targets: dict[str, TargetConfig] = {}
+    for name, cfg in targets_raw.items():
+        if not isinstance(name, str) or not TARGET_NAME_RE.fullmatch(name):
+            raise HelperError("CONFIG_ERROR", f"invalid target name: {name!r}")
+        if not isinstance(cfg, dict):
+            raise HelperError("CONFIG_ERROR", f"targets.{name} must be a table")
+        enabled = cfg.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise HelperError("CONFIG_ERROR", f"targets.{name}.enabled must be boolean")
+
+        deny_raw = cfg.get("deny_file")
+        if not isinstance(deny_raw, str) or not Path(deny_raw).is_absolute():
+            raise HelperError("CONFIG_ERROR", f"targets.{name}.deny_file must be an absolute path")
+        if ".." in Path(deny_raw).parts:
+            raise HelperError("CONFIG_ERROR", f"targets.{name}.deny_file must not contain '..'")
+
+        test_cmd = _validate_cmd(cfg.get("test_cmd"), f"targets.{name}.test_cmd")
+        reload_cmd = _validate_cmd(cfg.get("reload_cmd"), f"targets.{name}.reload_cmd")
+
+        inc_raw = cfg.get("include_check_files", [])
+        if not isinstance(inc_raw, list) or not all(
+            isinstance(x, str) and Path(x).is_absolute() for x in inc_raw
+        ):
+            raise HelperError(
+                "CONFIG_ERROR",
+                f"targets.{name}.include_check_files must be absolute path strings",
+            )
+        include_files = tuple(Path(x) for x in inc_raw)
+        require_include = cfg.get("require_include", bool(include_files))
+        if not isinstance(require_include, bool):
+            raise HelperError("CONFIG_ERROR", f"targets.{name}.require_include must be boolean")
+
+        timeout_raw = cfg.get("cmd_timeout_seconds", DEFAULT_CMD_TIMEOUT)
+        if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, (int, float)):
+            raise HelperError("CONFIG_ERROR", f"targets.{name}.cmd_timeout_seconds must be numeric")
+        # 上限必须与后端 65s 等待预算匹配：test + reload + 回滚后 test 三条命令
+        # × 15s = 45s，再留 flock 排队与落盘余量。超过 15s 一律 clamp，避免
+        # 「命令还没超时、后端已经判超时」的假失败。
+        cmd_timeout = max(1.0, min(float(timeout_raw), MAX_CMD_TIMEOUT))
+
+        targets[name] = TargetConfig(
+            name=name,
+            enabled=enabled,
+            deny_file=Path(deny_raw),
+            test_cmd=test_cmd,
+            reload_cmd=reload_cmd,
+            include_check_files=include_files,
+            require_include=require_include,
+            cmd_timeout=cmd_timeout,
+        )
+
+    return AppConfig(
+        state_dir=state_dir,
+        inbox_dir=state_dir / "inbox",
+        results_dir=state_dir / "results",
+        lock_dir=state_dir / "locks",
+        protected_nets=protected_nets,
+        protected_ips_ready=_protected_ips_ready(protected_nets),
+        allowed_uids=allowed_uids,
+        max_entries=max_entries,
+        targets=targets,
+    )
+
+
+def _check_addr_routable(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    if addr.is_loopback:
+        raise HelperError("PROTECTED_IP", f"refusing loopback address: {addr}")
+    if addr.is_unspecified:
+        raise HelperError("PROTECTED_IP", f"refusing unspecified address: {addr}")
+    if addr.is_multicast:
+        raise HelperError("PROTECTED_IP", f"refusing multicast address: {addr}")
+    if addr.is_link_local:
+        raise HelperError("PROTECTED_IP", f"refusing link-local address: {addr}")
+    if addr.is_private:
+        raise HelperError("PROTECTED_IP", f"refusing private/internal address: {addr}")
+    if addr.is_reserved:
+        raise HelperError("PROTECTED_IP", f"refusing reserved address: {addr}")
+    if getattr(addr, "is_site_local", False):
+        raise HelperError("PROTECTED_IP", f"refusing site-local address: {addr}")
+    if not addr.is_global:
+        raise HelperError("PROTECTED_IP", f"refusing non-global address: {addr}")
+
+
+def _parse_single_ip(raw_ip: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """只做单地址语法校验（不含公网/保护名单判定）。"""
+    if not isinstance(raw_ip, str) or not raw_ip:
+        raise HelperError("BAD_IP", "ip must be a non-empty string")
+    if len(raw_ip) > MAX_IP_CHARS:
+        raise HelperError("BAD_IP", "ip exceeds maximum length")
+    if any(ch.isspace() for ch in raw_ip):
+        raise HelperError("BAD_IP", "ip must not contain whitespace")
+    if any(ch in FORBIDDEN_IP_CHARS for ch in raw_ip):
+        raise HelperError("BAD_IP", "ip contains forbidden characters (CIDR/injection rejected)")
+    try:
+        return ipaddress.ip_address(raw_ip)
+    except ValueError:
+        raise HelperError("BAD_IP", f"invalid single IPv4/IPv6 address: {raw_ip!r}") from None
+
+
+def normalize_single_ip(raw_ip: Any) -> str:
+    """仅做单 IP 语法规范化，供解封使用（不拒绝内网/保护地址）。"""
+    return str(_parse_single_ip(raw_ip))
+
+
+def validate_ban_ip(
+    raw_ip: Any,
+    protected_nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (),
+) -> str:
+    addr = _parse_single_ip(raw_ip)
+
+    _check_addr_routable(addr)
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [addr]
+    for attr in ("ipv4_mapped", "sixtofour", "teredo"):
+        embedded = getattr(addr, attr, None)
+        if embedded is not None:
+            if isinstance(embedded, tuple):
+                candidates.extend(embedded)
+            else:
+                candidates.append(embedded)
+
+    for candidate in candidates:
+        _check_addr_routable(candidate)
+        for net in protected_nets:
+            if candidate.version == net.version and candidate in net:
+                raise HelperError(
+                    "PROTECTED_IP",
+                    f"address {addr} is protected by configuration",
+                )
+    return str(addr)
+
+
+def _sanitize_single_line(value: Any, *, max_chars: int, field: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise HelperError("BAD_REQUEST_SCHEMA", f"{field} must be a string")
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise HelperError("BAD_REQUEST_SCHEMA", f"{field} must not contain newlines or NUL")
+    cleaned = " ".join(value.strip().split())
+    if len(cleaned) > max_chars:
+        raise HelperError("BAD_REQUEST_SCHEMA", f"{field} exceeds {max_chars} chars")
+    return cleaned
+
+
+# --------------------------------------------------------------------------- #
+# 原子文件读写与 nginx 片段管理
+# --------------------------------------------------------------------------- #
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _apply_group_owner(path: Path, group_gid: int | None) -> None:
+    """best-effort 把文件 group 设为结果目录的 group；失败只写 journal。
+
+    deny 片段本身 root:root 也能被 nginx 读取，所以 chown 失败不阻断写入；但必须
+    在 journal 留下可诊断信息（否则 result 权限异常时无从查起）。
+    """
+    if group_gid is None or os.geteuid() != 0:
+        return
+    try:
+        os.chown(path, -1, group_gid)
+    except OSError as exc:
+        print(
+            f"warning: failed to chown {path} to gid={group_gid}: {exc}",
+            file=sys.stderr,
+        )
+
+
+def _atomic_write_bytes(
+    dest: Path,
+    payload: bytes,
+    *,
+    mode: int = 0o644,
+    group_gid: int | None = None,
+) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = f".{dest.name}.tmp.{os.getpid()}.{time.monotonic_ns()}"
+    tmp_path = dest.parent / tmp_name
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(payload):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    try:
+        os.chmod(tmp_path, mode)
+        _apply_group_owner(tmp_path, group_gid)
+        os.replace(tmp_path, dest)
+        _fsync_dir(dest.parent)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _check_include_present(target: TargetConfig) -> bool:
+    if not target.include_check_files:
+        return True
+    deny_resolved = str(target.deny_file)
+    deny_name = target.deny_file.name
+    for cfg_path in target.include_check_files:
+        try:
+            if not cfg_path.is_file():
+                continue
+            text = cfg_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            match = INCLUDE_LINE_RE.match(line)
+            if not match:
+                continue
+            pattern = match.group(1).strip().strip("\"'")
+            pat_path = Path(pattern)
+            if not pat_path.is_absolute():
+                pat_path = cfg_path.parent / pat_path
+            pat_str = str(pat_path)
+            if pat_str == deny_resolved:
+                return True
+            if "*" in pat_str or "?" in pat_str:
+                try:
+                    if target.deny_file.match(pat_str) or (
+                        target.deny_file.parent == pat_path.parent
+                        and Path(deny_name).match(pat_path.name)
+                    ):
+                        return True
+                except ValueError:
+                    continue
+    return False
+
+
+def _parse_comment_meta(comment: str) -> dict[str, str]:
+    meta: dict[str, str] = {"reason": "", "added_at": "", "actor_oid": ""}
+    if not comment:
+        return meta
+    # 形如: added_at=2026-... actor=... reason=...
+    added = re.search(r"(?:^|\s)added_at=(\S+)", comment)
+    actor = re.search(r"(?:^|\s)actor=(\S+)", comment)
+    reason = re.search(r"(?:^|\s)reason=(.*)$", comment)
+    if added:
+        meta["added_at"] = added.group(1)
+    if actor:
+        meta["actor_oid"] = actor.group(1)
+    if reason:
+        meta["reason"] = reason.group(1).strip()
+    elif not added and not actor:
+        meta["reason"] = comment.strip()
+    return meta
+
+
+def _parse_deny_file(path: Path) -> tuple[dict[str, dict[str, str]], bytes | None]:
+    if not path.exists():
+        return {}, None
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise HelperError("DENY_FILE_ERROR", f"cannot stat deny_file: {exc}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise HelperError("UNMANAGED_DENY_FILE", "deny_file must be a regular file (not symlink)")
+    raw_bytes = path.read_bytes()
+    if not raw_bytes:
+        return {}, raw_bytes
+    text = raw_bytes.decode("utf-8", errors="strict")
+    lines = text.splitlines()
+    has_header = any(line.strip() == MANAGED_HEADER for line in lines[:5])
+    entries: dict[str, dict[str, str]] = {}
+    for idx, raw_line in enumerate(lines, start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = DENY_LINE_RE.fullmatch(stripped)
+        if not match:
+            raise HelperError(
+                "UNMANAGED_DENY_FILE",
+                f"unrecognized directive at line {idx} in managed deny_file",
+            )
+        ip_raw = match.group(1)
+        comment = match.group(2) or ""
+        try:
+            norm_ip = str(ipaddress.ip_address(ip_raw))
+        except ValueError:
+            raise HelperError(
+                "UNMANAGED_DENY_FILE",
+                f"invalid IP entry {ip_raw!r} at line {idx} in deny_file",
+            ) from None
+        entries[norm_ip] = _parse_comment_meta(comment)
+    if lines and not has_header:
+        raise HelperError(
+            "UNMANAGED_DENY_FILE",
+            "existing non-empty deny_file lacks zvp5-nginx-ip-ban header; refusing to overwrite",
+        )
+    return entries, raw_bytes
+
+
+def _render_deny_file(target_name: str, entries: dict[str, dict[str, str]]) -> bytes:
+    ordered_ips = sorted(
+        entries,
+        key=lambda ip_str: (
+            ipaddress.ip_address(ip_str).version,
+            int(ipaddress.ip_address(ip_str)),
+        ),
+    )
+    lines = [
+        MANAGED_HEADER,
+        f"# Target: {target_name}",
+        f"# Entries: {len(ordered_ips)}",
+    ]
+    for ip_str in ordered_ips:
+        meta = entries[ip_str]
+        parts: list[str] = []
+        if meta.get("added_at"):
+            parts.append(f"added_at={meta['added_at']}")
+        if meta.get("actor_oid"):
+            parts.append(f"actor={meta['actor_oid']}")
+        if meta.get("reason"):
+            parts.append(f"reason={meta['reason']}")
+        suffix = f" # {' '.join(parts)}" if parts else ""
+        lines.append(f"deny {ip_str};{suffix}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _clip_output(stdout: str, stderr: str, limit: int = 800) -> str:
+    combined = "\n".join(part.strip() for part in (stderr, stdout) if part and part.strip())
+    if len(combined) <= limit:
+        return combined
+    return combined[: limit - 1] + "…"
+
+
+def _journal_output(request_id: str, label: str, output: str) -> None:
+    """原始 nginx 输出只写 journal（service 的 stderr），不进对外 result。"""
+    if not output:
+        return
+    cleaned = output.replace("\x00", "?")
+    print(f"[{request_id}] {label}: {cleaned}", file=sys.stderr)
+
+
+def _run_cmd(cmd: tuple[str, ...], timeout: float) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return -1, f"command timed out after {timeout:.0f}s"
+    except OSError as exc:
+        return -1, f"failed to execute {cmd[0]}: {exc}"
+    return int(proc.returncode), _clip_output(proc.stdout or "", proc.stderr or "")
+
+
+def _rollback_deny_file(path: Path, orig_bytes: bytes | None) -> bool:
+    """把 deny 片段恢复为原始字节；返回是否确认恢复（供 result 区分磁盘状态）。"""
+    try:
+        if orig_bytes is None:
+            path.unlink(missing_ok=True)
+            _fsync_dir(path.parent)
+        else:
+            _atomic_write_bytes(path, orig_bytes, mode=0o644)
+        return True
+    except OSError:
+        return False
+
+
+# --------------------------------------------------------------------------- #
+# 请求处理
+# --------------------------------------------------------------------------- #
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite number {token} is not allowed")
+
+
+def _parse_and_validate_request(
+    inbox_file: Path,
+    expected_request_id: str,
+    config: AppConfig,
+) -> dict[str, Any]:
+    try:
+        st = os.lstat(inbox_file)
+    except OSError as exc:
+        raise HelperError("BAD_REQUEST_FILE", f"cannot stat inbox file: {exc}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise HelperError("BAD_REQUEST_FILE", "request file must be a regular file")
+    if st.st_size <= 0 or st.st_size > MAX_REQUEST_BYTES:
+        raise HelperError(
+            "BAD_REQUEST_SIZE",
+            f"request size {st.st_size} outside 1..{MAX_REQUEST_BYTES} bytes",
+        )
+    if st.st_uid not in config.allowed_uids:
+        raise HelperError("BAD_REQUEST_OWNER", f"request owner uid={st.st_uid} is not allowed")
+    if st.st_mode & 0o002:
+        raise HelperError("BAD_REQUEST_MODE", "request file must not be world-writable")
+
+    try:
+        raw_text = inbox_file.read_text(encoding="utf-8")
+        payload = json.loads(raw_text, parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise HelperError("BAD_REQUEST_JSON", f"invalid request JSON: {exc}") from None
+
+    if not isinstance(payload, dict):
+        raise HelperError("BAD_REQUEST_SCHEMA", "request payload must be a JSON object")
+    unknown = set(payload) - ALLOWED_REQUEST_KEYS
+    if unknown:
+        raise HelperError(
+            "BAD_REQUEST_SCHEMA",
+            f"unknown request field(s): {', '.join(sorted(unknown))}",
+        )
+    if payload.get("request_id") != expected_request_id:
+        raise HelperError("BAD_REQUEST_SCHEMA", "request_id does not match filename")
+
+    action = payload.get("action")
+    if action not in ALLOWED_ACTIONS:
+        raise HelperError("BAD_REQUEST_SCHEMA", f"invalid action: {action!r}")
+
+    enabled_targets = [name for name, tgt in config.targets.items() if tgt.enabled]
+    if not enabled_targets:
+        raise HelperError("TARGET_DISABLED", "no nginx targets are enabled on this host")
+
+    raw_target = payload.get("target")
+    if action == "list" and raw_target is None:
+        target_name = "normal" if "normal" in enabled_targets else enabled_targets[0]
+    else:
+        if not isinstance(raw_target, str) or not TARGET_NAME_RE.fullmatch(raw_target):
+            raise HelperError("UNKNOWN_TARGET", f"invalid target: {raw_target!r}")
+        if raw_target not in config.targets:
+            raise HelperError(
+                "UNKNOWN_TARGET",
+                f"unknown target {raw_target!r}; available on this host: {', '.join(sorted(enabled_targets))}",
+            )
+        if not config.targets[raw_target].enabled:
+            raise HelperError(
+                "TARGET_DISABLED",
+                f"target {raw_target!r} is disabled on this host; available: {', '.join(sorted(enabled_targets))}",
+            )
+        target_name = raw_target
+
+    actor_oid = _sanitize_single_line(
+        payload.get("actor_oid"), max_chars=MAX_ACTOR_CHARS, field="actor_oid"
+    )
+    reason = _sanitize_single_line(
+        payload.get("reason"), max_chars=MAX_REASON_CHARS, field="reason"
+    )
+
+    if action == "list":
+        if payload.get("ip") is not None:
+            raise HelperError("BAD_REQUEST_SCHEMA", "list action must not include ip")
+        norm_ip = None
+    elif action == "remove":
+        # 解封只校验单 IP 语法：保护名单与内网地址不构成拒绝理由，否则事后
+        # 加入 protected_ips 的地址会被永久钉死在 deny 列表里。
+        norm_ip = normalize_single_ip(payload.get("ip"))
+    else:
+        norm_ip = validate_ban_ip(payload.get("ip"), config.protected_nets)
+
+    return {
+        "request_id": expected_request_id,
+        "action": action,
+        "target": target_name,
+        "available_targets": sorted(enabled_targets),
+        "ip": norm_ip,
+        "reason": reason,
+        "actor_oid": actor_oid,
+    }
+
+
+def _execute_request(req: dict[str, Any], config: AppConfig) -> dict[str, Any]:
+    target = config.targets[req["target"]]
+    config.lock_dir.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        os.chmod(config.lock_dir, 0o700)
+    lock_path = config.lock_dir / f"{target.name}.lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        include_ok = _check_include_present(target)
+
+        if req["action"] == "list":
+            entries, _ = _parse_deny_file(target.deny_file)
+            ordered = sorted(
+                entries,
+                key=lambda ip_str: (
+                    ipaddress.ip_address(ip_str).version,
+                    int(ipaddress.ip_address(ip_str)),
+                ),
+            )
+            return {
+                "request_id": req["request_id"],
+                "status": "ok",
+                "action": "list",
+                "target": target.name,
+                "available_targets": req["available_targets"],
+                "entries": [
+                    {
+                        "ip": ip_str,
+                        "reason": entries[ip_str].get("reason", ""),
+                        "added_at": entries[ip_str].get("added_at", ""),
+                    }
+                    for ip_str in ordered
+                ],
+                "count": len(ordered),
+                "include_configured": include_ok,
+            }
+
+        if target.require_include and not include_ok:
+            raise HelperError(
+                "INCLUDE_MISSING",
+                f"target {target.name!r} deny_file is not included in nginx configuration; refuse to apply silent no-op ban",
+            )
+
+        if req["action"] == "add" and not config.protected_ips_ready:
+            raise HelperError(
+                "PROTECTED_IPS_UNCONFIGURED",
+                (
+                    "refusing to enable ip bans: global.protected_ips has no non-loopback/"
+                    "non-private address; add the host public IP, upstream and admin egress "
+                    "first to avoid self-lock"
+                ),
+            )
+
+        entries, orig_bytes = _parse_deny_file(target.deny_file)
+        ip_str = req["ip"]
+
+        if req["action"] == "add":
+            if ip_str in entries:
+                return {
+                    "request_id": req["request_id"],
+                    "status": "ok",
+                    "action": "add",
+                    "target": target.name,
+                    "ip": ip_str,
+                    "changed": False,
+                    "already_banned": True,
+                    "count": len(entries),
+                }
+            if len(entries) >= config.max_entries:
+                raise HelperError(
+                    "MAX_ENTRIES_EXCEEDED",
+                    f"deny list reached max_entries={config.max_entries}",
+                )
+            entries[ip_str] = {
+                "added_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "actor_oid": req["actor_oid"],
+                "reason": req["reason"],
+            }
+        else:  # remove
+            if ip_str not in entries:
+                return {
+                    "request_id": req["request_id"],
+                    "status": "ok",
+                    "action": "remove",
+                    "target": target.name,
+                    "ip": ip_str,
+                    "changed": False,
+                    "not_found": True,
+                    "count": len(entries),
+                }
+            del entries[ip_str]
+
+        new_bytes = _render_deny_file(target.name, entries)
+        _atomic_write_bytes(target.deny_file, new_bytes, mode=0o644)
+
+        test_rc, test_out = _run_cmd(target.test_cmd, target.cmd_timeout)
+        if test_rc != 0:
+            _journal_output(req["request_id"], "nginx -t output", test_out)
+            disk_ok = _rollback_deny_file(target.deny_file, orig_bytes)
+            raise HelperError(
+                "NGINX_TEST_FAILED",
+                (
+                    f"nginx config test failed (exit={test_rc}); deny_file rolled back, "
+                    "runtime unchanged (reload not attempted)"
+                    if disk_ok
+                    else f"nginx config test failed (exit={test_rc}); deny_file ROLLBACK FAILED - manual repair required"
+                ),
+                details={
+                    "test_exit": test_rc,
+                    "disk_rollback": "restored" if disk_ok else "failed",
+                    "runtime_state": "unchanged",
+                },
+            )
+
+        reload_rc, reload_out = _run_cmd(target.reload_cmd, target.cmd_timeout)
+        if reload_rc != 0:
+            _journal_output(req["request_id"], "nginx reload output", reload_out)
+            disk_ok = _rollback_deny_file(target.deny_file, orig_bytes)
+            rollback_test_rc = -1
+            if disk_ok:
+                # 回滚后重新 nginx -t：确认磁盘配置至少是自洽的，再把「磁盘已恢复」
+                # 与「运行态是否仍是新配置」分开报告，不谎报完全恢复。
+                rollback_test_rc, rollback_test_out = _run_cmd(
+                    target.test_cmd, target.cmd_timeout
+                )
+                _journal_output(req["request_id"], "rollback nginx -t output", rollback_test_out)
+
+            details: dict[str, Any] = {
+                "reload_exit": reload_rc,
+                "disk_rollback": "restored" if disk_ok else "failed",
+                "rollback_test_exit": rollback_test_rc,
+                "runtime_state": "unknown",
+            }
+            if not disk_ok:
+                raise HelperError(
+                    "ROLLBACK_FAILED",
+                    (
+                        f"nginx reload failed (exit={reload_rc}) and deny_file rollback failed; "
+                        "disk and running state both require manual repair"
+                    ),
+                    details=details,
+                )
+            if rollback_test_rc != 0:
+                raise HelperError(
+                    "ROLLBACK_TEST_FAILED",
+                    (
+                        f"nginx reload failed (exit={reload_rc}); deny_file bytes restored but "
+                        "nginx -t still fails after rollback - manual repair required"
+                    ),
+                    details=details,
+                )
+            raise HelperError(
+                "NGINX_RELOAD_FAILED",
+                (
+                    f"nginx reload failed (exit={reload_rc}); deny_file rolled back and nginx -t "
+                    "passes on disk, but running config may still be the new one (runtime state "
+                    "unconfirmed)"
+                ),
+                details=details,
+            )
+
+        return {
+            "request_id": req["request_id"],
+            "status": "ok",
+            "action": req["action"],
+            "target": target.name,
+            "ip": ip_str,
+            "changed": True,
+            "count": len(entries),
+        }
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def _write_result(config: AppConfig, request_id: str, payload: dict[str, Any]) -> None:
+    try:
+        res_st = os.lstat(config.results_dir)
+    except OSError as exc:
+        raise HelperError("STATE_DIR_ERROR", f"results_dir unavailable: {exc}") from None
+    if stat.S_ISLNK(res_st.st_mode) or not stat.S_ISDIR(res_st.st_mode):
+        raise HelperError("STATE_DIR_ERROR", "results_dir must be a real directory")
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    _atomic_write_bytes(
+        config.results_dir / f"{request_id}.json",
+        data,
+        mode=0o640,
+        group_gid=res_st.st_gid,
+    )
+
+
+def _prune_old_results(config: AppConfig) -> None:
+    now = time.time()
+    removed = 0
+    try:
+        with os.scandir(config.results_dir) as it:
+            for entry in it:
+                if removed >= 100:
+                    break
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                    if now - st.st_mtime > RESULT_RETENTION_SECONDS:
+                        Path(entry.path).unlink(missing_ok=True)
+                        removed += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+
+def _persist_result(config: AppConfig, request_id: str, payload: dict[str, Any]) -> bool:
+    """写 result；失败绝不让调用方删除 inbox（保留请求以便重试）。"""
+    try:
+        _write_result(config, request_id, payload)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 任何写失败都要保住 inbox
+        print(
+            f"[{request_id}] failed to persist nginx-ip-ban result, inbox retained: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return False
+
+
+def _remove_inbox(inbox_file: Path) -> None:
+    try:
+        inbox_file.unlink(missing_ok=True)
+    except OSError as exc:
+        print(
+            f"failed to remove processed inbox file {inbox_file.name}: {exc}",
+            file=sys.stderr,
+        )
+
+
+def process_single_file(inbox_file: Path, request_id: str, config: AppConfig) -> bool:
+    """处理单个 inbox 请求。
+
+    只有 result 成功落盘后才删除 inbox 文件：反过来的顺序会在 result 写失败时
+    丢掉「deny 已改」的唯一线索。add / remove 均幂等，因此重试是安全的。
+    """
+    try:
+        req = _parse_and_validate_request(inbox_file, request_id, config)
+        result = _execute_request(req, config)
+    except HelperError as exc:
+        err_payload: dict[str, Any] = {
+            "request_id": request_id,
+            "status": "failed",
+            "error_code": exc.code,
+            "error": exc.message,
+        }
+        if exc.details:
+            err_payload.update(exc.details)
+        if _persist_result(config, request_id, err_payload):
+            _remove_inbox(inbox_file)
+        return False
+    except Exception as exc:  # noqa: BLE001
+        payload = {
+            "request_id": request_id,
+            "status": "failed",
+            "error_code": "INTERNAL_ERROR",
+            "error": f"helper failed: {type(exc).__name__}",
+        }
+        if _persist_result(config, request_id, payload):
+            _remove_inbox(inbox_file)
+        return False
+
+    if _persist_result(config, request_id, result):
+        _remove_inbox(inbox_file)
+        return True
+    return False
+
+
+def process_inbox(config: AppConfig) -> int:
+    try:
+        inbox_st = os.lstat(config.inbox_dir)
+    except OSError as exc:
+        raise HelperError("STATE_DIR_ERROR", f"inbox_dir unavailable: {exc}") from None
+    if stat.S_ISLNK(inbox_st.st_mode) or not stat.S_ISDIR(inbox_st.st_mode):
+        raise HelperError("STATE_DIR_ERROR", "inbox_dir must be a real directory")
+
+    # 若恰好撞上原子写窗口（仅有 .tmp 文件），短暂等待 os.replace 完成。
+    for _ in range(3):
+        entries = list(os.scandir(config.inbox_dir))
+        has_valid = any(REQUEST_FILE_RE.fullmatch(e.name) for e in entries)
+        has_recent_tmp = any(e.name.startswith(".") for e in entries)
+        if has_valid or not has_recent_tmp:
+            break
+        time.sleep(0.05)
+
+    now = time.time()
+    candidates: list[tuple[float, str, Path, str]] = []
+    for entry in os.scandir(config.inbox_dir):
+        path = Path(entry.path)
+        if entry.name.startswith("."):
+            try:
+                st = entry.stat(follow_symlinks=False)
+                if now - st.st_mtime >= STALE_TMP_SECONDS:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+
+        match = REQUEST_FILE_RE.fullmatch(entry.name)
+        if not match:
+            # 清理异常残留文件，避免 systemd DirectoryNotEmpty 死循环触发。
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    continue
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+
+        try:
+            mtime = entry.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            mtime = 0.0
+        candidates.append((mtime, entry.name, path, match.group(1)))
+
+    candidates.sort()
+    processed = 0
+    pending = candidates
+    # 有界重试：绝大多数 result 写失败是瞬时 IO 问题；重试仍失败则保留 inbox 并
+    # 在 journal 里点名，由运维修复后手工 `systemctl start zvp5-nginx-ip-ban.service`。
+    for attempt in range(WRITE_RETRY_ATTEMPTS):
+        if not pending:
+            break
+        if attempt:
+            time.sleep(WRITE_RETRY_DELAY_SECONDS)
+        still_pending: list[tuple[float, str, Path, str]] = []
+        for item in pending:
+            path = item[2]
+            if not path.exists():
+                continue
+            process_single_file(path, item[3], config)
+            processed += 1
+            if path.exists():
+                still_pending.append(item)
+        pending = still_pending
+
+    if pending:
+        print(
+            "error: nginx-ip-ban run NOT fully successful; result could not be persisted for "
+            + ", ".join(item[3] for item in pending)
+            + " - inbox retained. Fix state dir/tmpfiles, then run: "
+            "systemctl reset-failed zvp5-nginx-ip-ban.service && "
+            "systemctl start zvp5-nginx-ip-ban.service",
+            file=sys.stderr,
+        )
+
+    _prune_old_results(config)
+    return processed
+
+
+def _pending_request_ids(config: AppConfig) -> list[str]:
+    try:
+        names = [entry.name for entry in os.scandir(config.inbox_dir)]
+    except OSError:
+        return []
+    ids = [
+        match.group(1)
+        for name in names
+        if (match := REQUEST_FILE_RE.fullmatch(name)) is not None
+    ]
+    return sorted(ids)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ZVP5 restricted Nginx IP ban helper")
+    parser.add_argument(
+        "--config",
+        default=os.environ.get("ZVP5_NGINX_IP_BAN_CONFIG", DEFAULT_CONFIG_PATH),
+        help="Path to root-owned TOML config",
+    )
+    parser.add_argument(
+        "--process-inbox",
+        action="store_true",
+        help="Process all queued requests in inbox directory (default)",
+    )
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="Validate configuration and print non-sensitive target summary",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        config = load_config(Path(args.config))
+        if args.check_config:
+            summary = {
+                name: {
+                    "enabled": tgt.enabled,
+                    "include_configured": _check_include_present(tgt),
+                    "require_include": tgt.require_include,
+                    "cmd_timeout_seconds": tgt.cmd_timeout,
+                }
+                for name, tgt in sorted(config.targets.items())
+            }
+            print(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "protected_ips_ready": config.protected_ips_ready,
+                        "targets": summary,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+        # 合并「结果写失败重试」与「处理快照后新到的请求」：最多两轮，仍非空才
+        # 判定为异常并以非零退出（journal 里已有逐请求明细）。
+        pending: list[str] = []
+        for _ in range(2):
+            process_inbox(config)
+            pending = _pending_request_ids(config)
+            if not pending:
+                return 0
+            time.sleep(0.2)
+        print(
+            "error: nginx-ip-ban exits non-zero because inbox still has pending "
+            f"request(s): {', '.join(pending)}; fix the cause, then run: "
+            "systemctl reset-failed zvp5-nginx-ip-ban.service && "
+            "systemctl start zvp5-nginx-ip-ban.service",
+            file=sys.stderr,
+        )
+        return 1
+    except HelperError as exc:
+        print(f"error[{exc.code}]: {exc.message}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        if exc.errno == errno.EACCES:
+            print(f"permission denied: {exc}", file=sys.stderr)
+            return 1
+        raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

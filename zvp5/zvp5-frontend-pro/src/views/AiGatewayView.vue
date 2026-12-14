@@ -843,7 +843,7 @@ watch(activeTab, ensureTab, { immediate: true })
 </script>
 
 <template>
-  <div class="ai-gateway">
+  <div class="ai-gateway" :class="{ 'ai-gateway--chat': activeTab === 'chat' }">
     <div class="ai-gateway__container">
       <header class="ai-gateway__header surface-enter" style="--i: 0">
         <button type="button" class="ai-gateway__back" aria-label="返回" @click="goBack">
@@ -859,7 +859,10 @@ watch(activeTab, ensureTab, { immediate: true })
         </button>
         <div class="ai-gateway__heading">
           <h1 class="ai-gateway__title">AI 网关</h1>
-          <p class="ai-gateway__subtitle">只读管理控制台 · 密钥、模型、额度与调用观测</p>
+          <p class="ai-gateway__subtitle">
+            <span class="ai-gateway__subtitle--desktop">只读管理控制台 · 密钥、模型、额度与调用观测</span>
+            <span class="ai-gateway__subtitle--mobile">只读控制台 · 密钥、模型、额度与调用</span>
+          </p>
         </div>
         <div class="ai-gateway__header-status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
@@ -881,7 +884,7 @@ watch(activeTab, ensureTab, { immediate: true })
           <div :key="activeTab" class="ai-gateway__panel">
             <!-- 对话 -->
             <template v-if="activeTab === 'chat'">
-              <section class="panel">
+              <section class="panel panel--chat">
                 <div class="panel__header">
                   <div>
                     <h2 class="panel__title">AI 对话</h2>
@@ -2016,12 +2019,32 @@ watch(activeTab, ensureTab, { immediate: true })
   margin: 0 auto;
 }
 
+.ai-gateway--chat {
+  padding: var(--space-5) clamp(20px, 3vw, 48px) var(--space-6);
+}
+
+.ai-gateway--chat .ai-gateway__container {
+  max-width: min(1600px, 100%);
+}
+
+.ai-gateway--chat .ai-gateway__header {
+  margin-bottom: var(--space-4);
+}
+
+.ai-gateway--chat .ai-gateway__tabs {
+  margin-bottom: var(--space-3);
+}
+
 .ai-gateway__header {
   display: flex;
   align-items: flex-start;
   gap: var(--space-4);
   margin-bottom: var(--space-6);
   flex-wrap: wrap;
+}
+
+.ai-gateway__subtitle--mobile {
+  display: none;
 }
 
 .ai-gateway__back {
@@ -2131,8 +2154,18 @@ watch(activeTab, ensureTab, { immediate: true })
 }
 
 .ai-gateway__tabs {
+  position: relative;
   margin-bottom: var(--space-4);
   min-width: 0;
+}
+
+.ai-gateway__tabs :deep(.animated-tabs) {
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 5px;
+}
+
+.ai-gateway__tabs :deep(.animated-tabs__tab) {
+  scroll-snap-align: center;
 }
 
 .ai-gateway__content {
@@ -2176,6 +2209,17 @@ watch(activeTab, ensureTab, { immediate: true })
 .panel > * {
   position: relative;
   z-index: 1;
+}
+
+.panel--chat {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  min-height: 0;
+}
+
+.panel--chat .panel__header {
+  margin-bottom: var(--space-3);
 }
 
 .panel__header {
@@ -2865,9 +2909,57 @@ watch(activeTab, ensureTab, { immediate: true })
   transform: translateX(-2rem);
 }
 
+@media (max-height: 700px) and (min-width: 769px) {
+  .ai-gateway.ai-gateway--chat {
+    padding-top: var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+
+  .ai-gateway--chat .ai-gateway__header {
+    margin-bottom: var(--space-2);
+  }
+
+  .ai-gateway--chat .ai-gateway__tabs {
+    margin-bottom: var(--space-2);
+  }
+}
+
+@media (max-width: 768px) {
+  .ai-gateway.ai-gateway--chat {
+    padding: var(--space-3) var(--space-3) calc(var(--space-5) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .panel.panel--chat {
+    padding: var(--space-3);
+    overflow: visible;
+  }
+}
+
 @media (max-width: 640px) {
   .ai-gateway {
     padding: var(--space-5) var(--space-4) var(--space-9);
+  }
+
+  .ai-gateway__subtitle--desktop {
+    display: none;
+  }
+
+  .ai-gateway__subtitle--mobile {
+    display: inline;
+    text-wrap: balance;
+  }
+
+  /* tabs 横向滚动是既有能力；右侧渐隐提示还能继续滑，不隐藏任何 tab */
+  .ai-gateway__tabs::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 20px;
+    border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+    background: linear-gradient(90deg, rgba(245, 245, 247, 0), rgba(245, 245, 247, 0.92));
+    pointer-events: none;
   }
 
   .ai-gateway__title {

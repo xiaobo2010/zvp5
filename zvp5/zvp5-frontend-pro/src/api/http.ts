@@ -12,12 +12,14 @@ export const API_BASE = (
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly requestId: string | null
 
-  constructor(message: string, status: number, code = '') {
+  constructor(message: string, status: number, code = '', requestId: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.requestId = requestId
   }
 }
 
@@ -124,16 +126,18 @@ async function requestRaw(path: string, init: RequestInit = {}): Promise<{ paylo
   }
 
   if (!response.ok) {
+    const requestId = response.headers.get('X-AI-Request-Id')
     if (response.status === 401) {
       if (value && headers.get('Authorization') === `Bearer ${value}` && authToken() === value) {
         localStorage.removeItem('token')
       }
-      throw new ApiError('登录状态已失效，请重新登录。', 401, 'UNAUTHORIZED')
+      throw new ApiError('登录状态已失效，请重新登录。', 401, 'UNAUTHORIZED', requestId)
     }
     throw new ApiError(
       errorMessage(payload, `请求失败（${response.status}）`),
       response.status,
-      errorCode(payload)
+      errorCode(payload),
+      requestId
     )
   }
 

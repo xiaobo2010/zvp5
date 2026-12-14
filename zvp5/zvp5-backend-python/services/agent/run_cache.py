@@ -36,8 +36,13 @@ TERMINAL_TTL = 30.0
 #: 进程内条目上限。轮询窗口里同时关注的 run 只有个位数，64 是给并发留的余量。
 MAX_ENTRIES = 64
 
+#: run 级临时选路元信息（不落数据库新列，单 worker 内存态，供列表/详情/事件流透出）。
+MAX_META = 256
+_UNSET = object()
+
 #: 顺序 = LRU 顺序：队首最旧（下一个淘汰），队尾最新（刚写入或刚命中）。
 _entries: OrderedDict[str, dict] = OrderedDict()
+_provider_meta: OrderedDict[str, dict[str, str | None]] = OrderedDict()
 _hits = 0
 _misses = 0
 _evictions = 0
@@ -136,10 +141,56 @@ def append_event(run_id: str, event: Mapping[str, Any]) -> None:
     entry["events"].append({field: event.get(field) for field in EVENT_KEYS})
 
 
+def set_provider_meta(
+    run_id: str,
+    *,
+    requested_provider: Any = _UNSET,
+    provider: Any = _UNSET,
+    model: Any = _UNSET,
+) -> None:
+    """记录本次 run 的 provider 选择与实际命中 provider（不修改已有未传入字段）。"""
+    key = str(run_id)
+    if not key:
+        return
+    current = dict(_provider_meta.get(key) or {})
+    if requested_provider is not _UNSET:
+        current["requested_provider"] = (
+            str(requested_provider).strip() or None
+            if requested_provider is not None
+            else None
+        )
+    if provider is not _UNSET:
+        current["provider"] = (
+            str(provider).strip() or None if provider is not None else None
+        )
+    if model is not _UNSET:
+        current["model"] = str(model).strip() or None if model is not None else None
+    _provider_meta.pop(key, None)
+    _provider_meta[key] = current
+    while len(_provider_meta) > MAX_META:
+        _provider_meta.popitem(last=False)
+
+
+def get_provider_meta(run_id: str) -> dict[str, str | None]:
+    """读取本次 run 的 provider 选择与实际使用的 provider。"""
+    key = str(run_id)
+    entry = _provider_meta.get(key)
+    if entry is None:
+        return {}
+    _provider_meta.move_to_end(key)
+    return dict(entry)
+
+
+def clear_provider_meta(run_id: str) -> None:
+    """清理未入队成功的 run 元信息。"""
+    _provider_meta.pop(str(run_id), None)
+
+
 def reset() -> None:
     """清空全部状态（**只给测试**）。"""
     global _hits, _misses, _evictions
     _entries.clear()
+    _provider_meta.clear()
     _hits = 0
     _misses = 0
     _evictions = 0
@@ -160,11 +211,15 @@ __all__ = [
     "DEFAULT_TTL",
     "EVENT_KEYS",
     "MAX_ENTRIES",
+    "MAX_META",
     "TERMINAL_TTL",
     "append_event",
+    "clear_provider_meta",
     "get",
+    "get_provider_meta",
     "invalidate",
     "put",
     "reset",
+    "set_provider_meta",
     "stats",
 ]

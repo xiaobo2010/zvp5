@@ -1965,3 +1965,72 @@ async def test_rejection_marks_warned_when_a_warning_was_issued(env, monkeypatch
 
     assert env.prompt_audit.rows[0]["refused"] == 1
     assert env.prompt_audit.rows[0]["warned"] == 1
+
+
+# ---------------------------------------------------------------------------
+# provider 锁标记的编码契约（``services/agent/run_lock.py``）
+# ---------------------------------------------------------------------------
+
+
+def test_run_lock_encode_decode_roundtrip_and_strictness() -> None:
+    """编码只产出规范名；解码对「有前缀但非法」必须 fail-closed。
+
+    损坏不是「没有锁」：调用方据此拒绝执行（``AI_RUN_PROVIDER_LOCK_INVALID``），
+    所以这里把两条边界钉死——纯模型名不标记，坏后缀一定标记且 provider 为空。
+    """
+    from services.agent import run_lock
+
+    assert run_lock.encode("OpenAI") == "lock:openai"
+    assert run_lock.encode(" OpenAI ") == "lock:openai"
+    decoded = run_lock.decode("lock:openai")
+    assert decoded.marked is True
+    assert decoded.provider == "openai"
+    assert decoded.corrupt is False
+    assert len(run_lock.encode("a" * 64)) < run_lock.MAX_LENGTH
+
+    for bad in ("lock:", "lock: ", "lock:OpenAI", "lock:bad name", "lock:" + "a" * 65):
+        mark = run_lock.decode(bad)
+        assert mark.marked is True, bad
+        assert mark.provider is None, bad
+        assert mark.corrupt is True, bad
+
+    for plain in (None, "", "   ", "gpt-4o-mini", "siliconflow/glm-4", 42):
+        assert run_lock.decode(plain).marked is False
+        assert run_lock.is_reserved(plain) is False
+
+    with pytest.raises(ValueError):
+        run_lock.encode("bad name")
+    with pytest.raises(ValueError):
+        run_lock.encode("")
+
+
+def test_run_lock_drops_reserved_prefix_from_auto_model_records() -> None:
+    """自动 run 的模型记录：任何保留前缀都不写（大小写、损坏形态一视同仁）。
+
+    该列不参与执行，所以「不记录」是唯一既不误判成锁、又不打断自动执行的做法。
+    """
+    from services.agent import run_lock
+
+    for reserved in ("lock:openai", "LOCK:openai", " Lock:openai ", "lock:", "lock:bad name"):
+        assert run_lock.is_reserved(reserved) is True
+        assert run_lock.stored_model(reserved) is None
+
+    assert run_lock.stored_model("siliconflow/glm-4") == "siliconflow/glm-4"
+    assert run_lock.stored_model("  glm-4  ") == "glm-4"
+    assert run_lock.stored_model(None) is None
+    assert run_lock.stored_model("") is None
+
+
+def test_run_view_hides_a_corrupt_lock_and_does_not_invent_requested_provider() -> None:
+    """损坏标记：`provider_locked=True` 但 `requested_provider` 不拿内存值凑数。"""
+    run_cache.set_provider_meta("run-corrupt", requested_provider="openai", provider="openai")
+
+    view = run_queue.run_view(
+        {"_id": "run-corrupt", "model": "lock:bad name", "status": "failed"}
+    )
+
+    assert view["provider_locked"] is True
+    assert view["requested_provider"] is None
+    assert view["model"] is None
+    # 实际命中仍来自 run_cache：它是「发生了什么的快照」，不是约束。
+    assert view["provider"] == "openai"

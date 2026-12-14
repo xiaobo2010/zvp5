@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import AiChatUnlockDialog from '@/components/AiChatUnlockDialog.vue'
+import AiProposalCardItem from '@/components/AiProposalCardItem.vue'
+import AiProposalConfirmDialog from '@/components/AiProposalConfirmDialog.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   cancelRun,
+  confirmProposal,
   createConversation,
   fetchActiveRuns,
+  fetchPendingProposals,
   fetchRunDetail,
   getConversation,
   listConversations,
   listMessages,
   listModels,
+  rejectProposal,
   submitRun,
   type AiConversation,
   type AiMessage,
@@ -20,7 +25,28 @@ import {
   type AiRunDetail,
   type AiRunSubmitResult
 } from '@/api/ai-chat'
+import { currentUserId, isAdmin } from '@/api/permissions'
+import {
+  extractProviders,
+  filterModelsByProvider,
+  readSavedProvider,
+  reconcileSavedProvider,
+  resolveModelForProvider,
+  resolveProAiErrorCopy,
+  resolveProviderModel,
+  writeSavedProvider
+} from '@/api/ai-provider'
+import {
+  classifyProposalFailure,
+  markDualAuthCached,
+  normalizeProProposals,
+  proposalMinutesLeft,
+  withUnlockRetry,
+  type ProProposalCard
+} from '@/api/ai-proposals'
 import { ApiError } from '@/api/http'
+import { decideHistoryScroll, isNearBottom, resolveScrollStick } from '@/utils/scroll'
+import { renderMarkdown } from '@/utils/markdown'
 
 /* -------------------------------------------------------------------------- */
 /* Constants                                                                  */
@@ -52,7 +78,18 @@ const models = ref<AiModel[]>([])
 const modelsLoading = ref(false)
 const modelsError = ref('')
 
+const adminUser = computed(() => isAdmin())
+const selectedProvider = ref('')
+const providerNotice = ref('')
 const selectedModel = ref('')
+
+watch(
+  [adminUser, () => currentUserId()],
+  ([admin, uid]) => {
+    selectedProvider.value = admin ? readSavedProvider(uid) : ''
+  },
+  { immediate: true }
+)
 
 /* Persisted sessions ------------------------------------------------------ */
 
@@ -78,12 +115,33 @@ const pendingUser = ref('')
 const pendingUserOid = ref('')
 const activeRun = ref<AiRun | null>(null)
 const runError = ref('')
-const pendingProposalCount = ref(0)
+const runProposals = ref<ProProposalCard[]>([])
+const pendingProposals = ref<ProProposalCard[]>([])
+const pendingProposalsLoading = ref(false)
+const pendingProposalsError = ref('')
+const pendingProposalsOpen = ref(false)
+const proposalNow = ref(Date.now())
 /** True while checking for an active run after selecting a conversation. */
 const resuming = ref(false)
 
 const unlockDialog = ref<InstanceType<typeof AiChatUnlockDialog>>()
+const proposalConfirmDialog = ref<InstanceType<typeof AiProposalConfirmDialog>>()
 const listRef = ref<HTMLElement>()
+const drawerRef = ref<HTMLElement>()
+const mobileSessionsOpen = ref(false)
+const lastFailedPrompt = ref('')
+const lastFailedClientMsgId = ref('')
+
+/* Scroll follow ----------------------------------------------------------- */
+
+/** 用户是否贴着底部；上滑阅读时暂停自动滚动。 */
+const stickToBottom = ref(true)
+/** 暂停跟随后又来了多少条新消息。 */
+const newMessagesBelow = ref(0)
+let previousBodyOverflow = ''
+let drawerReturnFocus: HTMLElement | null = null
+let programmaticScroll = false
+let programmaticScrollTimer: ReturnType<typeof setTimeout> | null = null
 
 /* Async guards ------------------------------------------------------------ */
 
@@ -103,12 +161,46 @@ let pollAfterRound = 0
 let pollMessageSeq = 0
 let pollFastTicks = 0
 let pollFailures = 0
+let proposalTickTimer: ReturnType<typeof setInterval> | null = null
 
 /* -------------------------------------------------------------------------- */
 /* Computed                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const hasModels = computed(() => models.value.length > 0)
+const providerOptions = computed(() => extractProviders(models.value))
+const filteredModels = computed(() =>
+  filterModelsByProvider(models.value, adminUser.value ? selectedProvider.value : '')
+)
+const hasModels = computed(() => filteredModels.value.length > 0)
+const providerResolution = computed(() => {
+  if (!adminUser.value || !selectedProvider.value || !activeOid.value || !activeConversation.value?.model) {
+    return null
+  }
+  return resolveProviderModel(
+    activeConversation.value.model,
+    selectedProvider.value,
+    models.value
+  )
+})
+const providerMismatchNotice = computed(() => {
+  const resolution = providerResolution.value
+  if (!resolution || resolution.conflict !== 'mismatch') return ''
+  return `当前会话模型「${activeConversation.value?.model ?? ''}」在所选服务商「${selectedProvider.value}」下没有同名模型；请切回自动/匹配服务商，或新建会话后再发送。`
+})
+const providerReResolveNotice = computed(() => {
+  const resolution = providerResolution.value
+  if (!resolution || resolution.conflict !== 'compatible' || !resolution.reResolved) return ''
+  return `发送时将按裸名「${resolution.bareModel}」使用所选服务商「${selectedProvider.value}」的同名模型（${resolution.targetModelId}）。`
+})
+const activePendingCount = computed(
+  () =>
+    pendingProposals.value.filter((item) => item.state === 'pending').length +
+    runProposals.value.filter(
+      (item) =>
+        item.state === 'pending' &&
+        !pendingProposals.value.some((pending) => pending.oid === item.oid)
+    ).length
+)
 const runActive = computed(() => {
   const run = activeRun.value
   return run !== null && ACTIVE_RUN_STATUSES.has(run.status)
@@ -122,7 +214,8 @@ const canSend = computed(() =>
       !runActive.value &&
       !resuming.value &&
       !historyLoading.value &&
-      !sessionIsLegacyChat.value
+      !sessionIsLegacyChat.value &&
+      !providerMismatchNotice.value
   )
 )
 const isEmpty = computed(
@@ -196,51 +289,111 @@ function historyRoleClass(message: AiMessage): string {
   return 'tool'
 }
 
+function renderAssistantMarkdown(content: string): string {
+  return renderMarkdown(content)
+}
+
+function openedDrawerFocusable(): HTMLElement[] {
+  const root = drawerRef.value
+  if (!root) return []
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((item) => item.getClientRects().length > 0 || item === document.activeElement)
+}
+
+function lockBodyScroll() {
+  previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+}
+
+function unlockBodyScroll() {
+  document.body.style.overflow = previousBodyOverflow
+}
+
+function openMobileSessions() {
+  if (mobileSessionsOpen.value) return
+  drawerReturnFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  mobileSessionsOpen.value = true
+  void nextTick(() => {
+    const items = openedDrawerFocusable()
+    const target =
+      drawerRef.value?.querySelector<HTMLElement>('.session-item.is-active') ?? items[0]
+    target?.focus()
+  })
+}
+
+function closeMobileSessions(restoreFocus = true) {
+  if (!mobileSessionsOpen.value) return
+  mobileSessionsOpen.value = false
+  if (restoreFocus) {
+    const target = drawerReturnFocus
+    drawerReturnFocus = null
+    void nextTick(() => target?.focus())
+  }
+}
+
+function handleDrawerKeydown(event: KeyboardEvent) {
+  if (!mobileSessionsOpen.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeMobileSessions()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const items = openedDrawerFocusable()
+  if (!items.length) return
+  const first = items[0]!
+  const last = items[items.length - 1]!
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !drawerRef.value?.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !drawerRef.value?.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobileSessionsOpen.value) {
+    closeMobileSessions()
+  }
+}
+
+watch(mobileSessionsOpen, (open) => {
+  if (open) lockBodyScroll()
+  else unlockBodyScroll()
+})
+
+let desktopMediaQuery: MediaQueryList | null = null
+
+function handleDesktopViewportChange(event: MediaQueryListEvent) {
+  // 抽屉只属于移动布局；转成桌面后必须关闭并归还 body 滚动。
+  if (event.matches && mobileSessionsOpen.value) {
+    closeMobileSessions(false)
+  }
+}
+
 /** Friendly copy for a status/code from either the envelope or OpenAI face. */
 function errorText(reason: unknown, fallback: string): string {
   if (reason instanceof TypeError) return '网络连接失败，请稍后重试。'
   if (reason instanceof ApiError) {
-    switch (reason.code) {
-      case 'AI_RUN_CONFLICT':
-        return '这个会话或当前账号已有进行中的执行，请先等待或停止。'
-      case 'AI_CONVERSATION_MODE_MISMATCH':
-        return '历史 chat 会话不能继续发送。'
-      case 'AI_AGENT_UNLOCK_REQUIRED':
-        return '发送前需要解锁智能体权限（账号密码，30 分钟有效）。'
-      case 'AI_AGENT_UNLOCK_FAILED':
-        return '密码不正确。'
-      case 'AI_AGENT_UNLOCK_LOCKED':
-        return '连续验证失败次数过多，请 10 分钟后再试。'
-      case 'AI_SAFETY_REJECTED':
-        return '这条消息未通过内容安全审核。'
-      case 'AI_FORBIDDEN':
-        return '当前账号没有智能体权限。'
-      case 'AI_RUN_NOT_FOUND':
-        return '这次执行记录已不存在，可能已过期。'
-      case 'AI_RUN_NOT_CANCELLABLE':
-        return '这次执行已经结束，无需停止。'
-      case 'AI_CONVERSATION_NOT_FOUND':
-        return '会话不存在，或该接口在当前服务端不可用。'
-      case 'AI_UPSTREAM_ERROR':
-        return '上游模型暂时不可用，请稍后重试。'
-      default:
-        break
-    }
-    if (reason.status === 401) return '登录状态已失效，请重新登录。'
-    if (reason.status === 403) return '当前账号没有执行权限。'
-    if (reason.status === 429) return '请求过于频繁，请稍后再试。'
-    if (reason.status === 503) return '服务暂不可用，请稍后重试。'
-    return reason.message || fallback
+    const copy = resolveProAiErrorCopy(reason.code, reason.message || fallback, reason.status)
+    const suffix = reason.requestId ? `（请求编号 ${reason.requestId}）` : ''
+    return `${copy.title}：${copy.hint}${suffix}`
   }
   if (reason && typeof reason === 'object' && 'message' in reason) {
-    const record = reason as { message?: unknown; status?: unknown; code?: unknown }
+    const record = reason as { message?: unknown; status?: unknown; code?: unknown; requestId?: unknown }
     const code = typeof record.code === 'string' ? record.code : ''
     const status = typeof record.status === 'number' ? record.status : 0
-    if (code === 'AI_FORBIDDEN' || status === 403) return '当前账号没有 AI 对话权限。'
-    if (code === 'AI_UNAUTHORIZED' || status === 401) return '登录状态已失效，请重新登录。'
-    if (status === 503) return '服务暂不可用，请稍后重试。'
     const message = String(record.message ?? '')
-    if (message) return message
+    const copy = resolveProAiErrorCopy(code, message || fallback, status)
+    const requestId = typeof record.requestId === 'string' ? record.requestId : ''
+    const suffix = requestId ? `（请求编号 ${requestId}）` : ''
+    return `${copy.title}：${copy.hint}${suffix}`
   }
   return fallback
 }
@@ -280,19 +433,31 @@ function appendMessages(incoming: AiMessage[]): number {
 async function loadModels() {
   modelsLoading.value = true
   modelsError.value = ''
+  providerNotice.value = ''
   try {
     const result = await listModels()
     const list = Array.isArray(result?.data) ? result.data : []
     models.value = list
-    if (
-      list.length > 0 &&
-      (!selectedModel.value || !list.some((item) => item.id === selectedModel.value))
-    ) {
-      selectedModel.value = list[0]!.id
+    if (adminUser.value && selectedProvider.value) {
+      const reconciled = reconcileSavedProvider(selectedProvider.value, extractProviders(list))
+      if (reconciled.fellBack) {
+        selectedProvider.value = ''
+        writeSavedProvider(currentUserId(), '')
+        providerNotice.value = `上次选择的服务商「${reconciled.previousProvider}」当前不可用，已回退到自动模式。`
+      }
     }
     if (list.length === 0) {
       selectedModel.value = ''
       modelsError.value = '当前没有可用的模型。'
+    } else {
+      const provider = adminUser.value ? selectedProvider.value : ''
+      const resolved = resolveModelForProvider(list, provider, selectedModel.value)
+      if (!resolved.model && provider) {
+        selectedModel.value = ''
+        providerNotice.value = `服务商「${provider}」下暂无兼容模型，请切换服务商或切回自动模式。`
+      } else if (resolved.changed || !selectedModel.value) {
+        selectedModel.value = resolved.model
+      }
     }
   } catch (error) {
     models.value = []
@@ -300,6 +465,37 @@ async function loadModels() {
     modelsError.value = errorText(error, '模型列表加载失败，请重试。')
   } finally {
     modelsLoading.value = false
+  }
+}
+
+function onProviderChange(event: Event) {
+  if (!adminUser.value) return
+  const nextProvider = (event.target as HTMLSelectElement).value.trim()
+  selectedProvider.value = nextProvider
+  writeSavedProvider(currentUserId(), nextProvider)
+  providerNotice.value = ''
+  if (!nextProvider) {
+    if (!selectedModel.value && models.value.length > 0) {
+      selectedModel.value = models.value[0]!.id
+    }
+    return
+  }
+  const resolved = resolveModelForProvider(models.value, nextProvider, selectedModel.value)
+  if (resolved.changed) {
+    selectedModel.value = resolved.model
+    providerNotice.value = resolved.model
+      ? `已切换至服务商「${nextProvider}」，已选模型同步调整为 ${resolved.model}。`
+      : `服务商「${nextProvider}」下暂无兼容模型，已清空新建模型选择。`
+  }
+}
+
+function resetProviderToAuto() {
+  selectedProvider.value = ''
+  writeSavedProvider(currentUserId(), '')
+  providerNotice.value = ''
+  const resolved = resolveModelForProvider(models.value, '', selectedModel.value)
+  if (!selectedModel.value) {
+    selectedModel.value = resolved.model || models.value[0]?.id || ''
   }
 }
 
@@ -343,11 +539,14 @@ function resetRunState() {
   pendingUserOid.value = ''
   activeRun.value = null
   runError.value = ''
-  pendingProposalCount.value = 0
+  lastFailedPrompt.value = ''
+  lastFailedClientMsgId.value = ''
+  runProposals.value = []
 }
 
 async function selectSession(oid: string, options: { initialActiveRun?: AiRun | null } = {}) {
   if (!oid) return
+  closeMobileSessions()
 
   if (oid === activeOid.value) {
     // Re-selecting the current session refreshes history (and re-adopts a run),
@@ -372,9 +571,9 @@ async function selectSession(oid: string, options: { initialActiveRun?: AiRun | 
   historyError.value = ''
   historyLoading.value = false
 
-  await loadHistory(oid, epoch)
+  await loadHistory(oid, epoch, { sticky: false })
   if (epoch !== viewEpoch) return
-  void scrollToBottom()
+  scrollToBottom({ force: true })
   if (options.initialActiveRun) {
     const run = options.initialActiveRun
     activeRun.value = run
@@ -385,10 +584,18 @@ async function selectSession(oid: string, options: { initialActiveRun?: AiRun | 
   void adoptActiveRun(oid, epoch)
 }
 
-async function loadHistory(oid: string, epoch: number) {
+async function loadHistory(
+  oid: string,
+  epoch: number,
+  options: { sticky?: boolean } = {}
+) {
   const token = ++historyToken
   historyLoading.value = true
   historyError.value = ''
+  // 请求发起时就要定下阅读意图：等响应回来再读 stickToBottom 可能已被其他
+  // 滚动/渲染改掉，手动刷新就会把上滑的用户拽回底部。
+  const wasSticky = options.sticky ?? stickToBottom.value
+  const previousCount = historyMessages.value.length
 
   const isCurrent = () =>
     token === historyToken && epoch === viewEpoch && activeOid.value === oid
@@ -413,8 +620,16 @@ async function loadHistory(oid: string, epoch: number) {
       messages = tail.messages
     }
 
+    const decision = decideHistoryScroll({
+      wasSticky,
+      previousCount,
+      nextCount: messages.length
+    })
     historyMessages.value = messages
     historyTotal.value = first.total
+    if (!decision.follow) {
+      newMessagesBelow.value += decision.newMessages
+    }
     if (pollRunId && pollConversationOid === oid) {
       pollMessageSeq = Math.max(pollMessageSeq, lastMessageSeq())
     }
@@ -422,7 +637,9 @@ async function loadHistory(oid: string, epoch: number) {
       pendingUser.value = ''
       pendingUserOid.value = ''
     }
-    void scrollToBottom()
+    if (decision.follow) {
+      scrollToBottom({ force: true })
+    }
   } catch (reason) {
     if (!isCurrent()) return
     // Keep the last good transcript on a refresh failure; the error banner is
@@ -433,10 +650,21 @@ async function loadHistory(oid: string, epoch: number) {
   }
 }
 
+function listIsNearBottom(): boolean {
+  const element = listRef.value
+  if (!element) return stickToBottom.value
+  return isNearBottom({
+    scrollTop: element.scrollTop,
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight
+  })
+}
+
 function retryHistory() {
   const oid = activeOid.value
   if (!oid) return
-  void loadHistory(oid, viewEpoch)
+  // 手动刷新沿用点击瞬间的真实滚动位置：上滑阅读不被拽回底部。
+  void loadHistory(oid, viewEpoch, { sticky: listIsNearBottom() })
   // Recover a poll that stopped after transient failures; a finished run simply
   // yields no active row and leaves the existing error/transcript untouched.
   if (!pollRunId) void adoptActiveRun(oid, viewEpoch)
@@ -522,6 +750,146 @@ function startPolling(runId: string, oid: string, epoch: number, afterRound = 0)
   schedulePoll(POLL_FAST_MS)
 }
 
+function mergeProposalCards(existing: ProProposalCard[], incomingRaw: unknown[]): ProProposalCard[] {
+  const incoming = normalizeProProposals(incomingRaw)
+  if (!incoming.length) return existing
+  const byOid = new Map(existing.map((card) => [card.oid, card]))
+  const next = [...existing]
+  for (const card of incoming) {
+    const current = byOid.get(card.oid)
+    if (!current) {
+      next.push(card)
+      byOid.set(card.oid, card)
+    } else if (current.state === 'pending') {
+      current.dualAuthCached = card.dualAuthCached
+      current.expiresAt = card.expiresAt || current.expiresAt
+    }
+  }
+  return next
+}
+
+async function loadPendingProposals() {
+  pendingProposalsLoading.value = true
+  pendingProposalsError.value = ''
+  try {
+    const raw = await fetchPendingProposals(20)
+    const cards = normalizeProProposals(raw)
+    const previous = new Map(pendingProposals.value.map((card) => [card.oid, card]))
+    pendingProposals.value = cards.map((card) => {
+      const old = previous.get(card.oid)
+      return old && old.state !== 'pending' ? old : card
+    })
+    if (pendingProposals.value.some((item) => item.state === 'pending')) {
+      pendingProposalsOpen.value = true
+    }
+  } catch (reason) {
+    pendingProposalsError.value = errorText(reason, '待确认提案读取失败，请稍后重试。')
+  } finally {
+    pendingProposalsLoading.value = false
+  }
+}
+
+function updateProposalCard(oid: string, patch: Partial<ProProposalCard>) {
+  for (const list of [runProposals.value, pendingProposals.value]) {
+    const target = list.find((item) => item.oid === oid)
+    if (target) {
+      Object.assign(target, patch)
+    }
+  }
+}
+
+function requestUnlock(): Promise<boolean> {
+  return (unlockDialog.value?.request() ?? Promise.resolve(false)) as Promise<boolean>
+}
+
+async function withProposalUnlock<T>(fn: () => Promise<T>): Promise<T> {
+  return withUnlockRetry(fn, requestUnlock)
+}
+
+function confirmCard(card: ProProposalCard) {
+  if (card.state !== 'pending') return
+  if (proposalMinutesLeft(card.expiresAt, proposalNow.value) === 0) {
+    updateProposalCard(card.oid, {
+      state: 'expired',
+      errorTitle: '提案已过期',
+      errorHint: '写操作提案 10 分钟内有效，请重新发起对话生成新提案。'
+    })
+    return
+  }
+  void proposalConfirmDialog.value?.open(card, async (totpCode) => {
+    updateProposalCard(card.oid, {
+      state: 'confirming',
+      errorCode: undefined,
+      errorTitle: undefined,
+      errorHint: undefined
+    })
+    try {
+      const result = await withProposalUnlock(() => confirmProposal(card.oid, totpCode))
+      updateProposalCard(card.oid, {
+        state: 'confirmed',
+        resultSummary: result.result_summary || '写操作已执行。'
+      })
+      if (card.requiresDualAuth || result.dual_auth_cached) {
+        markDualAuthCached(runProposals.value)
+        markDualAuthCached(pendingProposals.value)
+      }
+    } catch (reason) {
+      const failure = classifyProposalFailure(reason)
+      if (failure.errorCode === 'AI_AGENT_PROPOSAL_CONFLICT') {
+        updateProposalCard(card.oid, {
+          state: 'error',
+          errorCode: failure.errorCode,
+          errorTitle: failure.errorTitle,
+          errorHint: failure.errorHint,
+          requestId: failure.requestId
+        })
+      } else if (failure.state === 'expired') {
+        updateProposalCard(card.oid, {
+          state: 'expired',
+          errorCode: failure.errorCode,
+          errorTitle: failure.errorTitle,
+          errorHint: failure.errorHint,
+          requestId: failure.requestId
+        })
+      } else {
+        updateProposalCard(card.oid, { state: 'pending' })
+      }
+      throw reason
+    }
+  })
+}
+
+async function rejectCard(card: ProProposalCard) {
+  if (card.state !== 'pending') return
+  if (proposalMinutesLeft(card.expiresAt, proposalNow.value) === 0) {
+    updateProposalCard(card.oid, {
+      state: 'expired',
+      errorTitle: '提案已过期',
+      errorHint: '写操作提案 10 分钟内有效，请重新发起对话生成新提案。'
+    })
+    return
+  }
+  updateProposalCard(card.oid, {
+    state: 'rejecting',
+    errorCode: undefined,
+    errorTitle: undefined,
+    errorHint: undefined
+  })
+  try {
+    await withProposalUnlock(() => rejectProposal(card.oid))
+    updateProposalCard(card.oid, { state: 'rejected' })
+  } catch (reason) {
+    const failure = classifyProposalFailure(reason)
+    updateProposalCard(card.oid, {
+      state: failure.state,
+      errorCode: failure.errorCode,
+      errorTitle: failure.errorTitle,
+      errorHint: failure.errorHint,
+      requestId: failure.requestId
+    })
+  }
+}
+
 async function pollTick() {
   const runId = pollRunId
   const oid = pollConversationOid
@@ -536,9 +904,9 @@ async function pollTick() {
     pollAfterRound = Math.max(pollAfterRound, detail.run.rounds)
     const added = appendMessages(detail.messages)
     pollMessageSeq = Math.max(pollMessageSeq, lastMessageSeq())
-    pendingProposalCount.value = detail.proposals.length
+    runProposals.value = mergeProposalCards(runProposals.value, detail.proposals)
     pollFailures = 0
-    if (added > 0) void scrollToBottom()
+    noteIncomingMessages(added)
 
     if (TERMINAL_RUN_STATUSES.has(detail.run.status)) {
       finishRun(detail, oid, epoch)
@@ -567,10 +935,18 @@ function finishRun(detail: AiRunDetail, oid: string, epoch: number) {
   activeRun.value = detail.run
   pendingUser.value = ''
   pendingUserOid.value = ''
-  pendingProposalCount.value = detail.proposals.length
+  runProposals.value = mergeProposalCards(runProposals.value, detail.proposals)
+  if (detail.proposals.length > 0) {
+    void loadPendingProposals()
+  }
 
   if (detail.run.status === 'failed' || detail.run.status === 'interrupted') {
-    runError.value = detail.run.error_message || '这次执行没有正常完成。'
+    if (detail.run.error_code) {
+      const copy = resolveProAiErrorCopy(detail.run.error_code, detail.run.error_message || '', 0)
+      runError.value = `${copy.title}：${copy.hint}`
+    } else {
+      runError.value = detail.run.error_message || '这次执行没有正常完成。'
+    }
   } else if (detail.run.status === 'cancelled') {
     runError.value = ''
   }
@@ -629,12 +1005,18 @@ async function adoptActiveRun(oid: string, epoch: number) {
 /* Send                                                                       */
 /* -------------------------------------------------------------------------- */
 
-function placeholderRun(result: { run_id: string; status: 'queued' }, oid: string): AiRun {
+function placeholderRun(
+  result: AiRunSubmitResult,
+  oid: string,
+  requestedProvider: string | null = null
+): AiRun {
   return {
     oid: result.run_id,
     conversation_oid: oid,
     status: result.status,
     model: activeConversation.value?.model ?? null,
+    requested_provider: requestedProvider,
+    provider: result.provider ?? null,
     stop_reason: null,
     rounds: 0,
     error_code: null,
@@ -650,26 +1032,41 @@ function placeholderRun(result: { run_id: string; status: 'queued' }, oid: strin
   }
 }
 
-async function send() {
-  if (!canSend.value) return
+async function send(retryOptions?: { content: string; clientMsgId: string }) {
+  if (!retryOptions && !canSend.value) return
+  if (providerMismatchNotice.value) return
 
   const oid = activeOid.value
-  const text = input.value.trim()
+  const text = (retryOptions ? retryOptions.content : input.value).trim()
   if (!oid || !text) return
+  if (submitting.value || runActive.value || resuming.value || historyLoading.value || sessionIsLegacyChat.value) {
+    return
+  }
 
   const epoch = viewEpoch
   const token = ++submitToken
-  const clientMsgId = newClientMsgId()
+  const reuseSameKey =
+    retryOptions?.clientMsgId ||
+    (lastFailedClientMsgId.value && lastFailedPrompt.value === text ? lastFailedClientMsgId.value : '')
+  const clientMsgId = reuseSameKey || newClientMsgId()
 
   runError.value = ''
-  pendingProposalCount.value = 0
+  lastFailedPrompt.value = ''
+  lastFailedClientMsgId.value = ''
+  runProposals.value = []
   pendingUser.value = text
   pendingUserOid.value = ''
-  input.value = ''
+  if (!retryOptions) input.value = ''
   submitting.value = true
-  void scrollToBottom()
+  scrollToBottom({ force: true })
 
-  const submit = () => submitRun(oid, text, { clientMsgId })
+  const activeProvider =
+    adminUser.value && selectedProvider.value ? selectedProvider.value : null
+  const submit = () =>
+    submitRun(oid, text, {
+      clientMsgId,
+      ...(activeProvider ? { provider: activeProvider } : {})
+    })
 
   try {
     let result: AiRunSubmitResult | null = null
@@ -686,6 +1083,8 @@ async function send() {
         if (token === submitToken && epoch === viewEpoch && activeOid.value === oid) {
           pendingUser.value = ''
           if (!input.value) input.value = text
+          lastFailedPrompt.value = text
+          lastFailedClientMsgId.value = clientMsgId
           runError.value = '发送前需要解锁智能体权限（账号密码，30 分钟有效）。'
         }
         return
@@ -699,6 +1098,8 @@ async function send() {
     if (!result) return
     if (token !== submitToken || epoch !== viewEpoch || activeOid.value !== oid) return
 
+    lastFailedPrompt.value = ''
+    lastFailedClientMsgId.value = ''
     pendingUserOid.value = result.message_oid
     const alreadyVisible = historyMessages.value.some(
       (message) => message.oid === result.message_oid
@@ -707,7 +1108,7 @@ async function send() {
       pendingUser.value = ''
       pendingUserOid.value = ''
     }
-    activeRun.value = placeholderRun(result, oid)
+    activeRun.value = placeholderRun(result, oid, activeProvider)
     startPolling(result.run_id, oid, epoch)
     // The first message sets the server-side title; refresh the rail for it.
     void loadSessions()
@@ -716,11 +1117,26 @@ async function send() {
       pendingUser.value = ''
       pendingUserOid.value = ''
       if (!input.value) input.value = text
+      lastFailedPrompt.value = text
+      lastFailedClientMsgId.value = clientMsgId
       runError.value = errorText(error, '消息发送失败，请重试。')
     }
   } finally {
     if (token === submitToken) submitting.value = false
   }
+}
+
+function sendFromInput() {
+  void send()
+}
+
+function retryLastSubmit() {
+  const text = (lastFailedPrompt.value || input.value).trim()
+  if (!text) return
+  void send({
+    content: text,
+    clientMsgId: lastFailedClientMsgId.value || newClientMsgId()
+  })
 }
 
 async function cancelCurrentRun() {
@@ -741,12 +1157,63 @@ async function cancelCurrentRun() {
 /* Lifecycle                                                                  */
 /* -------------------------------------------------------------------------- */
 
-async function scrollToBottom() {
-  const oid = activeOid.value
-  await nextTick()
-  if (oid !== activeOid.value) return
+function beginProgrammaticScroll() {
+  programmaticScroll = true
+  if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer)
+  // 没有 scrollend 的浏览器兜底：平滑滚动一般 <500ms。
+  programmaticScrollTimer = setTimeout(endProgrammaticScroll, 600)
+}
+
+function endProgrammaticScroll() {
+  if (programmaticScrollTimer) {
+    clearTimeout(programmaticScrollTimer)
+    programmaticScrollTimer = null
+  }
+  programmaticScroll = false
   const element = listRef.value
-  if (element) element.scrollTop = element.scrollHeight
+  if (!element) return
+  stickToBottom.value = resolveScrollStick(false, stickToBottom.value, {
+    scrollTop: element.scrollTop,
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight
+  })
+  if (stickToBottom.value) newMessagesBelow.value = 0
+}
+
+function scrollToBottom(options: { force?: boolean } = {}) {
+  const oid = activeOid.value
+  const force = options.force === true
+  if (!force && !stickToBottom.value) return
+  stickToBottom.value = true
+  newMessagesBelow.value = 0
+  beginProgrammaticScroll()
+  void nextTick(() => {
+    if (oid !== activeOid.value) return
+    const element = listRef.value
+    if (element) element.scrollTop = element.scrollHeight
+  })
+}
+
+function handleListScroll() {
+  if (programmaticScroll) return
+  const element = listRef.value
+  if (!element) return
+  const near = resolveScrollStick(false, stickToBottom.value, {
+    scrollTop: element.scrollTop,
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight
+  })
+  stickToBottom.value = near
+  if (near) newMessagesBelow.value = 0
+}
+
+function noteIncomingMessages(count: number) {
+  if (count <= 0) return
+  if (stickToBottom.value) {
+    scrollToBottom()
+    return
+  }
+  newMessagesBelow.value += count
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -758,8 +1225,17 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', handleGlobalKeydown)
+  if (typeof window.matchMedia === 'function') {
+    desktopMediaQuery = window.matchMedia('(min-width: 769px)')
+    desktopMediaQuery.addEventListener('change', handleDesktopViewportChange)
+  }
+  proposalTickTimer = setInterval(() => {
+    proposalNow.value = Date.now()
+  }, 15_000)
   void loadModels()
   void loadSessions()
+  void loadPendingProposals()
   void resumeActiveRunOnMount()
 })
 
@@ -782,6 +1258,21 @@ async function resumeActiveRunOnMount() {
 }
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  desktopMediaQuery?.removeEventListener('change', handleDesktopViewportChange)
+  desktopMediaQuery = null
+  if (programmaticScrollTimer) {
+    clearTimeout(programmaticScrollTimer)
+    programmaticScrollTimer = null
+  }
+  if (mobileSessionsOpen.value) {
+    mobileSessionsOpen.value = false
+    unlockBodyScroll()
+  }
+  if (proposalTickTimer) {
+    clearInterval(proposalTickTimer)
+    proposalTickTimer = null
+  }
   // Invalidate/settle every in-flight load, submit, and poll before releasing.
   viewEpoch += 1
   historyToken += 1
@@ -789,21 +1280,38 @@ onUnmounted(() => {
   submitToken += 1
   adoptToken += 1
   unlockDialog.value?.cancel()
+  proposalConfirmDialog.value?.cancel()
   stopPolling()
 })
 </script>
 
 <template>
   <div class="ai-chat-panel">
+    <div
+      v-if="mobileSessionsOpen"
+      class="session-drawer-mask"
+      aria-hidden="true"
+      @click="closeMobileSessions()"
+    ></div>
     <div class="chat-layout">
-      <!-- Session rail -->
-      <aside class="session-rail" aria-label="持久会话">
+      <!-- Session rail (desktop sidebar / mobile collapsible drawer) -->
+      <aside
+        id="pro-chat-session-rail"
+        ref="drawerRef"
+        class="session-rail"
+        :class="{ 'is-mobile-open': mobileSessionsOpen }"
+        :role="mobileSessionsOpen ? 'dialog' : undefined"
+        :aria-modal="mobileSessionsOpen ? 'true' : undefined"
+        aria-label="持久会话"
+        @keydown="handleDrawerKeydown"
+      >
         <div class="session-rail__head">
           <span class="session-rail__title">持久会话</span>
           <div class="session-rail__actions">
             <button
               type="button"
               class="ghost-button ghost-button--small"
+              aria-label="新建会话"
               :disabled="creatingSession"
               @click="createSession"
             >
@@ -812,10 +1320,19 @@ onUnmounted(() => {
             <button
               type="button"
               class="ghost-button ghost-button--small"
+              aria-label="刷新会话列表"
               :disabled="sessionsLoading"
               @click="loadSessions"
             >
               {{ sessionsLoading ? '刷新中…' : '刷新' }}
+            </button>
+            <button
+              type="button"
+              class="ghost-button ghost-button--small session-drawer-close"
+              aria-label="关闭会话列表"
+              @click="closeMobileSessions()"
+            >
+              关闭
             </button>
           </div>
         </div>
@@ -866,6 +1383,17 @@ onUnmounted(() => {
         <!-- Controls -->
         <div class="chat-controls">
           <div class="control-row">
+            <button
+              type="button"
+              class="ghost-button ghost-button--small session-drawer-toggle"
+              :aria-expanded="mobileSessionsOpen"
+              aria-controls="pro-chat-session-rail"
+              aria-haspopup="dialog"
+              :aria-label="mobileSessionsOpen ? '关闭会话列表' : '打开会话列表'"
+              @click="mobileSessionsOpen ? closeMobileSessions() : openMobileSessions()"
+            >
+              会话（{{ conversations.length }}）
+            </button>
             <label for="chat-model-select" class="control-label">
               {{ activeOid ? '新建模型' : '模型' }}
             </label>
@@ -873,17 +1401,35 @@ onUnmounted(() => {
               id="chat-model-select"
               v-model="selectedModel"
               class="model-select"
+              aria-label="选择对话模型"
               :disabled="modelsLoading || !hasModels"
             >
               <option v-if="modelsLoading" value="" disabled>加载中…</option>
               <option v-else-if="!hasModels" value="" disabled>无可用模型</option>
-              <option v-for="model in models" :key="model.id" :value="model.id">
+              <option v-for="model in filteredModels" :key="model.id" :value="model.id">
                 {{ model.id }}
               </option>
             </select>
+            <template v-if="adminUser">
+              <label for="chat-provider-select" class="control-label">服务商</label>
+              <select
+                id="chat-provider-select"
+                :value="selectedProvider"
+                class="provider-select"
+                aria-label="选择服务商"
+                :disabled="modelsLoading || runActive"
+                @change="onProviderChange"
+              >
+                <option value="">自动</option>
+                <option v-for="provider in providerOptions" :key="provider" :value="provider">
+                  {{ provider }}
+                </option>
+              </select>
+            </template>
             <button
               type="button"
               class="ghost-button ghost-button--small"
+              aria-label="刷新模型列表"
               :disabled="modelsLoading"
               @click="loadModels"
             >
@@ -900,15 +1446,82 @@ onUnmounted(() => {
           <div class="control-row">
             <span class="control-hint">
               消息与回答会写入当前会话，刷新后仍可查看。
+              <template v-if="adminUser">指定服务商仅对后续提交的运行生效。</template>
             </span>
             <button
               type="button"
               class="ghost-button ghost-button--small"
+              aria-label="刷新会话消息"
               :disabled="!activeOid || historyLoading"
               @click="retryHistory"
             >
               {{ historyLoading ? '读取中…' : '刷新消息' }}
             </button>
+          </div>
+
+          <div
+            v-if="adminUser && (providerMismatchNotice || providerReResolveNotice || providerNotice)"
+            class="provider-notice-row"
+          >
+            <p class="provider-notice" role="status">
+              {{ providerMismatchNotice || providerReResolveNotice || providerNotice }}
+            </p>
+            <button
+              v-if="providerMismatchNotice"
+              type="button"
+              class="ghost-button ghost-button--small"
+              @click="resetProviderToAuto"
+            >
+              切回自动
+            </button>
+          </div>
+        </div>
+
+        <!-- Pending proposals bar (persistent across reloads) -->
+        <div
+          v-if="pendingProposals.length || pendingProposalsError || pendingProposalsLoading"
+          class="pending-proposals"
+        >
+          <div class="pending-proposals__head">
+            <div class="pending-proposals__title-group">
+              <span class="pending-proposals__title">待确认提案</span>
+              <span class="pending-proposals__count">
+                {{ activePendingCount }} 条待确认
+              </span>
+            </div>
+            <div class="pending-proposals__actions">
+              <button
+                type="button"
+                class="ghost-button ghost-button--small"
+                :aria-expanded="pendingProposalsOpen"
+                @click="pendingProposalsOpen = !pendingProposalsOpen"
+              >
+                {{ pendingProposalsOpen ? '收起' : '展开' }}
+              </button>
+              <button
+                type="button"
+                class="ghost-button ghost-button--small"
+                :disabled="pendingProposalsLoading"
+                @click="loadPendingProposals"
+              >
+                {{ pendingProposalsLoading ? '刷新中…' : '刷新' }}
+              </button>
+            </div>
+          </div>
+
+          <BubbleFeedback v-if="pendingProposalsError" class="glass-feedback--error" role="alert">
+            {{ pendingProposalsError }}
+          </BubbleFeedback>
+
+          <div v-if="pendingProposalsOpen && pendingProposals.length" class="proposal-list">
+            <AiProposalCardItem
+              v-for="card in pendingProposals"
+              :key="`pending-${card.oid}`"
+              :card="card"
+              :now="proposalNow"
+              @confirm="confirmCard"
+              @reject="rejectCard"
+            />
           </div>
         </div>
 
@@ -921,7 +1534,15 @@ onUnmounted(() => {
         </div>
 
         <!-- Messages -->
-        <div ref="listRef" class="chat-list" role="log" aria-live="polite" aria-atomic="false">
+        <div
+          ref="listRef"
+          class="chat-list"
+          role="log"
+          aria-live="polite"
+          aria-atomic="false"
+          @scroll.passive="handleListScroll"
+          @scrollend="endProgrammaticScroll"
+        >
           <div v-if="activeOid" class="history-head">
             <span class="history-head__title">{{ activeConversationTitle }}</span>
             <span class="history-head__meta">
@@ -945,6 +1566,15 @@ onUnmounted(() => {
 
           <div v-if="runError" class="history-error" role="alert">
             <BubbleFeedback class="glass-feedback--error">{{ runError }}</BubbleFeedback>
+            <button
+              v-if="lastFailedPrompt && !submitting && !runActive"
+              type="button"
+              class="ghost-button ghost-button--small"
+              aria-label="重试发送失败的消息"
+              @click="retryLastSubmit"
+            >
+              重试
+            </button>
           </div>
 
           <div
@@ -973,6 +1603,11 @@ onUnmounted(() => {
           <div v-if="activeRun" class="run-status" :class="{ 'is-active': runActive }">
             <span v-if="runActive" class="spinner" aria-hidden="true"></span>
             <span class="run-status__text">{{ runStatusText }}</span>
+            <span class="run-status__hint">
+              请求服务商：{{ activeRun.requested_provider || '自动' }}
+              · 实际服务商：{{ activeRun.provider || (runActive ? '待分配' : '—') }}
+              · 模型：{{ activeRun.model || activeConversation?.model || '服务端默认' }}
+            </span>
             <span v-if="runActive" class="run-status__hint">
               回答会在轮次结束时写入会话
             </span>
@@ -992,7 +1627,27 @@ onUnmounted(() => {
               <span class="turn-status">{{ formatSessionTime(message.created_at) }}</span>
             </div>
             <div class="turn-content">
-              <p class="turn-text">{{ message.content || '（无文本内容）' }}</p>
+              <details v-if="message.role === 'tool'" class="turn-tool">
+                <summary class="turn-tool__summary">
+                  {{ message.tool_name ? `查看工具结果 · ${message.tool_name}` : '查看工具结果' }}
+                </summary>
+                <pre class="turn-tool__body">{{ message.content || '（无输出）' }}</pre>
+              </details>
+              <template v-else-if="message.role === 'assistant'">
+                <details v-if="message.reasoning" class="turn-reasoning">
+                  <summary class="turn-reasoning__summary">思考过程</summary>
+                  <pre class="turn-reasoning__body">{{ message.reasoning }}</pre>
+                </details>
+                <!-- eslint-disable vue/no-v-html -->
+                <div
+                  v-if="message.content"
+                  class="turn-text turn-markdown"
+                  v-html="renderAssistantMarkdown(message.content)"
+                ></div>
+                <!-- eslint-enable vue/no-v-html -->
+                <p v-else class="turn-text">（无文本内容）</p>
+              </template>
+              <p v-else class="turn-text">{{ message.content || '（无文本内容）' }}</p>
             </div>
           </div>
 
@@ -1009,14 +1664,16 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <BubbleFeedback
-            v-if="pendingProposalCount > 0"
-            class="run-note"
-            role="status"
-          >
-            本次执行产生了 {{ pendingProposalCount }} 条待确认的写操作提案。Pro 控制台只读，
-            请到主站确认或驳回。
-          </BubbleFeedback>
+          <div v-if="runProposals.length" class="run-proposals">
+            <AiProposalCardItem
+              v-for="card in runProposals"
+              :key="`run-${card.oid}`"
+              :card="card"
+              :now="proposalNow"
+              @confirm="confirmCard"
+              @reject="rejectCard"
+            />
+          </div>
 
           <div v-if="isEmpty" class="empty-state">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1041,11 +1698,31 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <button
+          v-if="!stickToBottom"
+          type="button"
+          class="scroll-to-bottom"
+          aria-label="回到底部"
+          @click="scrollToBottom({ force: true })"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M8 3v10m0 0l4-4m-4 4L4 9"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          {{ newMessagesBelow > 0 ? `${newMessagesBelow} 条新消息，回到底部` : '回到底部' }}
+        </button>
+
         <!-- Input -->
         <div class="chat-input-area">
           <textarea
             v-model="input"
             class="chat-input"
+            aria-label="输入对话消息"
             placeholder="输入消息…按 Enter 发送，Shift+Enter 换行"
             rows="3"
             maxlength="20000"
@@ -1070,6 +1747,7 @@ onUnmounted(() => {
               v-if="runActive"
               type="button"
               class="ghost-button"
+              aria-label="停止当前生成"
               @click="cancelCurrentRun"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -1081,8 +1759,9 @@ onUnmounted(() => {
               v-else
               type="button"
               class="primary-button"
+              aria-label="发送消息"
               :disabled="submitting || !canSend"
-              @click="send"
+              @click="sendFromInput"
             >
               {{ submitting ? '提交中…' : '发送' }}
             </button>
@@ -1092,15 +1771,29 @@ onUnmounted(() => {
     </div>
 
     <AiChatUnlockDialog ref="unlockDialog" />
+    <AiProposalConfirmDialog ref="proposalConfirmDialog" />
   </div>
 </template>
 
 <style scoped>
 .ai-chat-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  min-height: 500px;
+  gap: var(--space-3);
+  height: 70vh;
+  height: 70dvh;
+  min-height: 520px;
+  min-width: 0;
+}
+
+.session-drawer-mask {
+  display: none;
+}
+
+.session-drawer-toggle,
+.session-drawer-close {
+  display: none;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1109,9 +1802,11 @@ onUnmounted(() => {
 
 .chat-layout {
   display: grid;
-  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+  grid-template-columns: clamp(240px, 20vw, 280px) minmax(0, 1fr);
   gap: var(--space-4);
-  align-items: start;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
   min-width: 0;
 }
 
@@ -1124,6 +1819,9 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.42);
   border: 1px solid rgba(255, 255, 255, 0.68);
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
 .session-rail__head {
@@ -1154,8 +1852,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 440px;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .session-item {
@@ -1231,21 +1931,26 @@ onUnmounted(() => {
 }
 
 .chat-main {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
 .control-session {
+  flex: 1 1 220px;
   min-width: 0;
   max-width: 100%;
   margin-left: auto;
   font-size: var(--font-size-caption);
   color: var(--color-text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-normal);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1356,16 +2061,19 @@ onUnmounted(() => {
 /* -------------------------------------------------------------------------- */
 
 .chat-controls {
+  flex: none;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg);
   background: rgba(255, 255, 255, 0.42);
   border: 1px solid rgba(255, 255, 255, 0.68);
 }
 
 .control-row {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -1385,10 +2093,11 @@ onUnmounted(() => {
   margin-left: auto;
 }
 
-.model-select {
-  flex: 1 1 200px;
+.model-select,
+.provider-select {
+  flex: 1 1 180px;
   min-width: 0;
-  max-width: 320px;
+  max-width: 300px;
   padding: 8px var(--space-3);
   border: 1px solid var(--color-border-moderate);
   border-radius: var(--radius-md);
@@ -1401,15 +2110,114 @@ onUnmounted(() => {
   transition: border-color var(--duration-fast) var(--ease-smooth);
 }
 
-.model-select:focus-visible {
+.provider-select {
+  flex: 0 1 170px;
+  max-width: 200px;
+}
+
+.model-select:focus-visible,
+.provider-select:focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 1px;
   border-color: transparent;
 }
 
-.model-select:disabled {
+.model-select:disabled,
+.provider-select:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.provider-notice {
+  margin: 0;
+  font-size: var(--font-size-footnote);
+  color: var(--tone-amber, #9a5b00);
+}
+
+.provider-notice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.scroll-to-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(0, 113, 227, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--color-brand);
+  font: inherit;
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(18, 48, 82, 0.14);
+}
+
+.scroll-to-bottom:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.pending-proposals {
+  flex: none;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-moderate);
+  border-left: 3px solid var(--color-brand);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.pending-proposals__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pending-proposals__title-group {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.pending-proposals__title {
+  font-size: var(--font-size-callout);
+  font-weight: 600;
+}
+
+.pending-proposals__count {
+  font-size: var(--font-size-footnote);
+  color: var(--tone-amber, #9a5b00);
+}
+
+.pending-proposals__actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.proposal-list,
+.run-proposals {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.proposal-list {
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .toggle-switch {
@@ -1483,10 +2291,10 @@ onUnmounted(() => {
 /* -------------------------------------------------------------------------- */
 
 .chat-list {
-  flex: 1;
-  min-height: 360px;
-  max-height: 520px;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   background: rgba(255, 255, 255, 0.38);
@@ -1586,6 +2394,126 @@ onUnmounted(() => {
   box-shadow: var(--glass-rim), 0 2px 8px #164b7914;
 }
 
+.turn-markdown {
+  white-space: normal;
+}
+
+.turn-markdown :deep(p) {
+  margin: 0 0 var(--space-2);
+}
+
+.turn-markdown :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.turn-markdown :deep(ul),
+.turn-markdown :deep(ol) {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-5);
+}
+
+.turn-markdown :deep(li) {
+  margin-bottom: 2px;
+}
+
+.turn-markdown :deep(h1),
+.turn-markdown :deep(h2),
+.turn-markdown :deep(h3),
+.turn-markdown :deep(h4) {
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--font-size-callout);
+  font-weight: 600;
+}
+
+.turn-markdown :deep(blockquote) {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-left: 3px solid var(--color-border-moderate);
+  color: var(--color-text-secondary);
+}
+
+.turn-markdown :deep(code) {
+  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: rgba(110, 110, 115, 0.1);
+  overflow-wrap: anywhere;
+}
+
+.turn-markdown :deep(pre) {
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  max-width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: #f2f4f8;
+  border: 1px solid var(--color-border-hairline);
+}
+
+.turn-markdown :deep(pre code) {
+  padding: 0;
+  background: transparent;
+  font-size: var(--font-size-caption);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-markdown :deep(a) {
+  color: var(--color-brand);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.turn-tool,
+.turn-reasoning {
+  max-width: 85%;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-hairline);
+  background: rgba(255, 255, 255, 0.72);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-caption);
+}
+
+.turn-tool {
+  border-color: rgba(255, 159, 10, 0.28);
+  background: var(--tone-amber-bg);
+}
+
+.turn-tool__summary,
+.turn-reasoning__summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  list-style: none;
+}
+
+.turn-tool__summary:focus-visible,
+.turn-reasoning__summary:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.turn-tool__body,
+.turn-reasoning__body {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2);
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.76);
+  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-size: var(--font-size-caption);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
+
 .turn-placeholder {
   padding: var(--space-3) var(--space-4);
   color: var(--color-text-tertiary);
@@ -1617,13 +2545,14 @@ onUnmounted(() => {
 /* -------------------------------------------------------------------------- */
 
 .chat-input-area {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
   border-radius: var(--radius-lg);
-  background: rgba(255, 255, 255, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.88);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
 }
 
@@ -1773,26 +2702,121 @@ onUnmounted(() => {
 /* Responsive                                                                  */
 /* -------------------------------------------------------------------------- */
 
-@media (max-width: 900px) {
-  .chat-layout {
-    grid-template-columns: minmax(0, 1fr);
+/* 短视口（1024x600 等）：70dvh 会低于 520 的 min-height，把输入区顶出首屏。
+   这里给工作区固定下限并允许整页滚动；消息区保留 min-height，输入区不被
+   .chat-main 的 overflow 裁掉。 */
+@media (max-height: 700px) and (min-width: 769px) {
+  .ai-chat-panel {
+    height: 480px;
+    min-height: 480px;
   }
 
-  .session-list {
-    max-height: 180px;
+  .chat-list {
+    min-height: 150px;
+    padding: var(--space-3);
+  }
+
+  .chat-controls {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .chat-input-area {
+    gap: 4px;
+    padding: var(--space-2);
+  }
+
+  .chat-input {
+    min-height: 60px;
+  }
+
+  .scroll-to-bottom {
+    bottom: 116px;
+  }
+}
+
+@media (max-width: 768px) {
+  .ai-chat-panel {
+    height: auto;
+    min-height: 0;
+  }
+
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+    flex: initial;
+    min-height: auto;
+  }
+
+  .session-drawer-toggle,
+  .session-drawer-close {
+    display: inline-flex;
+  }
+
+  .session-drawer-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1040;
+    background: rgba(16, 27, 50, 0.36);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+
+  .session-rail {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 1050;
+    width: min(300px, 84vw);
+    height: 100dvh;
+    padding: calc(var(--space-4) + env(safe-area-inset-top, 0px)) var(--space-3)
+      calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+    border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+    background: var(--color-bg-elevated, #ffffff);
+    border: 1px solid var(--color-border-subtle);
+    box-shadow: var(--shadow-xl);
+    transform: translateX(-105%);
+    transition: transform 240ms var(--ease-settle);
+  }
+
+  .session-rail.is-mobile-open {
+    transform: translateX(0);
+  }
+
+  .chat-main {
+    height: auto;
+    overflow: visible;
+  }
+
+  .chat-list {
+    flex: initial;
+    min-height: 220px;
+    max-height: 56dvh;
+    padding: var(--space-3);
+  }
+
+  .chat-input-area {
+    position: sticky;
+    bottom: env(safe-area-inset-bottom, 0px);
+    z-index: 4;
+    background: var(--color-bg-elevated, #ffffff);
+    padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 16px rgba(18, 48, 82, 0.08);
   }
 
   .control-session {
     margin-left: 0;
     white-space: normal;
   }
+
+  .turn-text,
+  .turn-tool,
+  .turn-reasoning,
+  .turn-error {
+    max-width: 94%;
+  }
 }
 
 @media (max-width: 640px) {
-  .ai-chat-panel {
-    min-height: 420px;
-  }
-
   .chat-controls {
     padding: var(--space-3);
   }
@@ -1800,6 +2824,16 @@ onUnmounted(() => {
   .control-row {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .control-row > .model-select,
+  .control-row > .provider-select {
+    /* column 方向下 flex-basis 会变成高度，桌面残留的 180px/170px 必须清掉 */
+    flex: none;
+    width: 100%;
+    max-width: none;
+    min-height: 44px;
+    height: auto;
   }
 
   .control-label {
@@ -1815,19 +2849,8 @@ onUnmounted(() => {
     max-width: none;
   }
 
-  .chat-list {
-    min-height: 280px;
-    max-height: 420px;
-    padding: var(--space-3);
-  }
-
-  .turn-text,
-  .turn-error {
-    max-width: 92%;
-  }
-
   .chat-input {
-    min-height: 64px;
+    min-height: 60px;
   }
 
   .input-actions {

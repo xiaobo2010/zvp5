@@ -48,7 +48,7 @@ describe('工具标签', () => {
     const labels: Record<string, string> = zhCN.ai.agent.tools
     const names = availableAgentTools(['admin'])
 
-    expect(names).toHaveLength(58)
+    expect(names).toHaveLength(61)
     for (const name of names) {
       const key = toolLabelKey(name)
       expect(key, name).not.toBe('ai.agent.tools.unknown')
@@ -56,8 +56,16 @@ describe('工具标签', () => {
       expect(labels[labelKey], name).toBeTruthy()
       expect(labels[labelKey].length).toBeLessThanOrEqual(8)
     }
-    // 新增的两条脚本工具与平台日志/诊断这类「以前显示未知」的名字。
-    for (const name of ['script_catalog', 'script_run', 'platform_logs', 'db_diagnostics']) {
+    // 新增的两条脚本工具与 Nginx IP 封禁工具等。
+    for (const name of [
+      'script_catalog',
+      'script_run',
+      'platform_logs',
+      'db_diagnostics',
+      'nginx_ip_ban_list',
+      'nginx_ip_ban_add',
+      'nginx_ip_ban_remove'
+    ]) {
       expect(toolLabelKey(name)).toBe(`ai.agent.tools.${name}`)
     }
   })
@@ -99,12 +107,13 @@ describe('工具标签', () => {
 })
 
 describe('按角色的工具声明', () => {
-  it('admin 见到注册表的 57 条加平台帮助', () => {
+  it('admin 见到注册表的 60 条加平台帮助', () => {
     const tools = availableAgentTools(['admin'])
-    expect(tools).toHaveLength(58)
+    expect(tools).toHaveLength(61)
     expect(tools).toContain('search_activities')
     expect(tools).toContain('ssh_exec')
     expect(tools).toContain('script_run')
+    expect(tools).toContain('nginx_ip_ban_add')
     expect(tools).toContain(PLATFORM_HELP_TOOL)
   })
 
@@ -340,10 +349,13 @@ describe('双人授权缓存', () => {
       'db_update',
       'db_delete',
       'db_ddl',
-      'ssh_exec'
+      'ssh_exec',
+      'nginx_ip_ban_add',
+      'nginx_ip_ban_remove'
     ]) {
       expect(isOpsWriteTool(name)).toBe(true)
     }
+    expect(isOpsWriteTool('nginx_ip_ban_list')).toBe(false)
     expect(isOpsWriteTool('fs_list')).toBe(false)
     expect(isOpsWriteTool('db_query')).toBe(false)
     expect(isOpsWriteTool('update_member_duration')).toBe(false)

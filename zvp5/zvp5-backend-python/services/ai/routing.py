@@ -22,10 +22,11 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 from db import state
 
-from . import config
+from . import config, credentials
 
 FAILURE_THRESHOLD = 3
 COOLDOWN_SECONDS = 60.0
@@ -204,6 +205,187 @@ async def candidates(entries: list[dict], forced: str | None = None) -> list[dic
     if not result:
         raise RouteError("AI_NO_PROVIDER", NO_PROVIDER_MESSAGE, 503)
     return result
+
+
+@dataclass(frozen=True)
+class SelectedRoute:
+    """一次完整选路结果：已解析模型 + 可尝试候选列表 + 是否锁定 provider。"""
+
+    resolved: credentials.ResolvedModel
+    candidates: list[dict]
+    locked: bool
+    requested_provider: str | None = None
+
+
+async def select_route_from_entries(
+    entries: list[dict] | None,
+    model: object,
+    *,
+    forced: str | None = None,
+    allow_default: bool = False,
+    lock_qualified: bool = False,
+    max_attempts: int = 2,
+) -> SelectedRoute:
+    """基于可见目录完成模型解析、显式 provider 约束检查与熔断过滤。"""
+    catalog_entries = list(entries or [])
+    forced_name = str(forced or "").strip() or None
+    raw_model = str(model or "").strip()
+
+    if forced_name is not None:
+        entry = credentials.find_provider(catalog_entries, forced_name)
+        if entry is None:
+            raise RouteError(
+                "provider_not_found",
+                f"provider '{forced_name}' is not available",
+                404,
+            )
+        canonical = str(entry.get("name") or "")
+        if raw_model:
+            # 显式 provider 与 qualified model 前缀不一致时直接拒绝，不自动改选。
+            prefix_provider = credentials.qualified_provider_prefix(
+                catalog_entries, raw_model
+            )
+            if (
+                prefix_provider is not None
+                and prefix_provider.lower() != canonical.lower()
+            ):
+                raise RouteError(
+                    "model_provider_mismatch",
+                    f"model '{raw_model}' does not match provider '{canonical}'",
+                    400,
+                )
+            resolved = credentials.resolve_model(
+                [entry], raw_model, lock_qualified=True
+            )
+        else:
+            if not allow_default:
+                raise RouteError(
+                    "model_not_found", "the requested model is not available", 404
+                )
+            available = config.allowed_models_from([entry])
+            if not available:
+                raise RouteError(
+                    "model_not_found",
+                    f"provider '{canonical}' has no available models",
+                    404,
+                )
+            resolved = credentials.resolve_model(
+                [entry], next(iter(available)), lock_qualified=True
+            )
+
+        if resolved is None:
+            raise RouteError(
+                "model_not_found",
+                f"model '{raw_model}' is not available on provider '{canonical}'",
+                404,
+            )
+        try:
+            selected = await candidates([entry], forced=canonical)
+        except RouteError as exc:
+            if exc.code == "AI_NO_PROVIDER":
+                raise RouteError(
+                    "provider_unavailable",
+                    f"provider '{canonical}' is currently unavailable",
+                    503,
+                ) from None
+            raise
+        picked = credentials.route_candidates(
+            selected, resolved, lock_provider=True
+        )[:max_attempts]
+        if not picked:
+            raise RouteError(
+                "provider_unavailable",
+                f"provider '{canonical}' is currently unavailable",
+                503,
+            )
+        return SelectedRoute(
+            resolved=resolved,
+            candidates=picked,
+            locked=True,
+            requested_provider=canonical,
+        )
+
+    if not catalog_entries:
+        raise RouteError("AI_NO_PROVIDER", NO_PROVIDER_MESSAGE, 503)
+
+    if not raw_model:
+        if not allow_default:
+            raise RouteError(
+                "model_not_found", "the requested model is not available", 404
+            )
+        available = config.allowed_models_from(catalog_entries)
+        if not available:
+            raise RouteError("AI_NO_PROVIDER", NO_PROVIDER_MESSAGE, 503)
+        wanted = next(iter(available))
+    else:
+        wanted = raw_model
+
+    try:
+        resolved = credentials.resolve_model(
+            catalog_entries, wanted, lock_qualified=lock_qualified
+        )
+    except credentials.ModelAmbiguous as ambiguous:
+        raise RouteError("model_ambiguous", ambiguous.message, 400) from None
+    if resolved is None:
+        raise RouteError(
+            "model_not_found", "the requested model is not available", 404
+        )
+
+    try:
+        selected = await candidates(catalog_entries)
+    except RouteError as exc:
+        if exc.code == "AI_NO_PROVIDER" and resolved.locked:
+            raise RouteError(
+                "provider_unavailable",
+                f"provider '{resolved.entry.get('name')}' is currently unavailable",
+                503,
+            ) from None
+        raise
+
+    picked = credentials.route_candidates(selected, resolved)[:max_attempts]
+    if not picked:
+        if resolved.locked:
+            raise RouteError(
+                "provider_unavailable",
+                f"provider '{resolved.entry.get('name')}' is currently unavailable",
+                503,
+            )
+        raise RouteError("AI_NO_PROVIDER", NO_PROVIDER_MESSAGE, 503)
+    # 首选渠道冷却被过滤后，落到同裸名的备选渠道：同步更新 resolved，保证上游裸名与审计口径一致。
+    if picked[0] is not resolved.entry:
+        resolved = credentials.ResolvedModel(
+            entry=picked[0],
+            model=resolved.model,
+            qualified=credentials.qualified_model_id(picked[0], resolved.model),
+            locked=bool(resolved.locked),
+        )
+    return SelectedRoute(
+        resolved=resolved,
+        candidates=picked,
+        locked=bool(resolved.locked),
+        requested_provider=None,
+    )
+
+
+async def select_route(
+    user_oid: str,
+    model: object,
+    *,
+    forced: str | None = None,
+    allow_default: bool = False,
+    lock_qualified: bool = False,
+    max_attempts: int = 2,
+) -> SelectedRoute:
+    """加载用户可见目录并完成选路。"""
+    entries = await credentials.catalog(user_oid)
+    return await select_route_from_entries(
+        entries,
+        model,
+        forced=forced,
+        allow_default=allow_default,
+        lock_qualified=lock_qualified,
+        max_attempts=max_attempts,
+    )
 
 
 def _get_semaphore() -> asyncio.Semaphore:

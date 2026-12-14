@@ -444,6 +444,31 @@ describe('后台执行', () => {
     await expect(fetchActiveRuns()).resolves.toEqual([])
   })
 
+  it('提交：显式指定 provider 时透传到 runs 请求体', async () => {
+    axiosMock.mockResolvedValueOnce(
+      ok({
+        run_id: runFixture.oid,
+        message_oid: messageFixture.oid,
+        status: 'queued',
+        provider: 'team'
+      }, 202)
+    )
+
+    const result = await submitRun(conversationFixture.oid, '查一下', {
+      clientMsgId: 'abc',
+      provider: 'team'
+    })
+
+    expect(result.provider).toBe('team')
+    expect(axiosMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'post',
+        url: `/ai/conversations/${conversationFixture.oid}/runs`,
+        data: { content: '查一下', client_msg_id: 'abc', provider: 'team' }
+      })
+    )
+  })
+
   it('run 不存在（404）时抛带错误码的 AI 错误', async () => {
     axiosMock.mockResolvedValueOnce({
       status: 404,
