@@ -898,6 +898,7 @@ export async function streamChatCompletion(options: StreamChatOptions): Promise<
     }
   }
 
+  let streamFinished = false
   try {
     for (;;) {
       const chunk = await reader.read()
@@ -905,6 +906,7 @@ export async function streamChatCompletion(options: StreamChatOptions): Promise<
         buffer += decoder.decode(chunk.value, { stream: true })
       }
       if (chunk.done) {
+        streamFinished = true
         // Flush a trailing multi-byte character before the final parse.
         buffer += decoder.decode()
       }
@@ -930,6 +932,9 @@ export async function streamChatCompletion(options: StreamChatOptions): Promise<
       }
     }
   } finally {
+    if (!streamFinished) {
+      void reader.cancel?.().catch(() => {})
+    }
     reader.releaseLock?.()
   }
 

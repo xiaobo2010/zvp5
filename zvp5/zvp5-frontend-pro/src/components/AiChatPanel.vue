@@ -346,7 +346,7 @@ function resetRunState() {
   pendingProposalCount.value = 0
 }
 
-async function selectSession(oid: string) {
+async function selectSession(oid: string, options: { initialActiveRun?: AiRun | null } = {}) {
   if (!oid) return
 
   if (oid === activeOid.value) {
@@ -375,6 +375,13 @@ async function selectSession(oid: string) {
   await loadHistory(oid, epoch)
   if (epoch !== viewEpoch) return
   void scrollToBottom()
+  if (options.initialActiveRun) {
+    const run = options.initialActiveRun
+    activeRun.value = run
+    runError.value = ''
+    startPolling(run.oid, oid, epoch, run.rounds)
+    return
+  }
   void adoptActiveRun(oid, epoch)
 }
 
@@ -768,7 +775,7 @@ async function resumeActiveRunOnMount() {
     if (epoch !== viewEpoch || activeOid.value) return
     const run = runs.find((item) => isRunActive(item.status) && item.conversation_oid)
     if (!run) return
-    await selectSession(run.conversation_oid)
+    await selectSession(run.conversation_oid, { initialActiveRun: run })
   } catch {
     // No active run / feature unavailable: stay on the empty state.
   }

@@ -261,6 +261,7 @@ export async function streamRunEvents(
       }
     }
 
+    let streamFinished = false
     try {
       for (;;) {
         const chunk = await reader.read()
@@ -268,6 +269,7 @@ export async function streamRunEvents(
           buffer += decoder.decode(chunk.value, { stream: true })
         }
         if (chunk.done) {
+          streamFinished = true
           buffer += decoder.decode()
         }
         const state = parseSseChunk(buffer, '')
@@ -288,6 +290,9 @@ export async function streamRunEvents(
         }
       }
     } finally {
+      if (!streamFinished) {
+        void reader.cancel?.().catch(() => {})
+      }
       reader.releaseLock?.()
     }
 

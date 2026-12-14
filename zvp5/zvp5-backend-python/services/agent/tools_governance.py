@@ -761,17 +761,35 @@ def _check_quota_kind(kind: Any) -> str:
     return target
 
 
-async def _prepare_ai_quota_set(
-    user: dict, user_oid: str, kind: str, limit_count: int
-) -> Any:
-    target_kind = _check_quota_kind(kind)
-    limit = _clamp(limit_count, 0, QUOTA_LIMIT_MAX, -1)
-    if limit < 0:
+def _check_quota_limit(limit_count: Any) -> int:
+    if isinstance(limit_count, bool):
         raise AgentError(
             "AI_AGENT_BAD_ARGUMENT",
             f"limit_count must be 0..{QUOTA_LIMIT_MAX}",
             400,
         )
+    try:
+        limit = int(limit_count)
+    except (TypeError, ValueError, OverflowError):
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT",
+            f"limit_count must be 0..{QUOTA_LIMIT_MAX}",
+            400,
+        ) from None
+    if limit < 0 or limit > QUOTA_LIMIT_MAX:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT",
+            f"limit_count must be 0..{QUOTA_LIMIT_MAX}",
+            400,
+        )
+    return limit
+
+
+async def _prepare_ai_quota_set(
+    user: dict, user_oid: str, kind: str, limit_count: int
+) -> Any:
+    target_kind = _check_quota_kind(kind)
+    limit = _check_quota_limit(limit_count)
     target = await _load_user(user_oid)
     target_oid = str(target.get("_id") or "")
     snapshot = await quota.admin_snapshot(
@@ -801,13 +819,7 @@ async def _impl_ai_quota_set(
     user: dict, user_oid: str, kind: str, limit_count: int
 ) -> dict:
     target_kind = _check_quota_kind(kind)
-    limit = _clamp(limit_count, 0, QUOTA_LIMIT_MAX, -1)
-    if limit < 0:
-        raise AgentError(
-            "AI_AGENT_BAD_ARGUMENT",
-            f"limit_count must be 0..{QUOTA_LIMIT_MAX}",
-            400,
-        )
+    limit = _check_quota_limit(limit_count)
     target = await _load_user(user_oid)
     target_oid = str(target.get("_id") or "")
     result = await quota.set_user_limit(target_oid, target_kind, limit)

@@ -346,6 +346,7 @@ async function consumeStream(
     }
   }
 
+  let streamFinished = false
   try {
     for (;;) {
       const chunk = await reader.read()
@@ -353,6 +354,7 @@ async function consumeStream(
         buffer += decoder.decode(chunk.value, { stream: true })
       }
       if (chunk.done) {
+        streamFinished = true
         // 冲刷解码器里剩下的多字节字符，否则末尾一个汉字会被丢掉。
         buffer += decoder.decode()
       }
@@ -380,6 +382,9 @@ async function consumeStream(
       }
     }
   } finally {
+    if (!streamFinished) {
+      void reader.cancel?.().catch(() => {})
+    }
     reader.releaseLock?.()
   }
 

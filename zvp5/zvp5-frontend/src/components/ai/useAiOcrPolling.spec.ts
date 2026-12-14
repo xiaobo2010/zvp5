@@ -138,4 +138,28 @@ describe('OCR 轮询', () => {
     expect(fetchResult).toHaveBeenCalledTimes(1)
     expect(polling.isRunning('oid-7')).toBe(false)
   })
+
+  it('stop 在 poll 在飞期间调用后不回调也不重排定时器', async () => {
+    let resolveInFlight: (value: OcrResult | undefined) => void = () => undefined
+    const fetchResult = vi.fn(
+      () =>
+        new Promise<OcrResult | undefined>((resolve) => {
+          resolveInFlight = resolve
+        })
+    )
+    const onUpdate = vi.fn()
+    const polling = useAiOcrPolling({ intervalMs: 100, fetchResult, onUpdate })
+
+    polling.start('oid-8')
+    expect(polling.isRunning('oid-8')).toBe(true)
+    polling.stop('oid-8')
+    expect(polling.isRunning('oid-8')).toBe(false)
+
+    resolveInFlight({ status: 'processing' })
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(fetchResult).toHaveBeenCalledTimes(1)
+    expect(polling.isRunning('oid-8')).toBe(false)
+  })
 })

@@ -1060,3 +1060,11 @@ def test_direct_args_summary_is_marked_and_still_redacted() -> None:
 
 def test_direct_args_summary_handles_missing_arguments() -> None:
     assert json.loads(executor._direct_args_text(None))["direct"] is True
+
+
+@pytest.mark.asyncio
+async def test_user_ban_rejects_invalid_user_oid(env) -> None:
+    with pytest.raises(AgentError) as caught:
+        await _impl("user_ban", user_oid="not-an-oid", reason="test")
+    assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
+    assert caught.value.status_code == 400

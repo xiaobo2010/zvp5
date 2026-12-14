@@ -39,6 +39,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -548,7 +549,8 @@ async def _call_upstream_stream(
         try:
             async with routing.slot():
                 chunks = providers.chat_completion_stream_json(body, entry, api_key)
-                result = await _collect_stream(chunks, on_delta=_delta)
+                async with contextlib.aclosing(chunks):
+                    result = await _collect_stream(chunks, on_delta=_delta)
         except providers.StreamNotSSE as exc:
             await routing.mark_success(key)
             if not isinstance(exc.payload, dict):

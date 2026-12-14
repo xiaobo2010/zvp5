@@ -323,12 +323,19 @@ function userContentOf(message: AiMessage): { text: string; oids: string[] } {
   return parseUserContent(message.content)
 }
 
+let unmounted = false
+
 async function ensureThumb(oid: string) {
   if (!oid || messageThumbs.value[oid] || thumbLoading.has(oid)) return
   thumbLoading.add(oid)
   try {
     const blob = await getThumb(oid)
-    messageThumbs.value = { ...messageThumbs.value, [oid]: URL.createObjectURL(blob) }
+    const url = URL.createObjectURL(blob)
+    if (unmounted) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    messageThumbs.value = { ...messageThumbs.value, [oid]: url }
   } catch {
     // 读不到缩略图（已删除/无权限）就不显示图片，正文照常。
   } finally {
@@ -368,9 +375,13 @@ async function onImagesPicked(event: Event) {
       return
     }
   }
+  const originOid = store.currentOid
   uploadingImages.value = true
   try {
     const results = await uploadAttachment(files, 'agent')
+    if (unmounted || store.currentOid !== originOid) {
+      return
+    }
     for (let index = 0; index < results.length; index += 1) {
       const oid = results[index]._id
       const preview = URL.createObjectURL(files[index])
@@ -784,20 +795,32 @@ function ackRisk() {
  * （确认跟账号走，换设备同样生效）；服务端未确认或查询失败一律弹框兜底，
  * 网络错误不外抛、不卡死门禁。
  */
+let riskGateInFlight: Promise<boolean> | null = null
+
 async function passRiskGate(): Promise<boolean> {
   if (riskAcked()) {
     return true
   }
-  try {
-    const status = await getAgentRiskAck()
-    if (status.acked) {
-      markRiskAckedLocally()
-      return true
-    }
-  } catch {
-    /* 查询失败按未确认处理：弹原有风险框，不把错误暴露成页面报错 */
+  if (riskGateInFlight) {
+    return riskGateInFlight
   }
-  return await openRisk()
+  riskGateInFlight = (async () => {
+    try {
+      const status = await getAgentRiskAck()
+      if (status.acked) {
+        markRiskAckedLocally()
+        return true
+      }
+    } catch {
+      /* 查询失败按未确认处理：弹原有风险框，不把错误暴露成页面报错 */
+    }
+    return await openRisk()
+  })()
+  try {
+    return await riskGateInFlight
+  } finally {
+    riskGateInFlight = null
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -1620,15 +1643,21 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
         attachmentOids
       })
     )
+    if (unmounted || store.currentOid !== conversation.oid) {
+      return
+    }
     resetComposerImages()
     // 提交成功：这条已经落库，下一条消息用新键。
     pendingClientMsgId.value = null
     pendingClientText.value = ''
     await store.refreshMessages()
-    if (userMessagePersisted(text)) {
+    if (!unmounted && store.currentOid === conversation.oid && userMessagePersisted(text)) {
       pendingUser.value = ''
     }
   } catch (error) {
+    if (unmounted || store.currentOid !== conversation.oid) {
+      return
+    }
     if (error === UNLOCK_CANCELLED) {
       // 取消解锁：把没发出去的内容还回输入框，别让用户白打一遍。
       pendingUser.value = ''
@@ -1671,11 +1700,15 @@ async function cancelRun() {
 // 换会话时把思考强度对齐到该会话当前值。
 watch(
   () => store.currentOid,
-  () => {
+  (next, prev) => {
     thinkingChoice.value = store.current?.thinking ?? ''
     // 幂等键跟着会话走：上一条会话里没确认成功的那次提交，不该带到新会话。
     pendingClientMsgId.value = null
     pendingClientText.value = ''
+    pendingUser.value = ''
+    if (prev && next !== prev) {
+      clearPendingImages()
+    }
   }
 )
 
@@ -1739,10 +1772,16 @@ onMounted(async () => {
   void loadPendingProposals()
   // 会话列表与活跃 run 互不依赖：并行拉，首屏少等一个来回。
   const [, runs] = await Promise.all([store.loadConversations(), store.loadActiveRuns()])
+  if (unmounted) {
+    return
+  }
   // 先问一次有没有在跑的任务：有就接管进度，不另起一轮。
   const active = runs.find((item) => item.status === 'queued' || item.status === 'running')
   if (active) {
     await store.adoptRun(active, { streaming: streamingEnabled.value })
+    return
+  }
+  if (store.currentOid) {
     return
   }
   // 接着上一次那个会话：列表按更新时间倒序，第一个就是最近聊的。
@@ -1755,10 +1794,14 @@ onMounted(async () => {
     // 没确认风险提示：停在空态，什么都没动
     return
   }
+  if (unmounted || store.currentOid) {
+    return
+  }
   await store.selectConversation(latest.oid)
 })
 
 onUnmounted(() => {
+  unmounted = true
   stopCooldown()
   stopProposalTimer()
   stopUnlockTimer()

@@ -504,6 +504,7 @@ function openPromptsFor(log: AiLogRecord) {
   promptFilterName.value = log.userName || shortOid(log.userOid)
   promptsPage.value = 1
   promptsLoaded.value = false
+  promptsError.value = ''
   if (activeTab.value === 'prompts') {
     void loadPrompts()
   } else {

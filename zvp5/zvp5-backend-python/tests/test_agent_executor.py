@@ -539,6 +539,95 @@ async def test_permission_denied_tool_is_logged_as_denied(monkeypatch, env) -> N
     assert events.rows[0]["tool_kind"] == "write"
 
 
+@pytest.mark.asyncio
+async def test_student_with_ai_agent_enabled_is_denied_list_activity_members(
+    monkeypatch, env
+) -> None:
+    _audit, events, _quota, _activities, _capture = env
+    monkeypatch.setitem(policy._features, ("student", "ai.agent"), True)
+    monkeypatch.setitem(policy._quotas, ("student", "af"), 1000)
+
+    class _NoReadMembersRepo:
+        async def list_raw(self, *_args, **_kwargs):
+            raise AssertionError("members repo must not run for denied student")
+
+    monkeypatch.setattr(backends, "get_members_repo", lambda session=None: _NoReadMembersRepo())
+    upstream = ScriptedUpstream(
+        [
+            _completion(
+                "",
+                tool_calls=[
+                    _tool_call("list_activity_members", {"activity_id": "a" * 24, "search": ""})
+                ],
+            ),
+            _completion("denied"),
+        ]
+    )
+    monkeypatch.setattr(providers, "chat_completion", upstream)
+
+    result = await executor.run(
+        user={"id": USER, "per": ["student"]},
+        messages=[{"role": "user", "content": "列出成员"}],
+        model=MODEL,
+    )
+
+    assert result["events"][0]["status"] == "denied"
+    assert events.rows[0]["status"] == "denied"
+    assert events.rows[0]["tool_name"] == "list_activity_members"
+    assert events.rows[0]["tool_kind"] == "read"
+    tool_msg = json.loads(upstream.payloads[1]["messages"][3]["content"])
+    assert tool_msg == {"error": "permission_denied", "tool": "list_activity_members"}
+
+
+@pytest.mark.asyncio
+async def test_admin_and_department_can_call_list_activity_members_via_executor(
+    monkeypatch, env
+) -> None:
+    oid = "a" * 24
+    recorded_member_oids: list[object] = []
+
+    class _Acts:
+        async def get(self, _oid: str):
+            return {"_id": oid, "name": "test"}
+
+    class _Users:
+        async def list_by_name_or_id(self, _pattern: str):
+            raise AssertionError("list_by_name_or_id must not run for blank search")
+
+    class _Members:
+        async def list_raw(self, _aid: str, **kwargs):
+            recorded_member_oids.append(kwargs.get("member_oids"))
+            return [{"_id": "m1", "member": "u1", "member_name": "张三", "mode": "on-campus", "status": "effective", "duration": 2.0}], 1
+
+    monkeypatch.setattr(backends, "get_activities_repo", lambda session=None: _Acts())
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: _Users())
+    monkeypatch.setattr(backends, "get_members_repo", lambda session=None: _Members())
+
+    for role in ("admin", "department"):
+        message, proposal, status, _note = await executor._run_tool(
+            call=_tool_call("list_activity_members", {"activity_id": oid, "search": ""}),
+            user={"id": USER, "per": [role]},
+            request_id="r" * 32,
+            round_no=1,
+        )
+        assert proposal is None
+        assert status == "executed"
+        payload = json.loads(message["content"])
+        assert payload["total"] == 1
+
+    assert recorded_member_oids == [None, None]
+
+    bad_msg, bad_proposal, bad_status, _note = await executor._run_tool(
+        call=_tool_call("list_activity_members", {"activity_id": "not-an-oid"}),
+        user={"id": USER, "per": ["admin"]},
+        request_id="r" * 32,
+        round_no=1,
+    )
+    assert bad_proposal is None
+    assert bad_status == "failed"
+    assert json.loads(bad_msg["content"])["code"] == "AI_AGENT_BAD_ARGUMENT"
+
+
 # ---------------------------------------------------------------------------
 # 成本闸
 # ---------------------------------------------------------------------------

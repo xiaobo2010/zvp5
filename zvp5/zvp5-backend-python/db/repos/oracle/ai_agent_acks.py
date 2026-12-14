@@ -111,8 +111,8 @@ class OracleAIAgentAcksRepo:
                         raise
                     await session.rollback()
                 existing = await _read(session, user)
-            if owns:
-                await session.commit()
+                if owns:
+                    await session.commit()
         return existing if existing is not None else now
 
 

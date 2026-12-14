@@ -175,10 +175,14 @@ async function fetchTasks(reset: boolean): Promise<void> {
 
 async function load() {
   loading.value = true
+  const task = fetchTasks(true)
+  const seq = listSeq
   try {
-    await fetchTasks(true)
+    await task
   } finally {
-    loading.value = false
+    if (seq === listSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -610,24 +614,35 @@ const runsPage = ref(1)
 const runsPerpage = ref(20)
 const runsTarget = ref<AiScheduledTask | null>(null)
 
+let runsSeq = 0
+
 async function loadRuns() {
   const target = runsTarget.value
   if (!target) {
     return
   }
+  const seq = ++runsSeq
   runsLoading.value = true
   runsFailed.value = false
   try {
     const result = await listAiScheduledTaskRuns(target.oid, runsPage.value, runsPerpage.value)
+    if (seq !== runsSeq || runsTarget.value?.oid !== target.oid) {
+      return
+    }
     runs.value = result.rows
     runsTotal.value = result.total
   } catch (error) {
+    if (seq !== runsSeq || runsTarget.value?.oid !== target.oid) {
+      return
+    }
     runs.value = []
     runsTotal.value = 0
     runsFailed.value = true
     reportError(error)
   } finally {
-    runsLoading.value = false
+    if (seq === runsSeq) {
+      runsLoading.value = false
+    }
   }
 }
 

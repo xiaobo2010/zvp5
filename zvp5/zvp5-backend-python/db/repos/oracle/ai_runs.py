@@ -185,7 +185,11 @@ def _claim_cas_stmt(run_id: str, at: datetime):
     """``queued → running`` 的 CAS：行锁已在手，这一步同时写开始时间与心跳。"""
     return (
         update(ai_runs_tbl)
-        .where(ai_runs_tbl.c.oid == run_id, ai_runs_tbl.c.status == "queued")
+        .where(
+            ai_runs_tbl.c.oid == run_id,
+            ai_runs_tbl.c.status == "queued",
+            ai_runs_tbl.c.cancel_requested == 0,
+        )
         .values(status="running", started_at=at, heartbeat_at=at)
     )
 

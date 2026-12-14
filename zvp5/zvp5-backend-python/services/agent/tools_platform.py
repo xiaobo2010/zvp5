@@ -42,7 +42,7 @@ from util.user import get_user_display_name
 
 from . import ops_auth
 from .ops_tools import _admin_only, _cap, _params
-from .tool_impl import AgentError
+from .tool_impl import AgentError, _oid_arg
 from .tools import READ, WRITE, ToolDef, _register
 
 logger = logging.getLogger(__name__)
@@ -514,7 +514,7 @@ async def _resolve_target(user_oid: Any, business_id: Any) -> dict:
     sid = _text(business_id)
     repo = backends.get_users_repo()
     if oid:
-        target = await repo.get_by_oid(oid)
+        target = await repo.get_by_oid(_oid_arg(oid, "user_oid"))
     elif sid:
         target = await repo.find_by_business_id(sid)
     else:

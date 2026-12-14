@@ -400,6 +400,23 @@ async def test_timeout_kills_the_child(monkeypatch) -> None:
     assert process.killed is True
 
 
+@pytest.mark.asyncio
+async def test_script_run_kills_subprocess_on_cancellation(monkeypatch) -> None:
+    process = FakeProcess(hang=True)
+    patch_exec(monkeypatch, process)
+
+    task = asyncio.create_task(
+        tools_scripts._impl_script_run(
+            ADMIN, name="clear_device_bans", before="2026-10-01"
+        )
+    )
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert process.killed is True
+
+
 # ---------------------------------------------------------------------------
 # executor：未知调用的回包带可用工具清单
 # ---------------------------------------------------------------------------

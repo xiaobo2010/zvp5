@@ -700,6 +700,27 @@ async def test_quota_set_rejects_unknown_kind() -> None:
     assert exc.value.status_code == 400
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_limit",
+    [-1, -50, tools_governance.QUOTA_LIMIT_MAX + 1, True, False, "bad"],
+)
+async def test_quota_set_rejects_out_of_range_and_boolean_limits(bad_limit) -> None:
+    with pytest.raises(AgentError) as prep_exc:
+        await _prepare(
+            "ai_quota_set", user_oid=TARGET["_id"], kind="af", limit_count=bad_limit
+        )
+    assert prep_exc.value.status_code == 400
+    assert prep_exc.value.code == "AI_AGENT_BAD_ARGUMENT"
+
+    with pytest.raises(AgentError) as impl_exc:
+        await _impl(
+            "ai_quota_set", user_oid=TARGET["_id"], kind="af", limit_count=bad_limit
+        )
+    assert impl_exc.value.status_code == 400
+    assert impl_exc.value.code == "AI_AGENT_BAD_ARGUMENT"
+
+
 # ---------------------------------------------------------------------------
 # attachment_gc_run
 # ---------------------------------------------------------------------------

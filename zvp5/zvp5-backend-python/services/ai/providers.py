@@ -16,7 +16,9 @@ settings：凭据目录已经决定「这次该打谁」，这里只负责把请
 
 from __future__ import annotations
 
+import asyncio
 import codecs
+import contextlib
 import json
 import logging
 from typing import AsyncIterator, Mapping
@@ -43,12 +45,20 @@ MAX_KEEPALIVE_CONNECTIONS = 16
 MODEL_LIST_PATH = "/models"
 
 _client: httpx.AsyncClient | None = None
+_client_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _client_instance() -> httpx.AsyncClient:
-    global _client
-    if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(
+    global _client, _client_loop
+    client = _client
+    closed = client is None or getattr(client, "is_closed", False)
+    if not closed and _client_loop is not None:
+        try:
+            closed = asyncio.get_running_loop() is not _client_loop
+        except RuntimeError:
+            closed = True
+    if closed:
+        client = httpx.AsyncClient(
             trust_env=False,
             follow_redirects=False,
             limits=httpx.Limits(
@@ -56,14 +66,20 @@ def _client_instance() -> httpx.AsyncClient:
                 max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS,
             ),
         )
-    return _client
+        _client = client
+        try:
+            _client_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _client_loop = None
+    return client
 
 
 async def aclose() -> None:
-    global _client
-    if _client is not None and not _client.is_closed:
-        await _client.aclose()
-    _client = None
+    global _client, _client_loop
+    client, _client = _client, None
+    _client_loop = None
+    if client is not None and not getattr(client, "is_closed", False):
+        await client.aclose()
 
 
 def _timeout(entry: dict) -> httpx.Timeout:
@@ -477,46 +493,48 @@ async def chat_completion_stream_json(
     buffer = ""
     first = True
     decoder = codecs.getincrementaldecoder("utf-8")()
+
+    def _decode_payloads(text_buffer: str) -> tuple[list[dict], str, bool]:
+        payloads, rest = _sse_payloads(text_buffer)
+        chunks: list[dict] = []
+        for text in payloads:
+            if text.strip() == "[DONE]":
+                return chunks, "", True
+            try:
+                chunk = json.loads(text)
+            except ValueError:
+                raise RouteError(
+                    "AI_UPSTREAM_ERROR", "upstream sent a malformed stream frame", 502
+                ) from None
+            if isinstance(chunk, Mapping):
+                chunks.append(dict(chunk))
+        return chunks, rest, False
+
     stream = chat_completion_stream(payload, entry, api_key)
-    async for raw in stream:
-        if first:
-            first = False
-            if not _looks_like_sse(raw):
-                body = bytearray(raw)
-                async for more in stream:
-                    body.extend(more)
-                try:
-                    parsed = json.loads(bytes(body).decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    raise RouteError(
-                        "AI_UPSTREAM_ERROR", "upstream returned malformed json", 502
-                    ) from None
-                raise StreamNotSSE(parsed)
-        buffer += decoder.decode(raw)
-        payloads, buffer = _sse_payloads(buffer)
-        for text in payloads:
-            if text.strip() == "[DONE]":
+    async with contextlib.aclosing(stream):
+        async for raw in stream:
+            if first:
+                first = False
+                if not _looks_like_sse(raw):
+                    body = bytearray(raw)
+                    async for more in stream:
+                        body.extend(more)
+                    try:
+                        parsed = json.loads(bytes(body).decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        raise RouteError(
+                            "AI_UPSTREAM_ERROR", "upstream returned malformed json", 502
+                        ) from None
+                    raise StreamNotSSE(parsed)
+            buffer += decoder.decode(raw)
+            chunks, buffer, done = _decode_payloads(buffer)
+            for chunk in chunks:
+                yield chunk
+            if done:
                 return
-            try:
-                chunk = json.loads(text)
-            except ValueError:
-                raise RouteError(
-                    "AI_UPSTREAM_ERROR", "upstream sent a malformed stream frame", 502
-                ) from None
-            if isinstance(chunk, Mapping):
-                yield dict(chunk)
-    buffer += decoder.decode(b"", final=True)
-    if buffer.strip():
-        # 没有结尾空行的小上游：最后一段也尝试解析，避免丢掉唯一一帧。
-        payloads, _ = _sse_payloads(buffer + "\n\n")
-        for text in payloads:
-            if text.strip() == "[DONE]":
-                return
-            try:
-                chunk = json.loads(text)
-            except ValueError:
-                raise RouteError(
-                    "AI_UPSTREAM_ERROR", "upstream sent a malformed stream frame", 502
-                ) from None
-            if isinstance(chunk, Mapping):
-                yield dict(chunk)
+        buffer += decoder.decode(b"", final=True)
+        if buffer.strip():
+            # 没有结尾空行的小上游：最后一段也尝试解析，避免丢掉唯一一帧。
+            chunks, _rest, _done = _decode_payloads(buffer + "\n\n")
+            for chunk in chunks:
+                yield chunk

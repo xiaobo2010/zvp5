@@ -483,3 +483,30 @@ def test_ocr_engine_public_endpoint_is_accepted(monkeypatch):
 def test_ocr_endpoint_check_ignores_engines_without_urls():
     assert asyncio.run(ocr_engines.blocked_endpoint({"model": "x"}, None)) is None
     assert asyncio.run(ocr_engines.blocked_endpoint(None, None)) is None
+
+
+def test_provider_client_rebuilds_across_event_loops():
+    import httpx
+
+    seen: list[tuple[int, object, object]] = []
+
+    async def _probe() -> None:
+        first = providers._client_instance()
+        second = providers._client_instance()
+        assert first is second
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True}))
+        first._transport = transport
+        resp = await first.get("https://unit.test/ping")
+        assert resp.status_code == 200
+        seen.append((id(first), first, providers._client_loop))
+
+    try:
+        asyncio.run(_probe())
+        asyncio.run(_probe())
+    finally:
+        providers._client = None
+        providers._client_loop = None
+
+    assert len(seen) == 2
+    assert seen[0][0] != seen[1][0]
+    assert seen[0][2] is not seen[1][2]

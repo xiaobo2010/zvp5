@@ -578,3 +578,173 @@ def test_stats_cache_stmt_is_still_one_row_per_window() -> None:
 
     assert "GROUP BY" not in sql
     assert "cache_read_tokens" in sql
+
+
+def test_ai_runs_claim_cas_excludes_cancelled_runs() -> None:
+    from db.repos.oracle import ai_runs as ai_runs_repo
+
+    sql = _sql(ai_runs_repo._claim_cas_stmt("r" * 24, TS))
+    assert "ai_runs.status = 'queued'" in sql
+    assert "ai_runs.cancel_requested = 0" in sql
+
+
+@pytest.mark.asyncio
+async def test_quota_requests_pending_user_oids_chunks_over_1000() -> None:
+    from db.repos.oracle.ai_quota_requests import OracleAIQuotaRequestsRepo
+
+    executed_sizes: list[int] = []
+
+    class _Session:
+        async def execute(self, stmt):
+            sql = _sql(stmt)
+            executed_sizes.append(sql.count("0000000000000000000"))
+
+            class _Res:
+                def all(self):
+                    return []
+
+            return _Res()
+
+    oids = [f"{i:024x}" for i in range(1005)] + [f"{0:024x}"]
+    found = await OracleAIQuotaRequestsRepo(_Session()).pending_user_oids(oids, PERIOD)
+    assert found == set()
+    assert len(executed_sizes) == 2
+    assert executed_sizes[0] == 1000
+    assert executed_sizes[1] == 5
+
+
+@pytest.mark.asyncio
+async def test_repo_updates_translate_integrity_error_to_duplicate() -> None:
+    from contextlib import asynccontextmanager
+    from sqlalchemy.exc import IntegrityError
+    from db.repos.oracle.ai_api_keys import DuplicateApiKey, OracleAIApiKeysRepo
+    from db.repos.oracle.ai_credentials import DuplicateCredential, OracleAICredentialsRepo
+    from db.repos.oracle.ai_ocr_engines import DuplicateOcrEngine, OracleAIOcrEnginesRepo
+
+    class _ConflictSession:
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+        async def execute(self, _stmt):
+            raise IntegrityError("update", {}, Exception("ORA-00001"))
+
+    session = _ConflictSession()
+    with pytest.raises(DuplicateApiKey):
+        await OracleAIApiKeysRepo(session).update(USER_OID, name="dup")
+    with pytest.raises(DuplicateCredential):
+        await OracleAICredentialsRepo(session).update(USER_OID, name="dup")
+    with pytest.raises(DuplicateOcrEngine):
+        await OracleAIOcrEnginesRepo(session).update(USER_OID, name="dup")
+
+
+@pytest.mark.asyncio
+async def test_service_renames_with_oracle_repos_translate_integrity_error_to_409(
+    monkeypatch,
+) -> None:
+    from contextlib import asynccontextmanager
+    from sqlalchemy.exc import IntegrityError
+    from db import backends
+    from db.repos.oracle.ai_api_keys import OracleAIApiKeysRepo
+    from db.repos.oracle.ai_credentials import OracleAICredentialsRepo
+    from db.repos.oracle.ai_ocr_engines import OracleAIOcrEnginesRepo
+    from services.ai import api_keys, credentials, ocr_engines_admin
+
+    class _RowResult:
+        def __init__(self, mapping: dict) -> None:
+            self._mapping = mapping
+
+        def first(self):
+            return self
+
+    class _Session:
+        def __init__(self, mapping: dict) -> None:
+            self._mapping = mapping
+
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+        async def execute(self, stmt):
+            if stmt.is_select:
+                return _RowResult(self._mapping)
+            raise IntegrityError("update", {}, Exception("ORA-00001"))
+
+    key_oid = "a" * 24
+    cred_oid = "b" * 24
+    engine_oid = "c" * 24
+
+    key_session = _Session(
+        {
+            "oid": key_oid,
+            "user_oid": USER_OID,
+            "name": "k1",
+            "token_hash": "h1",
+            "key_hint": "1234",
+            "enabled": 1,
+            "expires_at": None,
+            "last_used_at": None,
+            "created_at": None,
+        }
+    )
+    cred_session = _Session(
+        {
+            "oid": cred_oid,
+            "scope": "personal",
+            "owner_oid": USER_OID,
+            "name": "c1",
+            "kind": "openai_compat",
+            "base_url": "https://api.openai.com/v1",
+            "models_json": '["gpt-4o"]',
+            "headers_json": None,
+            "api_path": None,
+            "api_key_cipher": "cipher",
+            "key_hint": "5678",
+            "enabled": 1,
+            "created_at": None,
+            "updated_at": None,
+            "expires_at": None,
+        }
+    )
+    engine_session = _Session(
+        {
+            "oid": engine_oid,
+            "name": "e1",
+            "kind": "tencent",
+            "config_json": "{}",
+            "secret_cipher": "cipher",
+            "key_hint": "9012",
+            "enabled": 1,
+            "priority": 10,
+            "created_at": None,
+            "updated_at": None,
+        }
+    )
+
+    monkeypatch.setattr(
+        backends, "get_ai_api_keys_repo", lambda session=None: OracleAIApiKeysRepo(key_session)
+    )
+    monkeypatch.setattr(
+        backends,
+        "get_ai_credentials_repo",
+        lambda session=None: OracleAICredentialsRepo(cred_session),
+    )
+    monkeypatch.setattr(
+        backends,
+        "get_ai_ocr_engines_repo",
+        lambda session=None: OracleAIOcrEnginesRepo(engine_session),
+    )
+
+    actor = {"id": USER_OID, "per": ["admin"]}
+
+    with pytest.raises(api_keys.ApiKeyError) as key_err:
+        await api_keys.update(key_oid, actor, {"name": "dup"})
+    assert (key_err.value.code, key_err.value.status_code) == ("AI_API_KEY_DUPLICATE", 409)
+
+    with pytest.raises(credentials.CredentialError) as cred_err:
+        await credentials.update_entry(oid=cred_oid, actor=actor, fields={"name": "dup"})
+    assert (cred_err.value.code, cred_err.value.status_code) == ("AI_KEY_DUPLICATE", 409)
+
+    with pytest.raises(ocr_engines_admin.RouteError) as eng_err:
+        await ocr_engines_admin.update_engine(engine_oid, {"name": "dup"})
+    assert (eng_err.value.code, eng_err.value.status_code) == ("AI_OCR_ENGINE_DUPLICATE", 409)

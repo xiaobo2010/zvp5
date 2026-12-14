@@ -235,7 +235,7 @@ def test_slot_is_released_when_a_teardown_step_raises(upstream):
 def test_slot_is_released_when_the_first_frame_fails(upstream, audit_repo):
     """首帧前上游报错：没有生成器兜底，这条出口必须自己还槽。"""
 
-    upstream(
+    stub = upstream(
         Upstream([routing.RouteError("AI_UPSTREAM_AUTH", "upstream rejected", 502)])
     )
 
@@ -244,7 +244,9 @@ def test_slot_is_released_when_the_first_frame_fails(upstream, audit_repo):
         response = await _open_stream()
 
         assert response.status_code == 502
+        assert b"AI_UPSTREAM_AUTH" in response.body
         assert _slot_value() == baseline
+        assert stub.aclose_calls == 1
 
     asyncio.run(scenario())
     assert [row["status"] for row in audit_repo.rows] == ["rejected"]
@@ -253,7 +255,7 @@ def test_slot_is_released_when_the_first_frame_fails(upstream, audit_repo):
 def test_slot_is_released_when_the_first_frame_is_cancelled(upstream):
     """首帧前被取消（BaseException）：``except Exception`` 抓不到，也得还槽。"""
 
-    upstream(Upstream([asyncio.CancelledError()]))
+    stub = upstream(Upstream([asyncio.CancelledError()]))
 
     async def scenario() -> None:
         baseline = _slot_value()
@@ -262,5 +264,36 @@ def test_slot_is_released_when_the_first_frame_is_cancelled(upstream):
             await _open_stream()
 
         assert _slot_value() == baseline
+        assert stub.aclose_calls == 1
 
     asyncio.run(scenario())
+
+
+def test_first_frame_probe_error_calls_aclose_and_falls_back_cleanly(
+    upstream, audit_repo, monkeypatch
+):
+    stub = upstream(Upstream([RuntimeError("probe broke")]))
+
+    async def _blocking(_payload, _entry, _api_key):
+        return {
+            "id": "fallback-ok",
+            "choices": [{"message": {"content": "recovered"}}],
+            "usage": {"total_tokens": 2},
+        }
+
+    monkeypatch.setattr(providers, "chat_completion", _blocking)
+
+    async def scenario() -> None:
+        baseline = _slot_value()
+        response = await _open_stream()
+
+        assert response.status_code == 200
+        assert _slot_value() == baseline
+        assert stub.aclose_calls == 1
+        chunks = [chunk async for chunk in response.body_iterator]
+        joined = b"".join(chunks).decode("utf-8")
+        assert "recovered" in joined
+        assert "[DONE]" in joined
+
+    asyncio.run(scenario())
+    assert [row["status"] for row in audit_repo.rows] == ["error", "success"]

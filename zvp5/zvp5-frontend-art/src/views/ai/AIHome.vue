@@ -73,7 +73,7 @@ function isVisible(value: string): boolean {
   return canUseAi.value
 }
 
-if (curPage && (!VALID_CURRENT.includes(curPage) || !isVisible(curPage))) {
+if (canUseAi.value && curPage && (!VALID_CURRENT.includes(curPage) || !isVisible(curPage))) {
   router.replace('/ai/chat')
 }
 
@@ -102,12 +102,21 @@ const tabs = computed<GatewayTab[]>(() =>
 )
 
 watch(current, () => {
-  router.replace('/ai/' + current.value)
+  if (route.name === 'ai-action' && route.params.action?.toString() !== current.value) {
+    router.replace('/ai/' + current.value)
+  }
 })
 
 watch(
   () => route.params.action,
   () => {
+    if (route.name !== 'ai-action') {
+      return
+    }
+    if (!canUseAi.value) {
+      router.replace('/not-found')
+      return
+    }
     const next = route.params.action?.toString()
     if (next && VALID_CURRENT.includes(next) && isVisible(next)) {
       current.value = next

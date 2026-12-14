@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import ZAiChat from './ZAiChat.vue'
 import { useUserStore } from '@/stores/user'
-import { POLL_FAST_INTERVAL_MS, POLL_INTERVAL_MS } from '@/stores/aiConversations'
+import { POLL_FAST_INTERVAL_MS, POLL_INTERVAL_MS, useAiConversationsStore } from '@/stores/aiConversations'
 import {
   ackAgentRisk,
   cancelRun,
@@ -1103,6 +1103,54 @@ describe('接回在跑的任务', () => {
     expect(fetchRunDetail).toHaveBeenCalledWith('run9', 0, 0)
 
     wrapper.unmount()
+  })
+
+  it('store 已有 currentOid 且存在活跃 run 时重进页面仍会接管进度', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useUserStore(pinia)._id = 'u1'
+
+    const first = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+    const store = useAiConversationsStore(pinia)
+    expect(store.currentOid).toBe('agent1')
+    first.unmount()
+
+    vi.mocked(fetchActiveRuns).mockResolvedValue([
+      run({ oid: 'run-reenter', conversation_oid: 'agent1', status: 'running', rounds: 2 })
+    ])
+    const reentered = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    expect(reentered.text()).toContain('ai.agent.run.background')
+    await vi.advanceTimersByTimeAsync(1500)
+    await settle()
+    expect(fetchRunDetail).toHaveBeenCalledWith('run-reenter', 0, 0)
+
+    reentered.unmount()
+  })
+
+  it('无活跃 run 时重进页面保持已有 currentOid 不自动跳回最近会话', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useUserStore(pinia)._id = 'u1'
+
+    const first = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+    await first.findAll('.ai-sessions__main')[1]!.trigger('click')
+    await settle()
+    const store = useAiConversationsStore(pinia)
+    expect(store.currentOid).toBe('agent2')
+    first.unmount()
+
+    vi.mocked(listMessages).mockClear()
+    const reentered = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    expect(store.currentOid).toBe('agent2')
+    expect(listMessages).not.toHaveBeenCalledWith('agent1', expect.anything())
+
+    reentered.unmount()
   })
 })
 

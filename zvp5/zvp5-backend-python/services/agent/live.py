@@ -112,8 +112,7 @@ class Subscription:
         self._items.append(dict(frame))
         self._wake.set()
 
-    async def get(self, timeout: float) -> dict | None:
-        """取下一帧；``timeout`` 到期返回 ``None``（调用方据此发心跳）。"""
+    def _take_ready(self) -> dict | None:
         if self._closed:
             return None
         if self.resync_pending:
@@ -126,17 +125,22 @@ class Subscription:
             if self._items:
                 self._wake.set()
             return frame
+        return None
+
+    async def get(self, timeout: float) -> dict | None:
+        """取下一帧；``timeout`` 到期返回 ``None``（调用方据此发心跳）。"""
+        ready = self._take_ready()
+        if ready is not None or self._closed:
+            return ready
         self._wake.clear()
+        ready = self._take_ready()
+        if ready is not None or self._closed:
+            return ready
         try:
             await asyncio.wait_for(self._wake.wait(), timeout=max(0.001, timeout))
         except (asyncio.TimeoutError, TimeoutError):
             return None
-        if self._closed or not self._items:
-            return None
-        frame = self._items.popleft()
-        if self._items:
-            self._wake.set()
-        return frame
+        return self._take_ready()
 
     def close(self) -> None:
         self._closed = True

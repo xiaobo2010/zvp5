@@ -405,7 +405,7 @@ _register(
             },
             ("activity_id",),
         ),
-        permission=_always,
+        permission=_privileged,
         impl=_impl_list_activity_members,
     )
 )

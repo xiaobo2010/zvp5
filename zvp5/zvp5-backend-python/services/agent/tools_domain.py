@@ -28,7 +28,6 @@ import logging
 from typing import Any
 
 from db import backends
-from db.ids import is_valid_oid
 from db.oracle.session import session_scope
 from util.ban import ban_is_active
 from util.group import get_user_permissions
@@ -104,19 +103,23 @@ async def _prepare_user_set_class(
     user: dict, target: str, class_id: str = ""
 ) -> Any:
     row = await tool_impl.resolve_user(target)
+    trimmed_class = str(class_id or "").strip()
     class_name = None
-    if str(class_id or "").strip() and is_valid_oid(class_id):
-        class_name = (await backends.get_groups_repo().get(class_id) or {}).get("name")
+    if trimmed_class:
+        normalized_class = tool_impl._oid_arg(trimmed_class, "class_id")
+        class_name = (await backends.get_groups_repo().get(normalized_class) or {}).get("name")
+    else:
+        normalized_class = ""
     return _draft(
         f"把 {row.get('name')} 的班级 {row.get('class_id') or '（无）'} → "
-        f"{class_name or class_id or '（无）'}",
+        f"{class_name or normalized_class or '（无）'}",
         {
             "kind": "user_set_class",
             "oid": str(row.get("_id") or ""),
             "name": row.get("name"),
             "business_id": row.get("id"),
             "from_class": str(row.get("class_id") or "") or None,
-            "to_class": class_id or None,
+            "to_class": normalized_class or None,
             "class_name": class_name,
             "note": "只改班级归属；角色/密码/学号不在本工具参数内",
         },
@@ -190,14 +193,15 @@ async def _impl_activity_create(
 async def _prepare_activity_update(
     user: dict, activity_id: str, name: str, description: str
 ) -> Any:
-    activity = await backends.get_activities_repo().get(activity_id)
+    oid = tool_impl._oid_arg(activity_id, "activity_id")
+    activity = await backends.get_activities_repo().get(oid)
     if activity is None:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
     return _draft(
         f"修改活动《{_activity_name(activity)}》的名称/描述",
         {
             "kind": "activity_update",
-            "activity_id": activity_id,
+            "activity_id": oid,
             "from": {
                 "name": activity.get("name"),
                 "description": activity.get("description"),
@@ -220,14 +224,15 @@ async def _impl_activity_update(
 async def _prepare_activity_review(
     user: dict, activity_id: str, status: str
 ) -> Any:
-    activity = await backends.get_activities_repo().get(activity_id)
+    oid = tool_impl._oid_arg(activity_id, "activity_id")
+    activity = await backends.get_activities_repo().get(oid)
     if activity is None:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
     return _draft(
         f"审核活动《{_activity_name(activity)}》→ {status}",
         {
             "kind": "activity_review",
-            "activity_id": activity_id,
+            "activity_id": oid,
             "activity_name": activity.get("name"),
             "from": activity.get("status"),
             "to": status,

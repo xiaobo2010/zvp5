@@ -412,7 +412,11 @@ class OracleAICredentialsRepo:
         )
         stmt = _update_stmt(normalize_oid(oid), values, _now())
         async with _session_for(self._session) as (session, owns):
-            result = await session.execute(stmt)
+            try:
+                async with session.begin_nested():
+                    result = await session.execute(stmt)
+            except IntegrityError as exc:
+                raise DuplicateCredential(name=name or "", scope="") from exc
             if owns:
                 await session.commit()
         return result.rowcount > 0

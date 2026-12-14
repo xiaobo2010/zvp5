@@ -270,9 +270,13 @@ class OracleAIApiKeysRepo:
             # 调用方先 get 过——这里返回 True 只为不把 no-op 当成 404。
             return True
         async with _session_for(self._session) as (session, owns):
-            result = await session.execute(
-                _update_stmt(normalize_oid(oid), values)
-            )
+            try:
+                async with session.begin_nested():
+                    result = await session.execute(
+                        _update_stmt(normalize_oid(oid), values)
+                    )
+            except IntegrityError as exc:
+                raise DuplicateApiKey(name=name or "") from exc
             if owns:
                 await session.commit()
         return result.rowcount > 0

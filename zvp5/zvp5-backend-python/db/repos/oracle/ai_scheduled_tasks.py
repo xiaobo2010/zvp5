@@ -384,6 +384,8 @@ class OracleAiScheduledTasksRepo:
         }
         if not payload:
             return False
+        if "enabled" in payload and payload["enabled"] is not None:
+            payload["enabled"] = 1 if bool(payload["enabled"]) else 0
         payload["updated_at"] = _now()
         stmt = (
             update(tasks_tbl)

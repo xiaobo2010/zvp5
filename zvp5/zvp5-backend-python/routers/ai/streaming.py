@@ -273,6 +273,9 @@ async def _stream_completion(
             # 逃出、槽跟着丢。``__aexit__`` 里只有 ``semaphore.release()``，没有可
             # 挂起的 await，所以这一句本身不会被取消打断。
             await _release_slot()
+            aclose = getattr(stream_iter, "aclose", None)
+            if callable(aclose):
+                await _teardown_step("probe-close", aclose())
             if not isinstance(exc, Exception):
                 raise
             code = _stream_failure_code(exc)

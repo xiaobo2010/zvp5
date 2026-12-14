@@ -410,3 +410,48 @@ async def test_reconnect_snapshot_seq_is_newer_than_previous_frames() -> None:
     )
     next_frame = _payload(await anext(frames))
     assert next_frame["seq"] > first["seq"]
+
+
+@pytest.mark.asyncio
+async def test_live_subscription_get_delivers_resync_when_overflow_happens_while_waiting() -> None:
+    import asyncio
+
+    subscription = live.subscribe("run-wait", max_pending=1)
+
+    async def _overflow() -> None:
+        await asyncio.sleep(0.01)
+        live.publish(
+            "run-wait",
+            {"type": "tool", "tool_call_id": "call_1", "status": "pending", "tool_name": "a"},
+        )
+        live.publish(
+            "run-wait",
+            {"type": "tool", "tool_call_id": "call_2", "status": "pending", "tool_name": "b"},
+        )
+
+    writer = asyncio.create_task(_overflow())
+    frame = await subscription.get(1.0)
+    await writer
+    assert frame is not None
+    assert frame["type"] == "resync"
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_stream_json_closes_underlying_stream_on_early_exit(
+    monkeypatch,
+) -> None:
+    closed = {"done": False}
+
+    async def _stream(_payload, _entry, _key):
+        try:
+            yield b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
+            yield b'data: {"choices":[{"delta":{"content":"b"}}]}\n\n'
+        finally:
+            closed["done"] = True
+
+    monkeypatch.setattr(providers, "chat_completion_stream", _stream)
+    generator = providers.chat_completion_stream_json({}, {}, "k")
+    first = await anext(generator)
+    assert first["choices"][0]["delta"]["content"] == "a"
+    await generator.aclose()
+    assert closed["done"] is True

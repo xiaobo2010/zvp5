@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.ids import new_oid, normalize_oid
 from db.models import ai_prompt_audit as ai_prompt_audit_tbl
 from db.oracle.session import session_scope
+from db.repos.pagination import page_args
 
 Row = dict[str, Any]
 
@@ -131,6 +132,7 @@ def _filters(
 
 def _page_stmt(conds: list[Any], page: int, size: int):
     """一页元数据，新记录在前（同一时刻再按 oid：``new_oid`` 前缀是时间戳）。"""
+    offset, limit = page_args(page, size)
     stmt = select(*_meta_columns()).select_from(ai_prompt_audit_tbl)
     if conds:
         stmt = stmt.where(*conds)
@@ -138,8 +140,8 @@ def _page_stmt(conds: list[Any], page: int, size: int):
         stmt.order_by(
             ai_prompt_audit_tbl.c.created_at.desc(), ai_prompt_audit_tbl.c.oid.desc()
         )
-        .offset((page - 1) * size)
-        .limit(size)
+        .offset(offset)
+        .limit(limit)
     )
 
 

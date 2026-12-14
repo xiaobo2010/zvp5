@@ -159,21 +159,23 @@ async def list_activities(
     asc: bool = False,
 ) -> dict:
     """一页活动（MCP 投影）+ 分页信息。"""
+    safe_page = max(1, int(page))
+    safe_perpage = max(1, int(perpage))
     rows, count = await backends.get_activities_repo().list_raw(
         search=search,
         atypes=normalize_activity_types(activity_type),
         sort=sort,
         asc=asc,
-        page=page,
-        size=perpage,
+        page=safe_page,
+        size=safe_perpage,
     )
     return {
         "activities": [_project(row, MCP_ACTIVITY_KEYS) for row in rows],
         "pagination": {
             "total": count,
-            "page": page,
-            "perpage": perpage,
-            "totalPages": (count + perpage - 1) // perpage,
+            "page": safe_page,
+            "perpage": safe_perpage,
+            "totalPages": (count + safe_perpage - 1) // safe_perpage,
         },
     }
 
@@ -191,25 +193,25 @@ async def get_activity_detail(activity_id: str) -> dict:
     活动不存在时抛 :class:`AgentError`（404）：MCP 端点需要的是 HTTP 语义，
     共享层给错误码，路由层决定怎么回。
     """
-    activity = await backends.get_activities_repo().get(activity_id)
+    oid = _oid_arg(activity_id, "activity_id")
+    activity = await backends.get_activities_repo().get(oid)
     if not activity:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
     data = _project(activity, MCP_ACTIVITY_DETAIL_KEYS)
-    data["id"] = activity_id
-    data["members_count"] = await backends.get_members_repo().count_for_activity(
-        activity_id
-    )
+    data["id"] = oid
+    data["members_count"] = await backends.get_members_repo().count_for_activity(oid)
     return data
 
 
 async def activity_statistics(activity_id: str) -> dict:
     """活动的时长统计（MCP 契约：``total_members`` / 均值 / 中位数 / …）。"""
-    if not await backends.get_activities_repo().get(activity_id):
+    oid = _oid_arg(activity_id, "activity_id")
+    if not await backends.get_activities_repo().get(oid):
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
 
     # 与时长重建口径一致：只有 effective 的成员计数（pending/refused 不算）。
     members = await backends.get_members_repo().list_by_activity(
-        activity_id, status="effective"
+        oid, status="effective"
     )
     if not members:
         return {"total_members": 0, "statistics": None}
@@ -248,14 +250,19 @@ async def list_activity_members(
     ``search`` 先按姓名/学号把用户缩成 oid 集合，再按 oid 过滤成员——与路由层
     完全相同的两步查询；不这么做就得在成员表上 join 用户表，而仓储没有那条语句。
     """
-    if not await backends.get_activities_repo().get(activity_id):
+    oid = _oid_arg(activity_id, "activity_id")
+    if not await backends.get_activities_repo().get(oid):
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
 
-    searched_users = await backends.get_users_repo().list_by_name_or_id(search)
-    member_ids = [str(item["_id"]) for item in searched_users]
+    keyword = (search or "").strip()
+    if keyword:
+        searched_users = await backends.get_users_repo().list_by_name_or_id(keyword)
+        member_ids: list[str] | None = [str(item["_id"]) for item in searched_users]
+    else:
+        member_ids = None
 
     members, count = await backends.get_members_repo().list_raw(
-        str(activity_id),
+        oid,
         member_oids=member_ids,
         sort=sort,
         asc=asc,
@@ -277,14 +284,15 @@ async def list_activity_members(
 
 async def user_volunteer_time(user_id: str) -> dict:
     """某用户的义工时长（缓存口径，与 ``GET /api/v1/users/{id}/time`` 一致）。"""
-    return await calculate_user_time(user_id, allow_cache=True)
+    return await calculate_user_time(_oid_arg(user_id, "user_id"), allow_cache=True)
 
 
 async def user_activities(*, user_id: str, page: int = 1, perpage: int = 10) -> dict:
     """某用户参与的活动 + 他自己的那行成员记录（``mine``）。"""
+    oid = _oid_arg(user_id, "user_id")
     search = ""
     rows, total = await backends.get_members_repo().list_for_user_activities(
-        user_id, search, "_id", False, page, perpage
+        oid, search, "_id", False, page, perpage
     )
     activities: list[dict] = []
     for row in rows:
@@ -353,14 +361,16 @@ async def _load_membership(activity_id: str, member_id: str) -> tuple[dict, dict
     任意活动 id 就能改到别人活动的成员。``member_id`` 是成员行 oid（session id），
     不是用户 oid —— 与 REST 路径参数同义。
     """
-    activity = await backends.get_activities_repo().get(activity_id)
+    act_oid = _oid_arg(activity_id, "activity_id")
+    mem_oid = _oid_arg(member_id, "member_id")
+    activity = await backends.get_activities_repo().get(act_oid)
     if not activity:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
 
-    member = await backends.get_members_repo().get_by_oid(member_id)
+    member = await backends.get_members_repo().get_by_oid(mem_oid)
     if not member:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity member not found", 404)
-    if str(member["activity"]) != activity_id:
+    if str(member["activity"]) != act_oid:
         # 不泄露真实归属：与 REST 同款「查不到」。
         raise AgentError("AI_AGENT_NOT_FOUND", "activity member not found", 404)
     return activity, member

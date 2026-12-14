@@ -179,8 +179,17 @@ async def test_platform_help_returns_markdown_answer() -> None:
 
 
 def test_read_tools_are_open_to_any_authenticated_user() -> None:
-    for name in EXPECTED_READ - {"activity_statistics"}:
+    for name in EXPECTED_READ - {"activity_statistics", "list_activity_members"}:
         assert tools.run_allowed(tools.TOOLS[name], STUDENT), name
+
+
+def test_list_activity_members_mirrors_the_rest_reader_rule() -> None:
+    tool = tools.TOOLS["list_activity_members"]
+
+    for user in (STUDENT, SECRETARY):
+        assert tools.run_allowed(tool, user) is False
+    for user in (DEPARTMENT, ADMIN):
+        assert tools.run_allowed(tool, user) is True
 
 
 def test_activity_statistics_mirrors_the_rest_reader_rule() -> None:

@@ -888,4 +888,180 @@ describe('回复及时同步', () => {
       vi.useRealTimers()
     }
   })
+
+  it('快速切换会话时丢弃过期响应，不覆盖新会话消息', async () => {
+    let resolveA: (page: { messages: AiMessage[]; has_more: boolean; total: number }) => void =
+      () => undefined
+    const convA = conversation({ oid: 'a'.repeat(32) })
+    const convB = conversation({ oid: 'b'.repeat(32) })
+    mocks.listConversations.mockResolvedValue({
+      conversations: [convA, convB],
+      next_cursor: null,
+      size: 2
+    })
+    mocks.listMessages.mockImplementation((oid: string) => {
+      if (oid === convA.oid) {
+        return new Promise((resolve) => {
+          resolveA = resolve
+        })
+      }
+      return Promise.resolve({
+        messages: [message(1, { content: 'from B' })],
+        has_more: false,
+        total: 1
+      })
+    })
+
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+
+    const firstSelect = store.selectConversation(convA.oid)
+    await store.selectConversation(convB.oid)
+    resolveA({
+      messages: [message(1, { content: 'stale A' })],
+      has_more: false,
+      total: 1
+    })
+    await firstSelect
+
+    expect(store.currentOid).toBe(convB.oid)
+    expect(store.messages.map((item) => item.content)).toEqual(['from B'])
+    expect(store.messagesLoading).toBe(false)
+  })
+
+  it('loadEarlierMessages 持有 loading 锁以防止并发重复请求', async () => {
+    let resolveEarlier: (page: { messages: AiMessage[]; has_more: boolean; total: number }) => void =
+      () => undefined
+    const conv = conversation()
+    mocks.listConversations.mockResolvedValue({
+      conversations: [conv],
+      next_cursor: null,
+      size: 1
+    })
+    mocks.listMessages
+      .mockResolvedValueOnce({
+        messages: [message(55)],
+        has_more: false,
+        total: 60
+      })
+      .mockResolvedValueOnce({
+        messages: [message(60)],
+        has_more: false,
+        total: 60
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEarlier = resolve
+          })
+      )
+
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conv.oid)
+    mocks.listMessages.mockClear()
+
+    const p1 = store.loadEarlierMessages()
+    expect(store.messagesLoading).toBe(true)
+    const p2 = store.loadEarlierMessages()
+    expect(mocks.listMessages).toHaveBeenCalledTimes(1)
+
+    resolveEarlier({ messages: [message(10)], has_more: false, total: 60 })
+    await Promise.all([p1, p2])
+    expect(store.messagesLoading).toBe(false)
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([10, 60])
+  })
+
+  it('clearCurrent 立即复位加载态且忽略随后落定的过期 loadMessages 响应', async () => {
+    let resolveLoad: (page: { messages: AiMessage[]; has_more: boolean; total: number }) => void =
+      () => undefined
+    const conv = conversation()
+    mocks.listConversations.mockResolvedValue({
+      conversations: [conv],
+      next_cursor: null,
+      size: 1
+    })
+    mocks.listMessages.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve
+        })
+    )
+
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+
+    const pendingSelect = store.selectConversation(conv.oid)
+    expect(store.messagesLoading).toBe(true)
+
+    store.clearCurrent()
+    expect(store.messagesLoading).toBe(false)
+    expect(store.messagesFailed).toBe(false)
+    expect(store.currentOid).toBe('')
+
+    resolveLoad({ messages: [message(1)], has_more: false, total: 1 })
+    await pendingSelect
+
+    expect(store.messagesLoading).toBe(false)
+    expect(store.messagesFailed).toBe(false)
+    expect(store.messages).toEqual([])
+  })
+
+  it('submitRun 因切换会话失活后，切回原会话可自动恢复该 run 的轮询', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveSubmitA: (val: { run_id: string; message_oid: string; status: 'queued' }) => void =
+        () => undefined
+      const convA = conversation({ oid: 'a'.repeat(32) })
+      const convB = conversation({ oid: 'b'.repeat(32) })
+      mocks.listConversations.mockResolvedValue({
+        conversations: [convA, convB],
+        next_cursor: null,
+        size: 2
+      })
+      mocks.listMessages.mockImplementation((oid: string) =>
+        Promise.resolve({
+          messages: [message(1, { content: oid === convA.oid ? 'A1' : 'B1' })],
+          has_more: false,
+          total: 1
+        })
+      )
+      mocks.submitRun.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmitA = resolve
+          })
+      )
+      mocks.fetchRunDetail.mockResolvedValue({
+        run: run({ oid: 'rA'.repeat(16), conversation_oid: convA.oid, status: 'running', rounds: 1 }),
+        events: [],
+        proposals: [],
+        messages: []
+      })
+
+      const store = useAiConversationsStore()
+      await store.loadConversations()
+      await store.selectConversation(convA.oid)
+
+      const submitting = store.submitRun(convA.oid, '提问A')
+      await store.selectConversation(convB.oid)
+
+      resolveSubmitA({ run_id: 'rA'.repeat(16), message_oid: 'mA'.repeat(16), status: 'queued' })
+      await submitting
+
+      expect(store.currentOid).toBe(convB.oid)
+      expect(store.activeRun).toBeNull()
+      expect(store.polling).toBe(false)
+
+      await store.selectConversation(convA.oid)
+      expect(store.currentOid).toBe(convA.oid)
+      expect(mocks.fetchRunDetail).toHaveBeenCalledWith('rA'.repeat(16), 0, 1)
+      expect(store.activeRun?.oid).toBe('rA'.repeat(16))
+      expect(store.polling).toBe(true)
+
+      store.stopPolling()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

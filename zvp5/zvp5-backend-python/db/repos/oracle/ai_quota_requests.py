@@ -240,8 +240,6 @@ class OracleAIQuotaRequestsRepo:
         )
         async with _session_for(self._session) as (session, owns):
             result = await session.execute(stmt)
-            if owns:
-                await session.commit()
             if int(result.rowcount or 0) == 0:
                 return None
             row = (
@@ -251,6 +249,8 @@ class OracleAIQuotaRequestsRepo:
                     )
                 )
             ).first()
+            if owns:
+                await session.commit()
         return _row(row._mapping) if row is not None else None
 
     async def pending_user_oids(
@@ -260,21 +260,26 @@ class OracleAIQuotaRequestsRepo:
 
         空输入直接回空集：Oracle 的 ``IN ()`` 是语法错误，不是「没有匹配」。
         """
-        targets = [normalize_oid(oid) for oid in user_oids]
+        targets = list(dict.fromkeys(normalize_oid(oid) for oid in user_oids))
         if not targets:
             return set()
-        stmt = (
-            select(requests_tbl.c.user_oid)
-            .where(
-                requests_tbl.c.user_oid.in_(targets),
-                requests_tbl.c.period == str(period)[:6],
-                requests_tbl.c.status == "pending",
-            )
-            .distinct()
-        )
+        found: set[str] = set()
+        short_period = str(period)[:6]
         async with _session_for(self._session) as (session, _owns):
-            rows = (await session.execute(stmt)).all()
-        return {str(row._mapping["user_oid"]) for row in rows}
+            for offset in range(0, len(targets), 1000):
+                batch = targets[offset : offset + 1000]
+                stmt = (
+                    select(requests_tbl.c.user_oid)
+                    .where(
+                        requests_tbl.c.user_oid.in_(batch),
+                        requests_tbl.c.period == short_period,
+                        requests_tbl.c.status == "pending",
+                    )
+                    .distinct()
+                )
+                rows = (await session.execute(stmt)).all()
+                found.update(str(row._mapping["user_oid"]) for row in rows)
+        return found
 
 
 __all__ = ["OracleAIQuotaRequestsRepo"]

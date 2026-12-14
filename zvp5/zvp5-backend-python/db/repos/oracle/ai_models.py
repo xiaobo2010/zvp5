@@ -151,6 +151,8 @@ class OracleAIModelsRepo:
         """
         now = _now()
         clean = {key: value for key, value in fields.items() if key in MUTABLE_FIELDS}
+        if "enabled" in clean and clean["enabled"] is not None:
+            clean["enabled"] = 1 if bool(clean["enabled"]) else 0
         async with _session_for(self._session) as (session, owns):
             existing = (await session.execute(_select_stmt(model))).first()
             if existing is None:

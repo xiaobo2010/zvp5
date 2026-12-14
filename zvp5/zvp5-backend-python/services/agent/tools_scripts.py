@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import sys
@@ -372,13 +373,20 @@ async def _impl_script_run(
         )
     except asyncio.TimeoutError:
         # 超时必须有终态：留着子进程会让一次 run 结束后还有脚本在写库。
-        process.kill()
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
         await process.wait()
         raise AgentError(
             "AI_AGENT_TOOL_TIMEOUT",
             f"script {entry['name']} exceeded {int(RUN_TIMEOUT_SECONDS)}s",
             504,
         ) from None
+    except BaseException:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+        raise
 
     duration_ms = max(0, int((time.monotonic() - started) * 1000))
     stdout, stdout_cut = _clip(raw_out)

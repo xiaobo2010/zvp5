@@ -22,6 +22,7 @@ import type {
   AiRunLiveTool
 } from '@/api/ai'
 import { abortAllAiRuns, registerAiAbort } from '@/api/ai/activeRuns'
+import { isUserBannedCode } from '@/api/ai/banSignal'
 import type {
   AiConversation,
   AiConversationMode,
@@ -176,6 +177,9 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   let unregisterPollAbort: (() => void) | null = null
   /** 已经成功拉过消息的会话（用来判断「要不要重拉」）。 */
   let loadedOid = ''
+  let conversationEpoch = 0
+  let messagesLoadSeq = 0
+  const pendingRecoveryRunIds = new Map<string, string>()
 
   /* --------------------------------------------------------------------- */
   /* 派生状态                                                               */
@@ -360,6 +364,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /** 硬删会话；同时清掉本地状态。 */
   async function removeConversation(conversationOid: string): Promise<void> {
     await deleteConversationApi(conversationOid)
+    pendingRecoveryRunIds.delete(conversationOid)
     conversations.value = conversations.value.filter((item) => item.oid !== conversationOid)
     archivedConversations.value = archivedConversations.value.filter(
       (item) => item.oid !== conversationOid
@@ -408,6 +413,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     if (currentOid.value === conversationOid && loadedOid === conversationOid) {
       return
     }
+    const epoch = ++conversationEpoch
     // 换会话时先停掉上一个的连接：run 的进度只属于它自己的会话。
     stopStreaming()
     stopPolling()
@@ -417,7 +423,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     totalMessages.value = 0
     resetRun()
     const page = await loadMessages(conversationOid, { replace: true })
-    if (!page) {
+    if (!page || epoch !== conversationEpoch || currentOid.value !== conversationOid) {
       return
     }
     // 长会话：界面要看的是最近的对话。第一页拿到 total 后再取尾部窗口。
@@ -427,6 +433,14 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         afterSeq: Math.max(0, page.total - size),
         replace: true
       })
+      if (epoch !== conversationEpoch || currentOid.value !== conversationOid) {
+        return
+      }
+    }
+    const orphanRunId = pendingRecoveryRunIds.get(conversationOid)
+    if (orphanRunId && !activeRun.value && !streaming.value && !polling.value) {
+      pendingRecoveryRunIds.delete(conversationOid)
+      await recoverSubmittedRun(conversationOid, orphanRunId)
     }
   }
 
@@ -441,12 +455,19 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     options: { afterSeq?: number; replace?: boolean } = {}
   ): Promise<AiMessagePage | null> {
     const afterSeq = options.afterSeq ?? 0
+    const seq = options.replace ? ++messagesLoadSeq : messagesLoadSeq
     if (options.replace) {
       messagesLoading.value = true
       loadedOid = ''
     }
     try {
       const page = await listMessages(conversationOid, { afterSeq, limit: MESSAGE_PAGE_SIZE })
+      if (
+        currentOid.value !== conversationOid ||
+        (options.replace && seq !== messagesLoadSeq)
+      ) {
+        return null
+      }
       if (options.replace) {
         messages.value = page.messages
         loadedOid = conversationOid
@@ -461,13 +482,21 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       messagesFailed.value = false
       return page
     } catch {
+      if (
+        currentOid.value !== conversationOid ||
+        (options.replace && seq !== messagesLoadSeq)
+      ) {
+        return null
+      }
       if (options.replace) {
         messages.value = []
       }
       messagesFailed.value = true
       return null
     } finally {
-      messagesLoading.value = false
+      if (options.replace && seq === messagesLoadSeq) {
+        messagesLoading.value = false
+      }
     }
   }
 
@@ -510,24 +539,44 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     if (!conversationOid || earlierCount.value <= 0 || messagesLoading.value) {
       return
     }
+    const epoch = conversationEpoch
+    const seq = ++messagesLoadSeq
+    messagesLoading.value = true
     const first = messages.value.reduce(
       (min, item) => Math.min(min, item.seq),
       Number.POSITIVE_INFINITY
     )
     const start = Math.max(0, first - MESSAGE_PAGE_SIZE)
-    const page = await listMessages(conversationOid, {
-      afterSeq: start,
-      limit: MESSAGE_PAGE_SIZE
-    })
-    if (page.messages.length === 0) {
-      return
+    try {
+      const page = await listMessages(conversationOid, {
+        afterSeq: start,
+        limit: MESSAGE_PAGE_SIZE
+      })
+      if (
+        epoch !== conversationEpoch ||
+        currentOid.value !== conversationOid ||
+        seq !== messagesLoadSeq
+      ) {
+        return
+      }
+      if (page.messages.length === 0) {
+        return
+      }
+      const known = new Set(messages.value.map((item) => item.oid))
+      const older = page.messages.filter((item) => !known.has(item.oid))
+      if (older.length === 0) {
+        return
+      }
+      messages.value = [...older, ...messages.value]
+    } catch {
+      if (epoch === conversationEpoch && currentOid.value === conversationOid) {
+        messagesFailed.value = true
+      }
+    } finally {
+      if (seq === messagesLoadSeq) {
+        messagesLoading.value = false
+      }
     }
-    const known = new Set(messages.value.map((item) => item.oid))
-    const older = page.messages.filter((item) => !known.has(item.oid))
-    if (older.length === 0) {
-      return
-    }
-    messages.value = [...older, ...messages.value]
   }
 
   /* --------------------------------------------------------------------- */
@@ -686,6 +735,9 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
               }
             },
             onError: (frame) => {
+              if (streamRunId !== runId) {
+                return
+              }
               streamError.value = frame.code
             }
           },
@@ -702,6 +754,10 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
           liveAssistantText.value = ''
           liveAssistantRound.value = 0
           liveTools.value = []
+          return
+        }
+        if (result.error && isUserBannedCode(result.error.code)) {
+          stopStreaming()
           return
         }
         fallbackToPolling(runId)
@@ -729,11 +785,63 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
    * **不动** 已落库的消息——那些是服务端的既成事实，重进页面还要看。
    */
   function abortAllRuns(reason = 'aborted'): void {
+    pendingRecoveryRunIds.clear()
     // 先停连接再复位：避免下一拍/下一帧把刚清掉的 activeRun 又填回来。
     stopStreaming()
     stopPolling()
     resetRun()
     abortAllAiRuns(reason)
+  }
+
+  async function recoverSubmittedRun(
+    conversationOid: string,
+    runId: string,
+    streamingPref?: boolean
+  ): Promise<void> {
+    const epoch = conversationEpoch
+    const detail = await refreshRun(runId)
+    if (
+      epoch !== conversationEpoch ||
+      currentOid.value !== conversationOid ||
+      streaming.value ||
+      polling.value
+    ) {
+      return
+    }
+    if (!detail) {
+      const runs = await loadActiveRuns()
+      if (
+        epoch !== conversationEpoch ||
+        currentOid.value !== conversationOid ||
+        streaming.value ||
+        polling.value
+      ) {
+        return
+      }
+      const match = runs.find(
+        (item) => item.conversation_oid === conversationOid && !isTerminalRun(item.status)
+      )
+      if (!match) {
+        return
+      }
+      resetRun()
+      activeRun.value = match
+      if (streamingPref ?? preferStreaming.value) {
+        startStreaming(match.oid)
+      } else {
+        startPolling(match.oid)
+      }
+      return
+    }
+    if (!isTerminalRun(detail.run.status)) {
+      if (streamingPref ?? preferStreaming.value) {
+        startStreaming(detail.run.oid)
+      } else {
+        startPolling(detail.run.oid)
+      }
+      return
+    }
+    await refreshMessages()
   }
 
   /** 提交一次后台执行；拿到受理结果后按偏好开 SSE 或轮询。 */
@@ -746,8 +854,18 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       attachmentOids?: string[]
     } = {}
   ): Promise<void> {
+    const epoch = conversationEpoch
     try {
       const result = await submitRunApi(conversationOid, content, options)
+      if (epoch !== conversationEpoch || currentOid.value !== conversationOid) {
+        if (currentOid.value !== conversationOid || messagesLoading.value) {
+          pendingRecoveryRunIds.set(conversationOid, result.run_id)
+        } else if (!activeRun.value && !streaming.value && !polling.value) {
+          await recoverSubmittedRun(conversationOid, result.run_id, options.streaming)
+        }
+        return
+      }
+      pendingRecoveryRunIds.delete(conversationOid)
       resetRun()
       activeRun.value = {
         oid: result.run_id,
@@ -773,12 +891,14 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         startPolling(result.run_id)
       }
     } catch (error) {
-      // 失败必须收敛：留着上一轮的 activeRun 与连接，界面会一直显示「后台执行中」，
-      // 而且没有任何一条路径会再去停它。错误本身交给调用方呈现（原样抛出）。
-      stopStreaming()
-      stopPolling()
-      resetRun()
-      runError.value = error
+      if (epoch === conversationEpoch && currentOid.value === conversationOid) {
+        // 失败必须收敛：留着上一轮的 activeRun 与连接，界面会一直显示「后台执行中」，
+        // 而且没有任何一条路径会再去停它。错误本身交给调用方呈现（原样抛出）。
+        stopStreaming()
+        stopPolling()
+        resetRun()
+        runError.value = error
+      }
       throw error
     }
   }
@@ -806,7 +926,9 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
 
   /** 接管一次进行中的 run：切到它的会话并按偏好开 SSE 或轮询。 */
   async function adoptRun(run: AiRun, options: { streaming?: boolean } = {}): Promise<void> {
+    const epochBefore = conversationEpoch
     if (run.conversation_oid) {
+      pendingRecoveryRunIds.delete(run.conversation_oid)
       // 会话可能不在当前列表里（归档过、或列表只拉了一页）：补一次详情。
       if (!conversations.value.some((item) => item.oid === run.conversation_oid)) {
         try {
@@ -816,6 +938,11 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         }
       }
       await selectConversation(run.conversation_oid)
+      if (currentOid.value !== run.conversation_oid) {
+        return
+      }
+    } else if (conversationEpoch !== epochBefore) {
+      return
     }
     resetRun()
     activeRun.value = run
@@ -830,6 +957,13 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   async function refreshRun(runId: string): Promise<AiRunDetail | null> {
     try {
       const detail = await fetchRunDetail(runId, runAfterRound.value, lastMessageSeq())
+      if (
+        detail.run.conversation_oid &&
+        currentOid.value &&
+        detail.run.conversation_oid !== currentOid.value
+      ) {
+        return null
+      }
       applyRunDetail(detail)
       return detail
     } catch {
@@ -924,11 +1058,12 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       return
     }
     const detail = await refreshRun(runId)
+    if (pollingRunId !== runId) {
+      return
+    }
     if (!detail) {
       // 拉取失败不放弃：下一拍再试；但没有 run 句柄就停。
-      if (pollingRunId === runId) {
-        schedulePoll()
-      }
+      schedulePoll()
       return
     }
     if (isTerminalRun(detail.run.status)) {
@@ -942,11 +1077,15 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
 
   /** 清空当前会话的全部状态（切换会话、退出页面时用）。 */
   function clearCurrent(): void {
+    conversationEpoch += 1
+    messagesLoadSeq += 1
     stopStreaming()
     stopPolling()
     currentOid.value = ''
     current.value = null
     messages.value = []
+    messagesLoading.value = false
+    messagesFailed.value = false
     totalMessages.value = 0
     loadedOid = ''
     resetRun()

@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import ZAiChat from './ZAiChat.vue'
 import { useUserStore } from '@/stores/user'
-import { POLL_FAST_INTERVAL_MS, POLL_INTERVAL_MS } from '@/stores/aiConversations'
+import { POLL_FAST_INTERVAL_MS, POLL_INTERVAL_MS, useAiConversationsStore } from '@/stores/aiConversations'
+import { upload as uploadAttachment } from '@/api/attachment/upload'
 import {
   ackAgentRisk,
   cancelRun,
@@ -35,6 +36,10 @@ import { AiRequestError } from '@/api/ai'
  * 智能体提交后不阻塞、轮询到终态就停、以及进入页面接回在跑的任务。
  * 提案确认与双人动态码的既有行为一并守住。
  */
+
+vi.mock('@/api/attachment/upload', () => ({
+  upload: vi.fn()
+}))
 
 vi.mock('@/api/ai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/ai')>()
@@ -1104,6 +1109,54 @@ describe('接回在跑的任务', () => {
 
     wrapper.unmount()
   })
+
+  it('store 已有 currentOid 且存在活跃 run 时重进页面仍会接管进度', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useUserStore(pinia)._id = 'u1'
+
+    const first = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+    const store = useAiConversationsStore(pinia)
+    expect(store.currentOid).toBe('agent1')
+    first.unmount()
+
+    vi.mocked(fetchActiveRuns).mockResolvedValue([
+      run({ oid: 'run-reenter', conversation_oid: 'agent1', status: 'running', rounds: 2 })
+    ])
+    const reentered = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    expect(reentered.text()).toContain('ai.agent.run.background')
+    await vi.advanceTimersByTimeAsync(1500)
+    await settle()
+    expect(fetchRunDetail).toHaveBeenCalledWith('run-reenter', 0, 0)
+
+    reentered.unmount()
+  })
+
+  it('无活跃 run 时重进页面保持已有 currentOid 不自动跳回最近会话', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useUserStore(pinia)._id = 'u1'
+
+    const first = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+    await first.findAll('.ai-sessions__main')[1]!.trigger('click')
+    await settle()
+    const store = useAiConversationsStore(pinia)
+    expect(store.currentOid).toBe('agent2')
+    first.unmount()
+
+    vi.mocked(listMessages).mockClear()
+    const reentered = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    expect(store.currentOid).toBe('agent2')
+    expect(listMessages).not.toHaveBeenCalledWith('agent1', expect.anything())
+
+    reentered.unmount()
+  })
 })
 
 describe('回复渲染', () => {
@@ -1795,5 +1848,100 @@ describe('无限制开关已移除', () => {
     expect(wrapper.text()).not.toContain('ai.agent.unrestricted.label')
 
     wrapper.unmount()
+  })
+})
+
+describe('跨会话图片附件隔离', () => {
+  it('提交中切到新会话后旧提交成功不清空新会话附件，也不残留旧附件', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const userStore = useUserStore(pinia)
+    userStore._id = 'u1'
+    userStore.position = ['admin']
+
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((file: File) => `blob:${file.name}`)
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn()
+    })
+
+    try {
+      let resolveSubmitA: (val: { run_id: string; message_oid: string; status: 'queued' }) => void =
+        () => undefined
+      vi.mocked(submitRun)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveSubmitA = resolve
+            })
+        )
+        .mockResolvedValueOnce({
+          run_id: 'run2',
+          message_oid: 'm2',
+          status: 'queued'
+        })
+      vi.mocked(uploadAttachment)
+        .mockResolvedValueOnce([{ _id: 'img-a' }] as never)
+        .mockResolvedValueOnce([{ _id: 'img-b' }] as never)
+
+      const wrapper = mount(ZAiChat, { global: { plugins: [pinia] } })
+      await settle()
+
+      const pickFile = async (name: string) => {
+        const input = wrapper.find('.ai-chat__image-input')
+        const file = new File(['x'], name, { type: 'image/png' })
+        Object.defineProperty(input.element, 'files', {
+          configurable: true,
+          value: [file]
+        })
+        await input.trigger('change')
+        await settle()
+      }
+
+      await pickFile('a.png')
+      expect(wrapper.findAll('.ai-chat__pending-image')).toHaveLength(1)
+
+      await wrapper.find('.el-input-stub').setValue('带图提问A')
+      await findButton(wrapper, 'ai.chat.send')!.trigger('click')
+      await settle()
+
+      await wrapper.findAll('.ai-sessions__main')[1]!.trigger('click')
+      await settle()
+      expect(wrapper.findAll('.ai-chat__pending-image')).toHaveLength(0)
+
+      await pickFile('b.png')
+      expect(wrapper.findAll('.ai-chat__pending-image')).toHaveLength(1)
+
+      resolveSubmitA({ run_id: 'run1', message_oid: 'm1', status: 'queued' })
+      await settle()
+
+      expect(wrapper.findAll('.ai-chat__pending-image')).toHaveLength(1)
+      expect(wrapper.find('.ai-chat__pending-image img').attributes('src')).toBe('blob:b.png')
+
+      await sendText(wrapper, '带图提问B')
+      expect(vi.mocked(submitRun).mock.calls[1]![2]).toMatchObject({
+        attachmentOids: ['img-b']
+      })
+
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectURL
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectURL
+      })
+    }
   })
 })

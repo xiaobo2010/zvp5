@@ -35,8 +35,8 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
 
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const failures = new Map<string, number>()
-  // poll 在飞期间没有 timer，只靠 timers 判重会让重复 start 起两轮轮询
-  const inFlight = new Set<string>()
+  const activeTokens = new Map<string, number>()
+  let nextToken = 0
   const running = ref<string[]>([])
 
   function clearTimer(oid: string) {
@@ -49,6 +49,7 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
 
   function stop(oid: string) {
     clearTimer(oid)
+    activeTokens.delete(oid)
     failures.delete(oid)
     running.value = running.value.filter((item) => item !== oid)
   }
@@ -58,21 +59,29 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
       clearTimer(oid)
     }
     timers.clear()
+    activeTokens.clear()
     failures.clear()
     running.value = []
   }
 
-  function schedule(oid: string) {
+  function schedule(oid: string, token: number) {
+    if (activeTokens.get(oid) !== token) {
+      return
+    }
     clearTimer(oid)
     timers.set(
       oid,
       setTimeout(() => {
-        void poll(oid)
+        timers.delete(oid)
+        void poll(oid, token)
       }, intervalMs)
     )
   }
 
-  function scheduleFailure(oid: string, error?: unknown) {
+  function scheduleFailure(oid: string, token: number, error?: unknown) {
+    if (activeTokens.get(oid) !== token) {
+      return
+    }
     const count = (failures.get(oid) ?? 0) + 1
     failures.set(oid, count)
     if (count >= maxErrors) {
@@ -80,42 +89,50 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
       options.onError?.(oid, error)
       return
     }
-    schedule(oid)
+    schedule(oid, token)
   }
 
-  async function poll(oid: string) {
+  async function poll(oid: string, token: number) {
+    if (activeTokens.get(oid) !== token) {
+      return
+    }
     try {
       const result = await fetchResult(oid)
+      if (activeTokens.get(oid) !== token) {
+        return
+      }
       failures.delete(oid)
       if (!result) {
-        scheduleFailure(oid)
+        scheduleFailure(oid, token)
         return
       }
       options.onUpdate?.(oid, result)
+      if (activeTokens.get(oid) !== token) {
+        return
+      }
       if (DONE_STATUSES.includes(result.status)) {
         stop(oid)
         return
       }
-      schedule(oid)
+      schedule(oid, token)
     } catch (error) {
-      scheduleFailure(oid, error)
-    } finally {
-      inFlight.delete(oid)
+      scheduleFailure(oid, token, error)
     }
   }
 
   /** 开始跟踪一个附件的识别进度；已在跟踪（含 poll 在飞）时忽略。 */
   function start(oid: string) {
-    if (!oid || timers.has(oid) || inFlight.has(oid)) {
+    if (!oid || activeTokens.has(oid)) {
       return
     }
-    inFlight.add(oid)
+    const token = ++nextToken
+    activeTokens.set(oid, token)
     running.value = [...running.value, oid]
-    void poll(oid)
+    void poll(oid, token)
   }
 
   function isRunning(oid: string): boolean {
-    return timers.has(oid)
+    return activeTokens.has(oid)
   }
 
   if (getCurrentInstance()) {

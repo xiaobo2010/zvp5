@@ -456,7 +456,7 @@ async def _prepare_fs_write(
             },
         )
 
-    diff, truncated = _unified_diff(path, old, content)
+    diff, truncated = await asyncio.to_thread(_unified_diff, path, old, content)
     added = sum(1 for line in diff.splitlines() if line.startswith("+"))
     removed = sum(1 for line in diff.splitlines() if line.startswith("-"))
     return _draft(

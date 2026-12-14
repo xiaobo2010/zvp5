@@ -670,3 +670,59 @@ async def test_user_set_class_rejects_missing_class(monkeypatch) -> None:
             DEPARTMENT, target="20260001", class_id="2" * 24
         )
     assert caught.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_list_activity_members_skips_full_user_scan_when_search_empty(
+    monkeypatch,
+) -> None:
+    oid = "a" * 24
+    recorded_member_oids: list[object] = []
+
+    class _Acts:
+        async def get(self, _oid: str):
+            return {"_id": oid, "name": "test"}
+
+    class _Users:
+        async def list_by_name_or_id(self, _pattern: str):
+            raise AssertionError("list_by_name_or_id must not run for blank search")
+
+    class _Members:
+        async def list_raw(self, _aid: str, **kwargs):
+            recorded_member_oids.append(kwargs.get("member_oids"))
+            return [{"_id": "m1"}], 1
+
+    monkeypatch.setattr(
+        tool_impl.backends, "get_activities_repo", lambda session=None: _Acts()
+    )
+    monkeypatch.setattr(
+        tool_impl.backends, "get_users_repo", lambda session=None: _Users()
+    )
+    monkeypatch.setattr(
+        tool_impl.backends, "get_members_repo", lambda session=None: _Members()
+    )
+
+    result = await tool_impl.list_activity_members(activity_id=oid, search="")
+    assert result["total"] == 1
+    assert recorded_member_oids == [None]
+
+
+@pytest.mark.asyncio
+async def test_domain_helpers_and_prepares_reject_invalid_oids() -> None:
+    for coro in (
+        tool_impl.get_activity_detail("not-an-oid"),
+        tool_impl.activity_statistics("not-an-oid"),
+        tool_impl.list_activity_members(activity_id="not-an-oid"),
+        tool_impl.user_volunteer_time("not-an-oid"),
+        tool_impl.user_activities(user_id="not-an-oid"),
+        tools_domain._prepare_activity_update(
+            ADMIN, activity_id="not-an-oid", name="x", description="y"
+        ),
+        tools_domain._prepare_activity_review(
+            ADMIN, activity_id="not-an-oid", status="effective"
+        ),
+    ):
+        with pytest.raises(AgentError) as caught:
+            await coro
+        assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
+        assert caught.value.status_code == 400

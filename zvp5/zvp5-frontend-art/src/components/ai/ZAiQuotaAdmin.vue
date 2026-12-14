@@ -98,10 +98,13 @@ function sourceLabel(usage: AiQuotaUsageView | null | undefined): string | null 
   return key ? t(key) : null
 }
 
+let usersSeq = 0
+
 async function loadUsers(page = usersPage.value) {
   if (!isAdmin.value) {
     return
   }
+  const seq = ++usersSeq
   usersLoading.value = true
   usersError.value = ''
   try {
@@ -110,15 +113,23 @@ async function loadUsers(page = usersPage.value) {
       page,
       size: usersSize.value
     })
+    if (seq !== usersSeq) {
+      return
+    }
     users.value = data.items
     usersTotal.value = data.total
     usersPage.value = data.page
   } catch (error) {
+    if (seq !== usersSeq) {
+      return
+    }
     users.value = []
     usersTotal.value = 0
     usersError.value = resolveErrorMessage(error, 'ai.quotaAdmin.usersLoadFailed')
   } finally {
-    usersLoading.value = false
+    if (seq === usersSeq) {
+      usersLoading.value = false
+    }
   }
 }
 
@@ -143,23 +154,34 @@ const requestsSize = ref(20)
 const requestsLoading = ref(false)
 const requestsError = ref('')
 
+let requestsSeq = 0
+
 async function loadRequests(page = requestsPage.value) {
   if (!canManage.value) {
     return
   }
+  const seq = ++requestsSeq
   requestsLoading.value = true
   requestsError.value = ''
   try {
     const data = await listQuotaRequests({ status: 'pending', page, size: requestsSize.value })
+    if (seq !== requestsSeq) {
+      return
+    }
     requests.value = data.items
     requestsTotal.value = data.total
     requestsPage.value = data.page
   } catch (error) {
+    if (seq !== requestsSeq) {
+      return
+    }
     requests.value = []
     requestsTotal.value = 0
     requestsError.value = resolveErrorMessage(error, 'ai.quotaAdmin.requests.loadFailed')
   } finally {
-    requestsLoading.value = false
+    if (seq === requestsSeq) {
+      requestsLoading.value = false
+    }
   }
 }
 
