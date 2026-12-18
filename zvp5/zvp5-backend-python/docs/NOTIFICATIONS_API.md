@@ -494,3 +494,18 @@ suppressed[notice.id] = true; // 落 localStorage
 
 DDL 不会在应用启动时自动执行。已读状态是新增能力，表缺失期间旧接口行为不变
 （前端降级为本地记录即可）。
+
+### 6.2 空间回收（`NOTIFICATION_READS`）
+
+一行只有 64 字节，正常的 `MERGE` upsert 会让几十行共享一个 8KB 块。若
+`USER_SEGMENTS.BLOCKS` 远大于行数（每行独占一个块/一个 64KB extent），通常是
+历史一次性 direct-path 导入留下的物理布局，**不是当前的 `mark_read` 造成的**
+（当前单条 `MERGE` 已实测 300 行只占 3 个块）。在线重建即可回收：
+
+```sql
+-- 6k 行约 1 秒；结束后主键索引自动保持 VALID
+ALTER TABLE NOTIFICATION_READS MOVE ONLINE;
+```
+
+2026-11-28 实测：596.5 MB / 76,352 blocks / 6,349 行 → 0.56 MB / 72 blocks，
+行数与主键索引均无损。
