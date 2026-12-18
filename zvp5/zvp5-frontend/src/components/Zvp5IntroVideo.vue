@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { staticAssetUrl } from '@/utils/staticAssets'
 
 const props = withDefaults(
   defineProps<{
@@ -10,8 +9,8 @@ const props = withDefaults(
     loop?: boolean
   }>(),
   {
-    src: staticAssetUrl('media/zvp5-intro.mp4'),
-    poster: staticAssetUrl('media/zvp5-intro-poster.jpg'),
+    src: '/media/zvp5-intro.mp4',
+    poster: '/media/zvp5-intro-poster.jpg',
     active: true,
     loop: false
   }
