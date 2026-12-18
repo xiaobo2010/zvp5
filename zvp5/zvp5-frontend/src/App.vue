@@ -18,7 +18,7 @@ import type { WatermarkFontType } from 'element-plus'
 import { zhCn } from 'element-plus/es/locale/index.mjs'
 import ZNotificationReminder from '@/components/notification/ZNotificationReminder.vue'
 import ZPrimaryDeviceGate from '@/components/notification/ZPrimaryDeviceGate.vue'
-import ZLoginReveal from '@/components/system/ZLoginReveal.vue'
+import Zvp5IntroVideo from '@/components/Zvp5IntroVideo.vue'
 import ZBanScreen from '@/components/system/ZBanScreen.vue'
 import ZHexGrid from '@/components/decor/ZHexGrid.vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
@@ -32,7 +32,6 @@ import {
   clearPlatformGuardData
 } from '@/utils/platformGuard'
 import { startPhiEdgePhase, stopPhiEdgePhase } from '@/utils/phiEdgePhase'
-import { loginRoleKey } from '@/utils/loginRole'
 import { installScrollActivityFlag, uninstallScrollActivityFlag } from '@/utils/scrollActivity'
 import { installPageVisibilityFlag } from '@/utils/devicePerf'
 import { warmupFontsWhenIdle } from '@/utils/routePrefetch'
@@ -200,15 +199,13 @@ watch(
   }
 )
 
-// 登录揭示：登录成功瞬间就挂一层不透明覆盖，先挡住 nav/topbar；
-// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“幕布等待”，
-// 不会先闪一下导航。等待超过 6s 兜底撤掉，避免卡死。
+// 登录宣传片：登录成功瞬间挂全屏视频覆盖层先挡住 nav/topbar；
+// 等路由真正离开登录页后再自动播放，播放结束淡出进入主页。
+// 等待超过 6s 兜底撤掉，避免路由异常时卡在覆盖层。
 const loginRevealPending = ref(false)
 const loginRevealVisible = ref(false)
 const loginRevealStarted = ref(false)
 const loginRevealRun = ref(0)
-const loginRevealName = ref('')
-const loginRevealRole = ref('')
 let loginCoverTimer: number | undefined
 
 function clearLoginCoverTimer() {
@@ -230,13 +227,11 @@ function beginLoginCover() {
   if (loginRevealVisible.value) {
     return
   }
-  loginRevealName.value = userStore.name
-  loginRevealRole.value = t(`home.positions.${loginRoleKey(userStore.position)}`)
   loginRevealRun.value += 1
   loginRevealStarted.value = false
   loginRevealVisible.value = true
   document.documentElement.dataset.loginReveal = '1'
-  // 首页首屏依赖立即发；不要把时长/群组/字体排到 idle，揭示一结束就要能看见。
+  // 首页首屏依赖立即发；不要把时长/群组/字体排到 idle，宣传片结束后就要能看见。
   prefetchLoginHome(router)
   clearLoginCoverTimer()
   loginCoverTimer = window.setTimeout(() => {
@@ -646,11 +641,9 @@ onUnmounted(() => {
     </ElWatermark>
     <ZNotificationReminder />
     <ZPrimaryDeviceGate />
-    <ZLoginReveal
+    <Zvp5IntroVideo
       v-if="loginRevealVisible"
       :key="loginRevealRun"
-      :name="loginRevealName"
-      :role="loginRevealRole"
       :active="loginRevealStarted"
       @done="finishLoginReveal"
     />

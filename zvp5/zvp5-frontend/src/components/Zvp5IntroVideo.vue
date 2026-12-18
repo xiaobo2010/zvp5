@@ -1,48 +1,56 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { staticAssetUrl } from '@/utils/staticAssets'
 
 const props = withDefaults(
   defineProps<{
     src?: string
     poster?: string
-    autoplay?: boolean
+    active?: boolean
     loop?: boolean
-    muted?: boolean
   }>(),
   {
     src: staticAssetUrl('media/zvp5-intro.mp4'),
     poster: staticAssetUrl('media/zvp5-intro-poster.jpg'),
-    autoplay: true,
-    loop: false,
-    muted: true
+    active: true,
+    loop: false
   }
 )
 
+const emit = defineEmits<{ done: [] }>()
+
 const videoRef = ref<HTMLVideoElement | null>(null)
-const isMuted = ref(props.muted)
+const leaving = ref(false)
+const showPlayPrompt = ref(false)
+const playbackError = ref(false)
 const prefersReducedMotion = ref(
   typeof window !== 'undefined' &&
     window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
 )
-const showPlayPrompt = ref(false)
-const playbackError = ref(false)
 let reducedMotionQuery: MediaQueryList | undefined
+let fadeTimer: number | undefined
+let doneEmitted = false
 
-const shouldAutoplay = computed(() => props.autoplay && !prefersReducedMotion.value)
-const playButtonLabel = computed(() =>
-  playbackError.value
-    ? 'Retry playing introduction video / 重试播放介绍视频'
-    : 'Play introduction video / 播放介绍视频'
-)
-const soundButtonLabel = computed(() =>
-  isMuted.value ? 'Turn on video sound / 开启视频声音' : 'Mute video sound / 静音视频'
-)
-
-function syncMuted(): void {
-  if (videoRef.value) {
-    videoRef.value.muted = isMuted.value
+function emitDone(): void {
+  if (doneEmitted) {
+    return
   }
+  doneEmitted = true
+  emit('done')
+}
+
+function fadeOutAndDone(): void {
+  if (leaving.value) {
+    return
+  }
+  leaving.value = true
+  videoRef.value?.pause()
+  showPlayPrompt.value = false
+  if (prefersReducedMotion.value) {
+    emitDone()
+    return
+  }
+  fadeTimer = window.setTimeout(emitDone, 600)
 }
 
 function handlePlay(): void {
@@ -52,54 +60,87 @@ function handlePlay(): void {
 
 function handleEnded(): void {
   if (!props.loop) {
-    showPlayPrompt.value = true
+    fadeOutAndDone()
   }
 }
 
-function handlePlayError(): void {
-  showPlayPrompt.value = true
+function handleError(): void {
   playbackError.value = true
+  showPlayPrompt.value = false
 }
 
-function playVideo(): void {
-  const promise = videoRef.value?.play()
-  promise?.then(handlePlay).catch(() => {
-    // Browser autoplay policy is a normal user-gesture boundary, not a media
-    // error. Keep the prompt actionable without announcing a false failure.
-    showPlayPrompt.value = true
-  })
-}
-
-function toggleMuted(): void {
-  isMuted.value = !isMuted.value
-  syncMuted()
-  if (!prefersReducedMotion.value && videoRef.value?.paused) {
-    playVideo()
+function playFromGesture(): void {
+  const video = videoRef.value
+  if (!video) {
+    return
+  }
+  video.muted = false
+  const attempt = video.play()
+  if (attempt) {
+    attempt.then(handlePlay).catch(() => {
+      showPlayPrompt.value = true
+    })
   }
 }
 
 function attemptAutoplay(): void {
-  if (!shouldAutoplay.value) {
-    showPlayPrompt.value = prefersReducedMotion.value
+  if (!props.active || leaving.value) {
     return
   }
-  syncMuted()
-  playVideo()
+  const video = videoRef.value
+  if (!video) {
+    return
+  }
+  if (prefersReducedMotion.value) {
+    showPlayPrompt.value = true
+    return
+  }
+  video.muted = false
+  try {
+    const attempt = video.play()
+    if (attempt) {
+      attempt.catch(() => {
+        if (leaving.value || !videoRef.value) {
+          return
+        }
+        video.muted = true
+        const mutedAttempt = video.play()
+        if (mutedAttempt) {
+          mutedAttempt.catch(() => {
+            showPlayPrompt.value = true
+          })
+        }
+      })
+    }
+  } catch {
+    showPlayPrompt.value = true
+  }
 }
 
 function handleReducedMotionChange(event: MediaQueryListEvent): void {
   prefersReducedMotion.value = event.matches
   if (event.matches) {
     videoRef.value?.pause()
-    showPlayPrompt.value = true
+    if (props.active && !leaving.value) {
+      showPlayPrompt.value = true
+    }
+  }
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    fadeOutAndDone()
   }
 }
 
 watch(
-  () => props.muted,
-  (muted) => {
-    isMuted.value = muted
-    syncMuted()
+  () => props.active,
+  (active) => {
+    if (!active) {
+      videoRef.value?.pause()
+      return
+    }
+    attemptAutoplay()
   }
 )
 
@@ -108,174 +149,207 @@ onMounted(() => {
     reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
     reducedMotionQuery.addEventListener('change', handleReducedMotionChange)
   }
+  window.addEventListener('keydown', handleKeydown)
   attemptAutoplay()
 })
 
 onBeforeUnmount(() => {
-  videoRef.value?.pause()
+  if (fadeTimer !== undefined) {
+    window.clearTimeout(fadeTimer)
+    fadeTimer = undefined
+  }
+  window.removeEventListener('keydown', handleKeydown)
   reducedMotionQuery?.removeEventListener('change', handleReducedMotionChange)
+  videoRef.value?.pause()
 })
 </script>
 
 <template>
-  <div class="yg-intro-video">
-    <video
-      ref="videoRef"
-      class="yg-intro-video__media"
-      :src="props.src"
-      :poster="props.poster"
-      :autoplay="shouldAutoplay"
-      :loop="props.loop"
-      :muted="isMuted"
-      playsinline
-      controls
-      :aria-label="'ZVP5 introduction video / ZVP5 介绍视频'"
-      @play="handlePlay"
-      @ended="handleEnded"
-      @error="handlePlayError"
-    />
-
-    <button
-      v-if="showPlayPrompt"
-      class="yg-intro-video__play"
-      type="button"
-      :aria-label="playButtonLabel"
-      @click="playVideo"
+  <Teleport to="body">
+    <div
+      class="zvp5-intro"
+      :class="{ 'is-leaving': leaving }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="ZVP5 宣传片 / ZVP5 introduction video"
+      @wheel.prevent
+      @touchmove.prevent
     >
-      <span aria-hidden="true" class="yg-intro-video__play-icon">▶</span>
-      <span>{{ playbackError ? 'Retry / 重试' : 'Play / 播放' }}</span>
-    </button>
+      <div class="zvp5-intro__frame">
+        <video
+          ref="videoRef"
+          class="zvp5-intro__video"
+          :src="props.src"
+          :poster="props.poster"
+          :loop="props.loop"
+          controls
+          playsinline
+          preload="auto"
+          aria-label="ZVP5 宣传片 / ZVP5 introduction video"
+          @play="handlePlay"
+          @ended="handleEnded"
+          @error="handleError"
+        />
 
-    <button
-      class="yg-intro-video__sound"
-      type="button"
-      :aria-label="soundButtonLabel"
-      :aria-pressed="!isMuted"
-      @click="toggleMuted"
-    >
-      <span aria-hidden="true">{{ isMuted ? 'Muted / 已静音' : 'Sound on / 已开启声音' }}</span>
-    </button>
+        <button
+          v-if="showPlayPrompt && !playbackError"
+          class="zvp5-intro__play"
+          type="button"
+          @click="playFromGesture"
+        >
+          <span aria-hidden="true">▶</span>
+          <span>播放宣传片 / Play</span>
+        </button>
 
-    <p v-if="prefersReducedMotion && showPlayPrompt && !playbackError" class="yg-intro-video__status" role="status">
-      Reduced motion is enabled; video is paused. Press Play to start. / 已启用减少动效，视频已暂停。请按“播放”开始。
-    </p>
-    <p v-else-if="playbackError" class="yg-intro-video__status" role="alert">
-      The video could not be played. Try again. / 视频播放失败，请重试。
-    </p>
-  </div>
+        <p v-if="playbackError" class="zvp5-intro__status" role="alert">
+          视频加载失败，可点击右上角跳过进入平台。/ Video unavailable. Use Skip to continue.
+        </p>
+        <p
+          v-else-if="prefersReducedMotion && showPlayPrompt"
+          class="zvp5-intro__status"
+          role="status"
+        >
+          已启用减少动效，视频已暂停。可点击播放或跳过。/
+          Reduced motion is on; press Play or Skip.
+        </p>
+      </div>
+
+      <button class="zvp5-intro__skip" type="button" @click="fadeOutAndDone">
+        跳过 / Skip
+      </button>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
-.yg-intro-video {
-  position: relative;
-  width: 100%;
-  max-width: 100%;
-  overflow: hidden;
-  aspect-ratio: 16 / 9;
-  background: var(--yg-bg-surface-sunken);
-  border: 1px solid var(--yg-border-default);
-  border-radius: var(--yg-radius-lg);
-  box-shadow: var(--yg-shadow-md);
+.zvp5-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(2, 5, 10, 0.94);
+  opacity: 1;
+  transition: opacity 600ms ease;
 }
 
-.yg-intro-video__media {
+.zvp5-intro.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.zvp5-intro__frame {
+  position: relative;
+  width: min(92vw, 1440px);
+  max-height: 86vh;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  aspect-ratio: 16 / 9;
+}
+
+.zvp5-intro__video {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  background: var(--yg-bg-surface-sunken);
+  object-fit: contain;
+  background: #000;
 }
 
-.yg-intro-video__play,
-.yg-intro-video__sound {
+.zvp5-intro__play {
   position: absolute;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--yg-control-height-lg);
-  padding: var(--yg-space-2) var(--yg-space-4);
-  color: var(--yg-color-on-primary);
-  font: var(--yg-font-weight-semibold) var(--yg-font-size-md) / var(--yg-line-height-snug)
-    var(--yg-font-sans);
-  background: var(--yg-color-primary-strong);
-  border: 1px solid var(--yg-color-primary-strong);
-  border-radius: var(--yg-radius-md);
-  cursor: pointer;
-  transition:
-    background-color var(--yg-dur-base) var(--yg-ease-out),
-    border-color var(--yg-dur-base) var(--yg-ease-out),
-    transform var(--yg-dur-fast) var(--yg-ease-out);
-}
-
-.yg-intro-video__play {
   top: 50%;
   left: 50%;
-  gap: var(--yg-space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 22px;
+  color: #fff;
+  font: 600 16px / 1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: rgba(0, 113, 227, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
   transform: translate(-50%, -50%);
+  transition: background-color 160ms ease, transform 120ms ease;
 }
 
-.yg-intro-video__sound {
-  right: var(--yg-space-3);
-  bottom: var(--yg-space-3);
-  min-width: var(--yg-control-height-lg);
-  padding-inline: var(--yg-space-3);
+.zvp5-intro__play:hover {
+  background: rgba(0, 119, 237, 1);
 }
 
-.yg-intro-video__play:hover,
-.yg-intro-video__sound:hover {
-  background: var(--yg-color-primary-strong-hover);
-  border-color: var(--yg-color-primary-strong-hover);
-}
-
-.yg-intro-video__play:active,
-.yg-intro-video__sound:active {
-  background: var(--yg-color-primary-strong-active);
-  border-color: var(--yg-color-primary-strong-active);
-}
-
-.yg-intro-video__play:active {
+.zvp5-intro__play:active {
   transform: translate(-50%, calc(-50% + 1px));
 }
 
-.yg-intro-video__play:focus-visible,
-.yg-intro-video__sound:focus-visible {
-  outline: none;
-  box-shadow: var(--yg-focus-ring);
+.zvp5-intro__play:focus-visible,
+.zvp5-intro__skip:focus-visible {
+  outline: 2px solid #59b3ff;
+  outline-offset: 2px;
 }
 
-.yg-intro-video__play-icon {
-  font-size: var(--yg-font-size-lg);
-  line-height: 1;
-}
-
-.yg-intro-video__status {
+.zvp5-intro__skip {
   position: absolute;
-  right: var(--yg-space-3);
-  bottom: calc(var(--yg-control-height-lg) + var(--yg-space-6));
-  left: var(--yg-space-3);
-  margin: 0;
-  padding: var(--yg-space-2) var(--yg-space-3);
-  color: var(--yg-text-primary);
-  font: var(--yg-font-weight-medium) var(--yg-font-size-sm) / var(--yg-line-height-normal)
-    var(--yg-font-sans);
-  text-align: center;
-  background: var(--yg-bg-surface);
-  border: 1px solid var(--yg-border-default);
-  border-radius: var(--yg-radius-sm);
-  box-shadow: var(--yg-shadow-sm);
+  top: max(18px, env(safe-area-inset-top));
+  right: max(18px, env(safe-area-inset-right));
+  min-height: 40px;
+  padding: 8px 16px;
+  color: rgba(255, 255, 255, 0.92);
+  font: 500 14px / 1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: rgba(10, 16, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
-@media (max-width: 480px) {
-  .yg-intro-video__sound {
-    right: var(--yg-space-2);
-    bottom: var(--yg-space-2);
+.zvp5-intro__skip:hover {
+  color: #fff;
+  background: rgba(20, 30, 46, 0.9);
+}
+
+.zvp5-intro__status {
+  position: absolute;
+  right: 16px;
+  bottom: 72px;
+  left: 16px;
+  margin: 0 auto;
+  max-width: 640px;
+  padding: 10px 14px;
+  color: #f4f6f8;
+  font: 500 13px / 1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: center;
+  background: rgba(8, 12, 20, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+}
+
+@media (max-width: 640px) {
+  .zvp5-intro {
+    padding: 12px;
+  }
+
+  .zvp5-intro__frame {
+    width: 96vw;
+  }
+
+  .zvp5-intro__skip {
+    top: max(10px, env(safe-area-inset-top));
+    right: max(10px, env(safe-area-inset-right));
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .yg-intro-video__play,
-  .yg-intro-video__sound {
+  .zvp5-intro,
+  .zvp5-intro__play,
+  .zvp5-intro__skip {
     transition: none;
   }
 }

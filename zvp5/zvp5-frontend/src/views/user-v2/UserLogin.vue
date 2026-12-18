@@ -17,8 +17,6 @@ import { formatBanUntil, readBanInfo } from '@/utils/ban'
 import ZBanScreen from '@/components/system/ZBanScreen.vue'
 import ZAuthAlert from '@/components/system/ZAuthAlert.vue'
 import ZLoginBackdrop from '@/components/system/ZLoginBackdrop.vue'
-import ZLoginReveal from '@/components/system/ZLoginReveal.vue'
-import Zvp5IntroVideo from '@/components/Zvp5IntroVideo.vue'
 import dayjs from 'dayjs'
 import { staticAssetUrl } from '@/utils/staticAssets'
 import type { User, UserProfile } from '@/../types'
@@ -140,18 +138,7 @@ function closeBanScreen() {
 const banWarm = ref(false)
 let warmTimer: ReturnType<typeof setTimeout> | null = null
 
-// 登录揭示动画预热：登录成功后的 2.8s 幕布在低端平板上第一次挂载时，
-// 蜂窝底纹/字体阴影/合成层的样式解析会掉帧。登录页空闲时先挂一个 prewarm
-// 实例，把这一笔成本提前付掉；真正揭示时直接复用同一套样式与合成路径。
-const revealWarm = ref(false)
-let revealWarmTimer: ReturnType<typeof setTimeout> | null = null
 let warmAlive = true
-const showIntroVideo = ref(false)
-let introVideoMediaQuery: MediaQueryList | null = null
-
-function updateIntroVideoVisibility() {
-  showIntroVideo.value = introVideoMediaQuery?.matches === true
-}
 
 function warmBanScreen() {
   if (!warmAlive || banScreen.visible) {
@@ -168,53 +155,26 @@ function warmBanScreen() {
   }, 1600)
 }
 
-function warmLoginReveal() {
-  if (!warmAlive || revealWarm.value) {
-    return
-  }
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true) {
-    return
-  }
-  revealWarm.value = true
-  revealWarmTimer = setTimeout(() => {
-    revealWarmTimer = null
-    revealWarm.value = false
-  }, 1600)
-}
-
 onMounted(() => {
-  if (typeof window !== 'undefined' && window.matchMedia) {
-    introVideoMediaQuery = window.matchMedia('(min-width: 960px)')
-    updateIntroVideoVisibility()
-    introVideoMediaQuery.addEventListener('change', updateIntroVideoVisibility)
-  }
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(
       () => {
         warmBanScreen()
-        warmLoginReveal()
       },
       { timeout: 2500 }
     )
   } else {
     setTimeout(() => {
       warmBanScreen()
-      warmLoginReveal()
     }, 900)
   }
 })
 
 onBeforeUnmount(() => {
   warmAlive = false
-  introVideoMediaQuery?.removeEventListener('change', updateIntroVideoVisibility)
-  introVideoMediaQuery = null
   if (warmTimer !== null) {
     clearTimeout(warmTimer)
     warmTimer = null
-  }
-  if (revealWarmTimer !== null) {
-    clearTimeout(revealWarmTimer)
-    revealWarmTimer = null
   }
 })
 
@@ -639,7 +599,6 @@ watch(user, async () => {
           <li>{{ t('nav.login.heroPoints.records') }}</li>
           <li>{{ t('nav.login.heroPoints.security') }}</li>
         </ul>
-        <Zvp5IntroVideo v-if="showIntroVideo" class="yg-login-v2__intro-video" />
       </div>
     </aside>
 
@@ -768,9 +727,6 @@ watch(user, async () => {
       :appeal="t('nav.banned.appeal')"
       :lock-scroll="false"
     />
-
-    <!-- 登录揭示预热：只跑样式/蜂窝/合成，不启动时间线，也不读屏 -->
-    <ZLoginReveal v-if="revealWarm && !banScreen.visible" prewarm name="" role="" :active="false" />
 
     <ZBanScreen
       v-if="banScreen.visible"
@@ -1057,11 +1013,6 @@ watch(user, async () => {
   background: var(--yg-color-primary);
   transform: rotate(45deg);
   box-shadow: 0 0 7px var(--yg-color-primary);
-}
-
-.yg-login-v2__intro-video {
-  max-width: 360px;
-  margin-top: var(--yg-space-7);
 }
 
 /* 卡片后面的超大编号：Phigros 式的几何锚点，不参与命中 */

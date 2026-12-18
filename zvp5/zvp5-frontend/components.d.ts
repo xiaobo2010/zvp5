@@ -109,6 +109,7 @@ declare module 'vue' {
     ZUserPosition: typeof import('./src/components/tags/ZUserPosition.vue')['default']
     ZUserQuotaDialog: typeof import('./src/components/manage/ZUserQuotaDialog.vue')['default']
     ZUserTimeJudge: typeof import('./src/components/activity/ZUserTimeJudge.vue')['default']
+    Zvp5IntroVideo: typeof import('./src/components/Zvp5IntroVideo.vue')['default']
   }
 }
 
@@ -211,4 +212,5 @@ declare global {
   const ZUserPosition: typeof import('./src/components/tags/ZUserPosition.vue')['default']
   const ZUserQuotaDialog: typeof import('./src/components/manage/ZUserQuotaDialog.vue')['default']
   const ZUserTimeJudge: typeof import('./src/components/activity/ZUserTimeJudge.vue')['default']
+  const Zvp5IntroVideo: typeof import('./src/components/Zvp5IntroVideo.vue')['default']
 }
