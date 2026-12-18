@@ -3,6 +3,11 @@ adb2-wallet.7z
 worktrees/
 .slim/deepwork/
 
+# BEGIN oh-my-opencode-slim worktrees
+.slim/worktrees/
+.slim/worktrees.json
+# END oh-my-opencode-slim worktrees
+
 # 凭证与密钥：工作树里确有这些文件（aes_key.txt、rsa_private_key.pem 等），
 # 别让一次 `git add -A` 把它们带进来。
 .env
