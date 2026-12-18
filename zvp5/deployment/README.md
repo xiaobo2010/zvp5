@@ -61,6 +61,20 @@ Cloudflare Worker 预览站，跨域直连正式 API。预览站的放行由 can
 放行 GitHub Actions 网段。两台机器都需要预装 `rsync`、`curl`、`runuser`、
 `sha256sum`、`gzip`、`tar`、`systemctl` 与可用的 Python venv。
 
+## ModSecurity 方法白名单
+
+两台机器的入口 nginx 都启用了 OWASP CRS。CRS 默认 `tx.allowed_methods` 只有
+`GET HEAD POST OPTIONS`，规则 911100 会把站点实际使用的 `PUT` / `PATCH` / `DELETE`
+误判为策略外方法并返回 403（例如 AI 网关修改会话模型）。需要在
+`/etc/nginx/modsecurity.conf`（后端机）与 `/etc/edge/modsecurity.conf`（前端机）
+的 CRS `Include` 之后追加：
+
+```nginx
+SecAction "id:9900003,phase:1,pass,nolog,setvar:tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE"
+```
+
+改完执行对应 `nginx -t` 并 reload，再确认 `PATCH` 请求不再由 ModSecurity 拦截。
+
 ## 安全提醒
 
 - 部署私钥只存在于 GitHub `production` environment 的 Secrets 里，**不落本机**。
