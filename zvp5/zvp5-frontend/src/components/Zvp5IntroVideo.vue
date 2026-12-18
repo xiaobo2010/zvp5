@@ -19,6 +19,8 @@ const props = withDefaults(
 const emit = defineEmits<{ done: [] }>()
 
 const videoRef = ref<HTMLVideoElement | null>(null)
+const entered = ref(false)
+const videoVisible = ref(false)
 const leaving = ref(false)
 const showPlayPrompt = ref(false)
 const playbackError = ref(false)
@@ -28,7 +30,10 @@ const prefersReducedMotion = ref(
 )
 let reducedMotionQuery: MediaQueryList | undefined
 let fadeTimer: number | undefined
+let enterTimer: number | undefined
+let videoTimer: number | undefined
 let doneEmitted = false
+let furthest = 0
 
 function emitDone(): void {
   if (doneEmitted) {
@@ -52,20 +57,85 @@ function fadeOutAndDone(): void {
   fadeTimer = window.setTimeout(emitDone, 600)
 }
 
+function handleLoadedMetadata(): void {
+  furthest = 0
+  const video = videoRef.value
+  if (video) {
+    video.playbackRate = 1
+    try {
+      video.currentTime = 0
+    } catch {
+      /* metadata may not be seekable yet */
+    }
+  }
+}
+
+function handleTimeUpdate(): void {
+  const video = videoRef.value
+  if (!video || !Number.isFinite(video.currentTime)) {
+    return
+  }
+  if (video.currentTime > furthest) {
+    furthest = video.currentTime
+  }
+}
+
+function handleSeeking(): void {
+  const video = videoRef.value
+  if (!video || video.ended || !Number.isFinite(video.currentTime)) {
+    return
+  }
+  if (video.currentTime > furthest + 0.35) {
+    try {
+      video.currentTime = furthest
+    } catch {
+      /* ignore seek failures */
+    }
+  }
+}
+
+function handleRateChange(): void {
+  const video = videoRef.value
+  if (video && video.playbackRate !== 1) {
+    video.playbackRate = 1
+  }
+}
+
 function handlePlay(): void {
   showPlayPrompt.value = false
   playbackError.value = false
 }
 
 function handleEnded(): void {
-  if (!props.loop) {
-    fadeOutAndDone()
+  const video = videoRef.value
+  if (video && Number.isFinite(video.duration)) {
+    furthest = video.duration
   }
+  if (props.loop) {
+    furthest = 0
+    return
+  }
+  fadeOutAndDone()
 }
 
 function handleError(): void {
   playbackError.value = true
   showPlayPrompt.value = false
+}
+
+function retryPlayback(): void {
+  playbackError.value = false
+  showPlayPrompt.value = false
+  furthest = 0
+  const video = videoRef.value
+  if (video) {
+    try {
+      video.load()
+    } catch {
+      /* ignore reload failures */
+    }
+  }
+  attemptAutoplay()
 }
 
 function playFromGesture(): void {
@@ -90,10 +160,6 @@ function attemptAutoplay(): void {
   if (!video) {
     return
   }
-  if (prefersReducedMotion.value) {
-    showPlayPrompt.value = true
-    return
-  }
   video.muted = false
   try {
     const attempt = video.play()
@@ -116,20 +182,21 @@ function attemptAutoplay(): void {
   }
 }
 
-function handleReducedMotionChange(event: MediaQueryListEvent): void {
-  prefersReducedMotion.value = event.matches
-  if (event.matches) {
-    videoRef.value?.pause()
-    if (props.active && !leaving.value) {
-      showPlayPrompt.value = true
-    }
+function revealVideo(): void {
+  if (videoVisible.value) {
+    return
   }
+  videoTimer = window.setTimeout(() => {
+    videoTimer = undefined
+    if (!leaving.value) {
+      videoVisible.value = true
+    }
+  }, 20)
+  attemptAutoplay()
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    fadeOutAndDone()
-  }
+function handleReducedMotionChange(event: MediaQueryListEvent): void {
+  prefersReducedMotion.value = event.matches
 }
 
 watch(
@@ -139,7 +206,7 @@ watch(
       videoRef.value?.pause()
       return
     }
-    attemptAutoplay()
+    revealVideo()
   }
 )
 
@@ -148,8 +215,13 @@ onMounted(() => {
     reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
     reducedMotionQuery.addEventListener('change', handleReducedMotionChange)
   }
-  window.addEventListener('keydown', handleKeydown)
-  attemptAutoplay()
+  enterTimer = window.setTimeout(() => {
+    enterTimer = undefined
+    entered.value = true
+  }, 16)
+  if (props.active) {
+    revealVideo()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -157,7 +229,14 @@ onBeforeUnmount(() => {
     window.clearTimeout(fadeTimer)
     fadeTimer = undefined
   }
-  window.removeEventListener('keydown', handleKeydown)
+  if (enterTimer !== undefined) {
+    window.clearTimeout(enterTimer)
+    enterTimer = undefined
+  }
+  if (videoTimer !== undefined) {
+    window.clearTimeout(videoTimer)
+    videoTimer = undefined
+  }
   reducedMotionQuery?.removeEventListener('change', handleReducedMotionChange)
   videoRef.value?.pause()
 })
@@ -167,7 +246,11 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       class="zvp5-intro"
-      :class="{ 'is-leaving': leaving }"
+      :class="{
+        'is-entered': entered,
+        'is-video-visible': videoVisible,
+        'is-leaving': leaving
+      }"
       role="dialog"
       aria-modal="true"
       aria-label="ZVP5 宣传片 / ZVP5 introduction video"
@@ -182,9 +265,15 @@ onBeforeUnmount(() => {
           :poster="props.poster"
           :loop="props.loop"
           controls
+          controlslist="nodownload noplaybackrate"
+          disablepictureinpicture
           playsinline
           preload="auto"
           aria-label="ZVP5 宣传片 / ZVP5 introduction video"
+          @loadedmetadata="handleLoadedMetadata"
+          @timeupdate="handleTimeUpdate"
+          @seeking="handleSeeking"
+          @ratechange="handleRateChange"
           @play="handlePlay"
           @ended="handleEnded"
           @error="handleError"
@@ -201,21 +290,17 @@ onBeforeUnmount(() => {
         </button>
 
         <p v-if="playbackError" class="zvp5-intro__status" role="alert">
-          视频加载失败，可点击右上角跳过进入平台。/ Video unavailable. Use Skip to continue.
+          视频加载失败，请点击重新加载。/ Video unavailable. Please reload.
         </p>
-        <p
-          v-else-if="prefersReducedMotion && showPlayPrompt"
-          class="zvp5-intro__status"
-          role="status"
+        <button
+          v-if="playbackError"
+          class="zvp5-intro__retry"
+          type="button"
+          @click="retryPlayback"
         >
-          已启用减少动效，视频已暂停。可点击播放或跳过。/
-          Reduced motion is on; press Play or Skip.
-        </p>
+          重新加载 / Reload
+        </button>
       </div>
-
-      <button class="zvp5-intro__skip" type="button" @click="fadeOutAndDone">
-        跳过 / Skip
-      </button>
     </div>
   </Teleport>
 </template>
@@ -230,13 +315,18 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 24px;
   background: rgba(2, 5, 10, 0.94);
+  opacity: 0;
+  transition: opacity 420ms ease;
+}
+
+.zvp5-intro.is-entered {
   opacity: 1;
-  transition: opacity 600ms ease;
 }
 
 .zvp5-intro.is-leaving {
   opacity: 0;
   pointer-events: none;
+  transition: opacity 600ms ease;
 }
 
 .zvp5-intro__frame {
@@ -249,6 +339,16 @@ onBeforeUnmount(() => {
   border-radius: 14px;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
   aspect-ratio: 16 / 9;
+  opacity: 0;
+  transform: translateY(10px) scale(0.985);
+  transition:
+    opacity 500ms ease,
+    transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.zvp5-intro.is-video-visible .zvp5-intro__frame {
+  opacity: 1;
+  transform: none;
 }
 
 .zvp5-intro__video {
@@ -288,30 +388,9 @@ onBeforeUnmount(() => {
 }
 
 .zvp5-intro__play:focus-visible,
-.zvp5-intro__skip:focus-visible {
+.zvp5-intro__retry:focus-visible {
   outline: 2px solid #59b3ff;
   outline-offset: 2px;
-}
-
-.zvp5-intro__skip {
-  position: absolute;
-  top: max(18px, env(safe-area-inset-top));
-  right: max(18px, env(safe-area-inset-right));
-  min-height: 40px;
-  padding: 8px 16px;
-  color: rgba(255, 255, 255, 0.92);
-  font: 500 14px / 1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: rgba(10, 16, 26, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  cursor: pointer;
-  backdrop-filter: blur(10px);
-  transition: background-color 160ms ease, color 160ms ease;
-}
-
-.zvp5-intro__skip:hover {
-  color: #fff;
-  background: rgba(20, 30, 46, 0.9);
 }
 
 .zvp5-intro__status {
@@ -330,6 +409,26 @@ onBeforeUnmount(() => {
   border-radius: 8px;
 }
 
+.zvp5-intro__retry {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  min-height: 44px;
+  padding: 8px 18px;
+  color: #fff;
+  font: 600 14px / 1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: rgba(0, 113, 227, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 10px;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition: background-color 160ms ease;
+}
+
+.zvp5-intro__retry:hover {
+  background: rgba(0, 119, 237, 1);
+}
+
 @media (max-width: 640px) {
   .zvp5-intro {
     padding: 12px;
@@ -338,18 +437,19 @@ onBeforeUnmount(() => {
   .zvp5-intro__frame {
     width: 96vw;
   }
-
-  .zvp5-intro__skip {
-    top: max(10px, env(safe-area-inset-top));
-    right: max(10px, env(safe-area-inset-right));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .zvp5-intro,
+  .zvp5-intro.is-leaving,
+  .zvp5-intro__frame,
   .zvp5-intro__play,
-  .zvp5-intro__skip {
+  .zvp5-intro__retry {
     transition: none;
+  }
+
+  .zvp5-intro__frame {
+    transform: none;
   }
 }
 </style>

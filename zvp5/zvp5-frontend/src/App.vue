@@ -19,6 +19,7 @@ import { zhCn } from 'element-plus/es/locale/index.mjs'
 import ZNotificationReminder from '@/components/notification/ZNotificationReminder.vue'
 import ZPrimaryDeviceGate from '@/components/notification/ZPrimaryDeviceGate.vue'
 import Zvp5IntroVideo from '@/components/Zvp5IntroVideo.vue'
+import ZLoginReveal from '@/components/system/ZLoginReveal.vue'
 import ZBanScreen from '@/components/system/ZBanScreen.vue'
 import ZHexGrid from '@/components/decor/ZHexGrid.vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
@@ -32,6 +33,7 @@ import {
   clearPlatformGuardData
 } from '@/utils/platformGuard'
 import { startPhiEdgePhase, stopPhiEdgePhase } from '@/utils/phiEdgePhase'
+import { loginRoleKey } from '@/utils/loginRole'
 import { installScrollActivityFlag, uninstallScrollActivityFlag } from '@/utils/scrollActivity'
 import { installPageVisibilityFlag } from '@/utils/devicePerf'
 import { warmupFontsWhenIdle } from '@/utils/routePrefetch'
@@ -199,13 +201,17 @@ watch(
   }
 )
 
-// 登录宣传片：登录成功瞬间挂全屏视频覆盖层先挡住 nav/topbar；
-// 等路由真正离开登录页后再自动播放，播放结束淡出进入主页。
-// 等待超过 6s 兜底撤掉，避免路由异常时卡在覆盖层。
-const loginRevealPending = ref(false)
+// 登录过场：登录成功先挂视频层并淡出登录页；路由离开登录页后视频控件淡入并播放，
+// 视频播完淡出，再播放登录揭示动画，最后露出首页。视频不可跳过。
+// 等待路由离开登录页超过 6s 兜底撤掉，避免异常时卡在覆盖层。
+const loginCoverPending = ref(false)
+const loginIntroVisible = ref(false)
+const loginIntroActive = ref(false)
 const loginRevealVisible = ref(false)
-const loginRevealStarted = ref(false)
+const loginRevealActive = ref(false)
 const loginRevealRun = ref(0)
+const loginRevealName = ref('')
+const loginRevealRole = ref('')
 let loginCoverTimer: number | undefined
 
 function clearLoginCoverTimer() {
@@ -217,36 +223,51 @@ function clearLoginCoverTimer() {
 
 function finishLoginReveal() {
   clearLoginCoverTimer()
-  loginRevealPending.value = false
+  loginCoverPending.value = false
+  loginIntroVisible.value = false
+  loginIntroActive.value = false
   loginRevealVisible.value = false
-  loginRevealStarted.value = false
+  loginRevealActive.value = false
   delete document.documentElement.dataset.loginReveal
 }
 
 function beginLoginCover() {
-  if (loginRevealVisible.value) {
+  if (loginIntroVisible.value || loginRevealVisible.value) {
     return
   }
+  loginRevealName.value = userStore.name
+  loginRevealRole.value = t(`home.positions.${loginRoleKey(userStore.position)}`)
   loginRevealRun.value += 1
-  loginRevealStarted.value = false
-  loginRevealVisible.value = true
+  loginCoverPending.value = true
+  loginIntroActive.value = false
+  loginRevealActive.value = false
+  loginRevealVisible.value = false
+  loginIntroVisible.value = true
   document.documentElement.dataset.loginReveal = '1'
-  // 首页首屏依赖立即发；不要把时长/群组/字体排到 idle，宣传片结束后就要能看见。
+  // 首页首屏依赖立即发；不要把时长/群组/字体排到 idle，过场结束后就要能看见。
   prefetchLoginHome(router)
   clearLoginCoverTimer()
   loginCoverTimer = window.setTimeout(() => {
-    if (!loginRevealStarted.value) {
+    if (!loginIntroActive.value) {
       finishLoginReveal()
     }
   }, 6000)
 }
 
-function startLoginReveal() {
-  if (!loginRevealVisible.value) {
+function startLoginIntro() {
+  if (!loginIntroVisible.value) {
     return
   }
   clearLoginCoverTimer()
-  loginRevealStarted.value = true
+  loginCoverPending.value = false
+  loginIntroActive.value = true
+}
+
+function startLoginRevealAnimation() {
+  loginIntroActive.value = false
+  loginIntroVisible.value = false
+  loginRevealActive.value = true
+  loginRevealVisible.value = true
 }
 
 watch(
@@ -257,11 +278,11 @@ watch(
       finishLoginReveal()
       return
     }
-    loginRevealPending.value = true
+    loginCoverPending.value = true
     beginLoginCover()
     // 极端时序下路由 watch 可能先于登录 watch 触发（同一 tick 的 replace）。
     if (!route.path.endsWith('login') && !route.path.endsWith('maintenance')) {
-      startLoginReveal()
+      startLoginIntro()
     }
   }
 )
@@ -279,14 +300,16 @@ watch(
       finishLoginReveal()
       return
     }
-    if (!loginRevealPending.value && !loginRevealVisible.value) {
+    if (!loginCoverPending.value && !loginIntroVisible.value && !loginRevealVisible.value) {
       return
     }
-    if (!loginRevealVisible.value) {
+    if (!loginIntroVisible.value && !loginRevealVisible.value) {
       beginLoginCover()
     }
-    loginRevealPending.value = false
-    startLoginReveal()
+    if (loginIntroVisible.value && !loginIntroActive.value) {
+      loginCoverPending.value = false
+      startLoginIntro()
+    }
   }
 )
 
@@ -642,9 +665,17 @@ onUnmounted(() => {
     <ZNotificationReminder />
     <ZPrimaryDeviceGate />
     <Zvp5IntroVideo
+      v-if="loginIntroVisible"
+      :key="`intro-${loginRevealRun}`"
+      :active="loginIntroActive"
+      @done="startLoginRevealAnimation"
+    />
+    <ZLoginReveal
       v-if="loginRevealVisible"
-      :key="loginRevealRun"
-      :active="loginRevealStarted"
+      :key="`reveal-${loginRevealRun}`"
+      :name="loginRevealName"
+      :role="loginRevealRole"
+      :active="loginRevealActive"
       @done="finishLoginReveal"
     />
   </ElConfigProvider>

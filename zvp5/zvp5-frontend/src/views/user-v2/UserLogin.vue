@@ -33,6 +33,7 @@ const userStore = useUserStore()
 const router = useRouter()
 const route = useRoute()
 const loading = ref(false)
+const leaving = ref(false)
 
 header.setHeader(t('nav.login.actions.login'))
 
@@ -66,6 +67,27 @@ async function postLoginTarget(): Promise<string> {
     // 状态接口不可达时按未维护处理
   }
   return target
+}
+
+const LOGIN_LEAVE_MS = 420
+
+function navigateAfterLogin(target: string) {
+  const reduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
+  if (target === '/maintenance' || reduced) {
+    return router.replace(target)
+  }
+  leaving.value = true
+  return new Promise((resolve) => {
+    window.setTimeout(() => {
+      resolve(router.replace(target))
+    }, LOGIN_LEAVE_MS)
+  })
+}
+
+async function leaveAfterLogin(): Promise<void> {
+  await navigateAfterLogin(await postLoginTarget())
 }
 
 // 维护模式 503(v4.2.4-2 R4):维护期间后端只给 admin 下发 token,非 admin 的老
@@ -474,7 +496,7 @@ async function submitTempPassword() {
       grouping: true,
       plain: true
     })
-    await router.replace(await postLoginTarget())
+    await leaveAfterLogin()
   } catch (error) {
     const detail = deviceDetailOf(error)
     if (detail?.code === 'DEVICE_BANNED') {
@@ -541,7 +563,7 @@ async function login() {
   const id = user.value
   await userStore
     .setUser(id, password.value as string, { suppressErrorToast: true })
-    .then(async () => router.replace(await postLoginTarget()))
+    .then(async () => leaveAfterLogin())
     .catch((error: unknown) => {
       loading.value = false
       handleLoginFailure(error)
@@ -558,7 +580,7 @@ async function reset_and_login(id: string, token: string) {
       })
       await userStore
         .setUser(id, new_password)
-        .then(async () => router.replace(await postLoginTarget()))
+        .then(async () => leaveAfterLogin())
         .catch((error: unknown) => {
           loading.value = false
           handleLoginFailure(error)
@@ -576,7 +598,7 @@ watch(user, async () => {
 </script>
 
 <template>
-  <div class="yg-login-v2">
+  <div class="yg-login-v2" :class="{ 'is-leaving': leaving }">
     <ZLoginBackdrop />
 
     <aside class="yg-login-v2__brand" :aria-label="t('nav.login.brandIntroAria')">
@@ -885,6 +907,15 @@ watch(user, async () => {
   isolation: isolate;
   /* 透出 .yg-phi 的网格/扫描线底 */
   background: transparent;
+  transition:
+    opacity 420ms ease,
+    transform 420ms ease;
+}
+
+.yg-login-v2.is-leaving {
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
 }
 
 .yg-login-v2__brand {
@@ -1060,6 +1091,16 @@ watch(user, async () => {
 @media (min-width: 960px) {
   .yg-login-v2__main .yg-login__brand {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yg-login-v2 {
+    transition: none;
+  }
+
+  .yg-login-v2.is-leaving {
+    transform: none;
   }
 }
 </style>
