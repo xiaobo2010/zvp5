@@ -13,7 +13,7 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ElOption, ElSelect } from 'element-plus/es/components/select/index.mjs'
 import { ElSwitch } from 'element-plus/es/components/switch/index.mjs'
 import { ElTag } from 'element-plus/es/components/tag/index.mjs'
-import { CaretLeft, CaretRight, Close, Menu, Picture, Promotion, VideoPause, WarningFilled } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, CaretLeft, CaretRight, Close, Menu, Picture, Promotion, VideoPause, WarningFilled } from '@element-plus/icons-vue'
 import { useWindowSize } from '@vueuse/core'
 import {
   AiRequestError,
@@ -1018,6 +1018,8 @@ async function selectSession(oid: string) {
     return
   }
   await store.selectConversation(oid)
+  autoScroll = true
+  showScrollDown.value = false
   drawerOpen.value = false
   void nextTick(scrollToBottom)
 }
@@ -1425,6 +1427,7 @@ const contentRef = ref<HTMLElement>()
 
 let autoScroll = true
 let resizeObserver: ResizeObserver | null = null
+const showScrollDown = ref(false)
 
 function listElement(): HTMLElement | undefined {
   return listRef.value
@@ -1435,11 +1438,22 @@ function handleListScroll() {
   const element = listElement()
   if (!element) return
   autoScroll = element.scrollTop + element.clientHeight >= element.scrollHeight - 64
+  showScrollDown.value =
+    !autoScroll && element.scrollHeight > element.clientHeight + 120
 }
 
 function scrollToBottom() {
   const element = listElement()
   if (!element || !autoScroll) return
+  element.scrollTop = element.scrollHeight
+  showScrollDown.value = false
+}
+
+function jumpToBottom() {
+  const element = listElement()
+  autoScroll = true
+  showScrollDown.value = false
+  if (!element) return
   element.scrollTop = element.scrollHeight
 }
 
@@ -1727,6 +1741,7 @@ async function send() {
   input.value = ''
   sending.value = true
   autoScroll = true
+  showScrollDown.value = false
   chatError.value = null
   void nextTick(scrollToBottom)
 
@@ -2028,183 +2043,190 @@ onUnmounted(() => {
         v-loading="modelsLoading"
       >
         <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-baseline gap-2 min-w-0">
-              <span>{{ t('ai.agent.title') }}</span>
-              <span class="text-xs font-normal ai-chat__settings-subtitle">
-                {{ t('ai.agent.subtitle') }}
-              </span>
+          <div class="ai-chat__settings-head">
+            <div class="ai-chat__settings-heading">
+              <span class="ai-chat__settings-title">{{ t('ai.agent.title') }}</span>
+              <span class="ai-chat__settings-subtitle">{{ t('ai.agent.subtitle') }}</span>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="ai-chat__settings-actions">
               <ElButton v-if="isNarrow" text class="yg-btn yg-btn--text yg-btn--sm" @click="drawerOpen = true">
                 <ElIcon class="mr-1"><Menu /></ElIcon>
                 {{ t('ai.chat.sessions.openDrawer') }}
               </ElButton>
-              <!-- 设置卡折叠：任何视口都能收成一行摘要，把纵向像素还给消息区 -->
               <ElButton
                 text
                 size="small"
-                class="yg-btn yg-btn--text yg-btn--sm"
+                class="yg-btn yg-btn--text yg-btn--sm ai-chat__settings-toggle"
                 :aria-expanded="!settingsFolded"
                 @click="toggleSettings"
               >
+                <ElIcon class="mr-1">
+                  <ArrowUp v-if="settingsFolded" />
+                  <ArrowDown v-else />
+                </ElIcon>
                 {{ settingsFolded ? t('ai.chat.expandSettings') : t('ai.chat.foldSettings') }}
               </ElButton>
             </div>
           </div>
         </template>
 
-        <!-- 收起态：一行摘要，够看清现在跑哪个模型、哪档思考 -->
         <p v-if="settingsFolded" class="ai-chat__settings-summary">
-          <span>{{ t('ai.chat.model') }}：{{ currentModel || '—' }}</span>
+          <span class="ai-chat__summary-item">{{ t('ai.chat.model') }}：{{ currentModel || '—' }}</span>
           <template v-if="isAdmin">
             <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
-            <span>{{ t('ai.chat.provider') }}：{{ selectedProvider || t('ai.chat.providerAuto') }}</span>
+            <span class="ai-chat__summary-item">{{ t('ai.chat.provider') }}：{{ selectedProvider || t('ai.chat.providerAuto') }}</span>
           </template>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
-          <span>{{ t('ai.chat.thinking') }}：{{ thinkingLabel }}</span>
+          <span class="ai-chat__summary-item">{{ t('ai.chat.thinking') }}：{{ thinkingLabel }}</span>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
-          <span>{{ t('ai.chat.streaming') }}：{{ streamingEnabled ? t('ai.chat.streamingOn') : t('ai.chat.streamingOff') }}</span>
+          <span class="ai-chat__summary-item">{{ t('ai.chat.streaming') }}：{{ streamingEnabled ? t('ai.chat.streamingOn') : t('ai.chat.streamingOff') }}</span>
+          <template v-if="contextLimit > 0">
+            <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
+            <span
+              class="ai-chat__summary-item tabular-nums"
+              :class="{ 'is-warning': contextWarn }"
+            >
+              {{ t('ai.chat.sessions.context.usage', { used: contextTokens, limit: contextLimit }) }}
+            </span>
+          </template>
         </p>
 
-        <!-- 摊开态：模型、思考强度、上下文水位挤在一条横线上 -->
         <div v-show="!settingsFolded" class="ai-chat__settings-body">
           <div class="ai-chat__settings-row">
-            <ZAiModelThinkingPicker
-              class="ai-chat__settings-models"
-              :models="modelOptions"
-              :model="currentModel"
-              :thinking="thinkingChoice"
-              :model-locked="modelLocked"
-              :model-disabled="modelSaving"
-              :thinking-disabled="!store.current || thinkingSaving"
-              :clearable="false"
-              model-width="auto"
-              @update:model="changeModel"
-              @update:thinking="onThinkingChange"
-            >
-              <template #model-extra>
+            <div class="ai-chat__settings-group ai-chat__settings-group--primary">
+              <ZAiModelThinkingPicker
+                class="ai-chat__settings-models"
+                :models="modelOptions"
+                :model="currentModel"
+                :thinking="thinkingChoice"
+                :model-locked="modelLocked"
+                :model-disabled="modelSaving"
+                :thinking-disabled="!store.current || thinkingSaving"
+                :clearable="false"
+                model-width="auto"
+                @update:model="changeModel"
+                @update:thinking="onThinkingChange"
+              >
+                <template #model-extra>
+                  <span
+                    class="ai-chat__settings-hint"
+                    :title="modelLocked ? t('ai.chat.modelLocked') : t('ai.chat.modelChangeable')"
+                  >
+                    {{
+                      modelLocked ? t('ai.chat.modelLockedShort') : t('ai.chat.modelChangeableShort')
+                    }}
+                  </span>
+                  <ElButton text size="small" class="yg-btn yg-btn--text yg-btn--sm" :loading="modelsLoading" @click="loadModels">
+                    {{ t('ai.common.refresh') }}
+                  </ElButton>
+                </template>
+              </ZAiModelThinkingPicker>
+
+              <template v-if="isAdmin">
+                <div class="ai-chat__provider">
+                  <span class="ai-chat__settings-label">{{ t('ai.chat.provider') }}</span>
+                  <ElSelect
+                    :model-value="selectedProvider"
+                    size="small"
+                    :disabled="modelsLoading || runActive"
+                    :aria-label="t('ai.chat.provider')"
+                    class="ai-chat__provider-select"
+                    @update:model-value="onProviderChange"
+                  >
+                    <ElOption :label="t('ai.chat.providerAuto')" value="" />
+                    <ElOption
+                      v-for="item in providerOptions"
+                      :key="item"
+                      :label="item"
+                      :value="item"
+                    />
+                  </ElSelect>
+                  <span class="ai-chat__settings-hint" :title="t('ai.chat.providerHint')">
+                    {{ t('ai.chat.providerHint') }}
+                  </span>
+                </div>
+              </template>
+
+              <div class="ai-chat__stream">
+                <span class="ai-chat__settings-label">{{ t('ai.chat.streaming') }}</span>
+                <ElSwitch
+                  v-model="streamingEnabled"
+                  size="small"
+                  :disabled="runActive"
+                  :aria-label="t('ai.chat.streaming')"
+                />
                 <span
                   class="ai-chat__settings-hint"
-                  :title="modelLocked ? t('ai.chat.modelLocked') : t('ai.chat.modelChangeable')"
+                  :title="
+                    runActive
+                      ? t('ai.chat.streamingBusyHint')
+                      : streamingEnabled
+                        ? t('ai.chat.streamingOnHint')
+                        : t('ai.chat.streamingOffHint')
+                  "
                 >
                   {{
-                    modelLocked ? t('ai.chat.modelLockedShort') : t('ai.chat.modelChangeableShort')
+                    runActive
+                      ? t('ai.chat.streamingBusyHint')
+                      : streamingEnabled
+                        ? t('ai.chat.streamingOnHint')
+                        : t('ai.chat.streamingOffHint')
                   }}
                 </span>
-                <ElButton text size="small" class="yg-btn yg-btn--text yg-btn--sm" :loading="modelsLoading" @click="loadModels">
-                  {{ t('ai.common.refresh') }}
-                </ElButton>
-              </template>
-            </ZAiModelThinkingPicker>
-
-            <template v-if="isAdmin">
-              <span class="ai-chat__settings-sep" aria-hidden="true" />
-              <div class="ai-chat__provider">
-                <span class="ai-chat__settings-label">{{ t('ai.chat.provider') }}</span>
-                <ElSelect
-                  :model-value="selectedProvider"
-                  size="small"
-                  :disabled="modelsLoading || runActive"
-                  :aria-label="t('ai.chat.provider')"
-                  class="ai-chat__provider-select"
-                  @update:model-value="onProviderChange"
-                >
-                  <ElOption :label="t('ai.chat.providerAuto')" value="" />
-                  <ElOption
-                    v-for="item in providerOptions"
-                    :key="item"
-                    :label="item"
-                    :value="item"
-                  />
-                </ElSelect>
-                <span class="ai-chat__settings-hint" :title="t('ai.chat.providerHint')">
-                  {{ t('ai.chat.providerHint') }}
-                </span>
               </div>
-            </template>
-
-            <!-- 流式输出：开着时逐字显示，关闭时按轮次刷新；运行中不允许切换 -->
-            <span class="ai-chat__settings-sep" aria-hidden="true" />
-            <div class="ai-chat__stream">
-              <span class="ai-chat__settings-label">{{ t('ai.chat.streaming') }}</span>
-              <ElSwitch
-                v-model="streamingEnabled"
-                size="small"
-                :disabled="runActive"
-                :aria-label="t('ai.chat.streaming')"
-              />
-              <span
-                class="ai-chat__settings-hint"
-                :title="
-                  runActive
-                    ? t('ai.chat.streamingBusyHint')
-                    : streamingEnabled
-                      ? t('ai.chat.streamingOnHint')
-                      : t('ai.chat.streamingOffHint')
-                "
-              >
-                {{
-                  runActive
-                    ? t('ai.chat.streamingBusyHint')
-                    : streamingEnabled
-                      ? t('ai.chat.streamingOnHint')
-                      : t('ai.chat.streamingOffHint')
-                }}
-              </span>
             </div>
 
-            <!-- 分隔：把「选什么」和「用得怎么样」分开 -->
-            <span class="ai-chat__settings-sep" aria-hidden="true" />
-
-            <!-- 上下文水位：接近上限时换警示色 -->
-            <div v-if="contextLimit > 0" class="ai-chat__context">
-              <span class="ai-chat__context-label">{{
-                t('ai.chat.sessions.context.label')
-              }}</span>
-              <span class="tabular-nums ai-chat__context-usage">
-                {{ t('ai.chat.sessions.context.usage', { used: contextTokens, limit: contextLimit }) }}
-              </span>
-              <div
-                class="yg-progress yg-progress--sm"
-                :class="{ 'yg-progress--warning': contextWarn }"
-                role="progressbar"
-                :aria-valuenow="contextPercentValue"
-                aria-valuemin="0"
-                aria-valuemax="100"
-              >
+            <div
+              v-if="contextLimit > 0"
+              class="ai-chat__settings-group ai-chat__settings-group--status"
+            >
+              <div class="ai-chat__context">
+                <span class="ai-chat__context-label">{{
+                  t('ai.chat.sessions.context.label')
+                }}</span>
+                <span class="tabular-nums ai-chat__context-usage">
+                  {{ t('ai.chat.sessions.context.usage', { used: contextTokens, limit: contextLimit }) }}
+                </span>
                 <div
-                  class="yg-progress__rail"
-                  :style="{ '--yg-progress-value': contextPercentValue }"
+                  class="yg-progress yg-progress--sm"
+                  :class="{ 'yg-progress--warning': contextWarn }"
+                  role="progressbar"
+                  :aria-valuenow="contextPercentValue"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
                 >
-                  <div class="yg-progress__bar" />
+                  <div
+                    class="yg-progress__rail"
+                    :style="{ '--yg-progress-value': contextPercentValue }"
+                  >
+                    <div class="yg-progress__bar" />
+                  </div>
                 </div>
+                <span v-if="contextWarn" class="ai-chat__context-warn">
+                  {{ t('ai.chat.sessions.context.warning') }}
+                </span>
+                <span
+                  v-else
+                  class="ai-chat__context-hint"
+                  :title="t('ai.chat.sessions.context.autoCompactHint')"
+                >
+                  {{ t('ai.chat.sessions.context.autoCompactHintShort') }}
+                </span>
+                <ElButton
+                  text
+                  size="small"
+                  class="yg-btn yg-btn--text yg-btn--sm"
+                  :loading="compacting"
+                  :disabled="!store.current || compacting"
+                  @click="compactContext"
+                >
+                  {{
+                    compacting
+                      ? t('ai.chat.sessions.context.compacting')
+                      : t('ai.chat.sessions.context.compact')
+                  }}
+                </ElButton>
               </div>
-              <span v-if="contextWarn" class="ai-chat__context-warn">
-                {{ t('ai.chat.sessions.context.warning') }}
-              </span>
-              <span
-                v-else
-                class="ai-chat__context-hint"
-                :title="t('ai.chat.sessions.context.autoCompactHint')"
-              >
-                {{ t('ai.chat.sessions.context.autoCompactHintShort') }}
-              </span>
-              <!-- 手动压缩：自动压缩在 80% 触发，这里给一个随时可用的入口 -->
-              <ElButton
-                text
-                size="small"
-                class="yg-btn yg-btn--text yg-btn--sm"
-                :loading="compacting"
-                :disabled="!store.current || compacting"
-                @click="compactContext"
-              >
-                {{
-                  compacting
-                    ? t('ai.chat.sessions.context.compacting')
-                    : t('ai.chat.sessions.context.compact')
-                }}
-              </ElButton>
             </div>
           </div>
           <div
@@ -2279,13 +2301,13 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div
-          ref="listRef"
-          class="ai-chat__list"
-          @scroll.passive="handleListScroll"
-        >
-          <!-- 内容单独一层：高度变化可观测，markdown 渲染完才知道该贴底 -->
-          <div ref="contentRef" class="ai-chat__content">
+        <div class="ai-chat__list-wrap">
+          <div
+            ref="listRef"
+            class="ai-chat__list"
+            @scroll.passive="handleListScroll"
+          >
+            <div ref="contentRef" class="ai-chat__content">
             <div v-if="messageRows.length === 0 && !pendingUser" class="py-10">
               <ElEmpty :description="emptyDescription" :image-size="90" />
             </div>
@@ -2609,6 +2631,20 @@ onUnmounted(() => {
           </div>
         </div>
 
+          <Transition name="ai-chat-scroll-fab">
+            <button
+              v-if="showScrollDown"
+              type="button"
+              class="ai-chat__scroll-down"
+              :aria-label="t('ai.chat.scrollToBottom')"
+              @click="jumpToBottom"
+            >
+              <ElIcon :size="18" aria-hidden="true"><ArrowDown /></ElIcon>
+              <span>{{ t('ai.chat.scrollToBottom') }}</span>
+            </button>
+          </Transition>
+        </div>
+
         <div class="ai-chat__composer" :class="{ 'is-shaking': composerShaking }">
           <div v-if="pendingImageOids.length" class="ai-chat__pending-images">
             <div
@@ -2638,9 +2674,9 @@ onUnmounted(() => {
             @compositionend="onCompositionEnd"
             @keydown="onComposerKeydown"
           />
-          <div class="flex flex-wrap items-center justify-between gap-2 mt-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-xs" style="color: var(--yg-text-tertiary)">
+          <div class="ai-chat__composer-footer">
+            <div class="ai-chat__composer-status">
+              <span class="ai-chat__composer-state">
                 <template v-if="cooldown > 0">
                   {{ t('ai.chat.rateLimited', { seconds: cooldown }) }}
                 </template>
@@ -2654,13 +2690,12 @@ onUnmounted(() => {
                   {{ t('ai.agent.run.background') }}
                 </template>
               </span>
-              <!-- 发送被拦：把「为什么没发出去」摆在明面上 -->
               <span v-if="blockedNotice" class="ai-chat__blocked">{{ blockedNotice }}</span>
               <span v-if="unlocked" class="ai-chat__unlock">
                 {{ t('ai.agent.unlock.status', { min: unlockMinutes }) }}
               </span>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="ai-chat__composer-actions">
               <input
                 v-if="isAdmin"
                 ref="imageInput"
@@ -2755,15 +2790,16 @@ onUnmounted(() => {
 
 <style scoped>
 .ai-chat {
+  --ai-sidebar-w: clamp(280px, 18vw, 352px);
+  --ai-chat-gap: var(--yg-space-4);
+  --ai-reading-width: 920px;
   position: relative;
   display: flex;
   align-items: stretch;
-  gap: var(--yg-space-4);
+  gap: var(--ai-chat-gap);
   width: 100%;
   min-width: 0;
-  /* 父级高度锁死时允许被压缩：滚动只发生在消息区里 */
   min-height: 0;
-  /* 吃掉页面面板剩下的高度：对话列自己再分「消息区 + 输入区」 */
   flex: 1 1 auto;
 }
 
@@ -2774,21 +2810,19 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   flex: none;
-  width: clamp(260px, 18vw, 340px);
-  /* 高度跟着对话列走，不再按视口猜一个数 */
+  width: var(--ai-sidebar-w);
   max-height: 100%;
   min-height: 0;
   padding: var(--yg-space-3);
   border: 1px solid var(--yg-border-default);
   border-radius: var(--yg-radius-lg);
   background: var(--yg-bg-surface);
-  /* 会话多时只让内部列表滚，侧栏本身不被内容顶高 */
   overflow: hidden;
   transition: width var(--yg-dur-base) var(--yg-ease-out);
 }
 
 .ai-chat__sidebar.is-collapsed {
-  width: 40px;
+  width: 44px;
   padding: var(--yg-space-2) 0;
 }
 
@@ -2835,8 +2869,7 @@ onUnmounted(() => {
 .ai-chat__sidebar-handle {
   position: absolute;
   top: 50%;
-  /* 侧栏外缘 = clamp 宽度（border-box）；把手圆心落在侧栏与主列的缝中间 */
-  inset-inline-start: calc(clamp(260px, 18vw, 340px) + (var(--yg-space-4) / 2) - 13px);
+  inset-inline-start: calc(var(--ai-sidebar-w) + (var(--ai-chat-gap) / 2) - 13px);
   transform: translateY(-50%);
   z-index: 2;
   display: grid;
@@ -2877,9 +2910,61 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-/* 模型选择与上下文水位：高度固定，不参与对话区的伸缩 */
 .ai-chat__settings {
   flex: none;
+}
+
+.ai-chat__settings :deep(.el-card__header) {
+  padding: 10px var(--yg-space-4);
+  font-size: var(--yg-font-size-sm);
+  font-weight: var(--yg-font-weight-regular);
+}
+
+.ai-chat__settings :deep(.el-card__body) {
+  padding: var(--yg-space-3) var(--yg-space-4);
+}
+
+.ai-chat__settings.is-folded :deep(.el-card__header) {
+  border-bottom: none;
+}
+
+.ai-chat__settings.is-folded :deep(.el-card__body) {
+  padding-top: 0;
+  padding-bottom: 10px;
+}
+
+.ai-chat__settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--yg-space-2);
+  min-width: 0;
+}
+
+.ai-chat__settings-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--yg-space-2);
+  min-width: 0;
+}
+
+.ai-chat__settings-title {
+  font-size: var(--yg-font-size-sm);
+  font-weight: var(--yg-font-weight-semibold);
+  color: var(--yg-text-primary);
+}
+
+.ai-chat__settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--yg-space-2);
+}
+
+.ai-chat__settings-toggle {
+  color: var(--yg-text-tertiary);
 }
 
 /* 对话卡片：整列撑满剩余高度，消息区滚动、输入区常驻底部 */
@@ -2887,37 +2972,93 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  /* 不设硬下限：空间不够时消息区先让位，输入区必须始终留在容器里。
-     之前的 min(380px, 46dvh) 会把整列撑出面板，底部输入区被裁掉。 */
   min-height: 0;
+  overflow: hidden;
 }
 
-/* 卡片内容区跟卡片等高，消息区与输入区才能在里面分高度 */
 .ai-chat__conversation :deep(.el-card__body) {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  padding: var(--yg-space-3);
+  overflow: hidden;
+}
+
+.ai-chat__list-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
 }
 
 .ai-chat__list {
-  /* 消息区吃掉所有剩余高度并自己滚动，输入区不参与伸缩。
-     min-height 只保一个很小的底：再矮也是消息区先让位，输入区不能被顶出去。 */
   flex: 1 1 0;
   min-height: 56px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border: 1px solid var(--yg-border-default);
-  border-radius: var(--yg-radius-sm);
-  padding: 12px;
+  border: 0;
+  border-radius: var(--yg-radius-lg);
+  padding: var(--yg-space-4);
   background: var(--yg-bg-surface-sunken);
+}
+
+.ai-chat__scroll-down {
+  position: absolute;
+  inset-inline: 0;
+  bottom: var(--yg-space-3);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 34px;
+  margin-inline: auto;
+  padding: 0 14px;
+  border: 1px solid var(--yg-border-default);
+  border-radius: var(--yg-radius-pill);
+  background: var(--yg-bg-surface-raised);
+  color: var(--yg-text-secondary);
+  font-family: inherit;
+  font-size: var(--yg-font-size-xs);
+  font-weight: var(--yg-font-weight-medium);
+  box-shadow: var(--yg-shadow-md);
+  cursor: pointer;
+  transition:
+    color var(--yg-dur-fast) var(--yg-ease-out),
+    border-color var(--yg-dur-fast) var(--yg-ease-out),
+    transform var(--yg-dur-fast) var(--yg-ease-out);
+}
+
+.ai-chat__scroll-down:hover {
+  color: var(--yg-color-primary);
+  border-color: var(--yg-color-primary);
+}
+
+.ai-chat__scroll-down:focus-visible {
+  outline: none;
+  box-shadow: var(--yg-focus-ring);
+}
+
+.ai-chat-scroll-fab-enter-active,
+.ai-chat-scroll-fab-leave-active {
+  transition:
+    opacity 160ms var(--yg-ease-out),
+    transform 160ms var(--yg-ease-out);
+}
+
+.ai-chat-scroll-fab-enter-from,
+.ai-chat-scroll-fab-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .ai-chat__row {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-bottom: 12px;
+  gap: 4px;
+  margin-bottom: var(--yg-space-4);
 }
 
 .ai-chat__row.user {
@@ -2925,25 +3066,30 @@ onUnmounted(() => {
 }
 
 .ai-chat__who {
-  font-size: 11px;
+  padding-inline: 2px;
+  font-size: var(--yg-font-size-xs);
+  color: var(--yg-text-tertiary);
 }
 
 .ai-chat__bubble {
-  max-width: min(820px, 86%);
-  padding: 8px 10px;
-  border-radius: var(--yg-radius-sm);
-  border: 1px solid var(--yg-border-default);
+  max-width: min(760px, 86%);
+  padding: 10px 14px;
+  border-radius: var(--yg-radius-lg);
+  border: 1px solid var(--yg-border-subtle);
   background: var(--yg-bg-surface);
 }
 
+.ai-chat__bubble.assistant {
+  border-top-left-radius: var(--yg-radius-sm);
+}
+
 .ai-chat__bubble.user {
-  /* 实底承白字走 strong 系列：浅色 5.93:1、深色同档，正文气泡达标（准则 2.1） */
   background: var(--yg-color-primary-strong);
   border-color: var(--yg-color-primary-strong);
+  border-top-right-radius: var(--yg-radius-sm);
   color: var(--yg-color-on-primary);
 }
 
-/* 工具消息不是一句话：它是一条工具留痕，去掉气泡壳，直接落在时间线里。 */
 .ai-chat__bubble.tool {
   max-width: min(680px, 92%);
   padding: 0;
@@ -2955,12 +3101,16 @@ onUnmounted(() => {
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
-  line-height: 1.55;
+  font-size: var(--yg-font-size-md);
+  line-height: 1.65;
 }
 
-/* 消息内容层：单独一层是为了观测高度，markdown 渲染完才知道要不要贴底 */
 .ai-chat__content {
+  width: 100%;
+  max-width: var(--ai-reading-width);
   min-width: 0;
+  margin-inline: auto;
+  padding-bottom: var(--yg-space-2);
 }
 
 /* 占位气泡：这一轮还没出正文，先占住助手的位置 */
@@ -2987,43 +3137,105 @@ onUnmounted(() => {
   background: var(--yg-bg-surface);
 }
 
-/* 输入区：常驻对话卡片底部，消息再多也不压缩它 */
 .ai-chat__composer {
   flex: none;
   margin-top: var(--yg-space-3);
+  padding: var(--yg-space-1) var(--yg-space-2) var(--yg-space-2);
+  border: 1px solid var(--yg-border-default);
+  border-radius: var(--yg-radius-lg);
+  background: var(--yg-bg-surface);
+  box-shadow: var(--yg-shadow-sm);
+  transition:
+    border-color var(--yg-dur-fast) var(--yg-ease-out),
+    box-shadow var(--yg-dur-fast) var(--yg-ease-out);
 }
 
-/* 书写区：内边距与行高走令牌，跟正文同一套字号层级 */
+.ai-chat__composer:focus-within {
+  border-color: var(--yg-color-primary);
+  box-shadow: var(--yg-focus-ring);
+}
+
 .ai-chat__composer :deep(.el-textarea__inner) {
-  padding: var(--yg-space-3);
+  padding: var(--yg-space-2) var(--yg-space-3);
+  border: 0;
+  background: transparent;
+  box-shadow: none !important;
+  color: var(--yg-text-primary);
   font-size: var(--yg-font-size-md);
   line-height: var(--yg-line-height-normal);
+  resize: none;
 }
 
-/* 设置卡内容：一行横排，窄了再折行 */
+.ai-chat__composer :deep(.el-textarea__inner:focus) {
+  box-shadow: none !important;
+}
+
+.ai-chat__composer :deep(.el-textarea__inner::placeholder) {
+  color: var(--yg-text-tertiary);
+}
+
+.ai-chat__composer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--yg-space-2);
+  padding: var(--yg-space-1) var(--yg-space-1) 0;
+}
+
+.ai-chat__composer-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yg-space-2);
+  min-width: 0;
+}
+
+.ai-chat__composer-state {
+  font-size: var(--yg-font-size-xs);
+  color: var(--yg-text-tertiary);
+}
+
+.ai-chat__composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yg-space-2);
+  margin-inline-start: auto;
+}
+
+.ai-chat__composer-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .ai-chat__settings-body {
   display: flex;
   flex-direction: column;
+  gap: var(--yg-space-2);
 }
 
 .ai-chat__settings-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--yg-space-2) var(--yg-space-3);
-}
-
-/* 模型与思考强度那一组 */
-.ai-chat__settings-models {
+  flex-direction: column;
+  gap: var(--yg-space-3);
   min-width: 0;
 }
 
-/* 分隔线：把「选什么」和「用得怎么样」在视觉上分开 */
-.ai-chat__settings-sep {
-  flex: none;
-  width: 1px;
-  height: 16px;
-  background: var(--yg-border-subtle);
+.ai-chat__settings-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yg-space-2) var(--yg-space-3);
+  min-width: 0;
+}
+
+.ai-chat__settings-group--status {
+  padding-top: var(--yg-space-2);
+  border-top: 1px solid var(--yg-border-subtle);
+}
+
+.ai-chat__settings-models {
+  min-width: 0;
 }
 
 /* 锁定提示：短句挂在选择器后面，长解释走 title */
@@ -3066,6 +3278,13 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--yg-space-2);
+  min-width: 0;
+}
+
+.ai-chat__provider .ai-chat__settings-hint {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ai-chat__provider-select {
@@ -3118,19 +3337,30 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--yg-space-1);
+  gap: 4px var(--yg-space-2);
   margin: 0;
   font-size: var(--yg-font-size-xs);
   color: var(--yg-text-secondary);
+}
+
+.ai-chat__summary-item {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__summary-item.is-warning {
+  color: var(--yg-text-warning);
 }
 
 .ai-chat__settings-dot {
   color: var(--yg-text-tertiary);
 }
 
-.ai-chat__settings-body {
-  display: flex;
-  flex-direction: column;
+.ai-chat__settings-subtitle {
+  font-size: var(--yg-font-size-xs);
 }
 
 /* 思考过程：弱于正文的旁注；等宽字号略小，默认展开、点标题收起 */
@@ -3595,8 +3825,8 @@ onUnmounted(() => {
 
 /* 中等宽度（1024–1280）：侧栏收窄但仍要放得下「会话 / 已归档 / 新建会话」 */
 @media (min-width: 1024px) and (max-width: 1280px) {
-  .ai-chat__sidebar {
-    width: 250px;
+  .ai-chat {
+    --ai-sidebar-w: 250px;
   }
 }
 
@@ -3605,14 +3835,46 @@ onUnmounted(() => {
  * 高度是稀缺资源——间距压小、输入区让路。
  * 设置卡折叠与输入框行数由脚本按视口高度决定（settingsFolded / composerRows）。
  */
+@media (min-width: 1440px) {
+  .ai-chat {
+    --ai-reading-width: 940px;
+  }
+
+  .ai-chat__conversation :deep(.el-card__body) {
+    padding: var(--yg-space-4);
+  }
+
+  .ai-chat__list {
+    padding: var(--yg-space-5);
+  }
+}
+
+@media (min-width: 1440px) and (min-aspect-ratio: 16/9) {
+  .ai-chat__composer {
+    margin-top: var(--yg-space-4);
+  }
+
+  .ai-chat__row {
+    margin-bottom: var(--yg-space-5);
+  }
+}
+
+@media (min-width: 1400px) and (max-aspect-ratio: 4/3) {
+  .ai-chat {
+    --ai-sidebar-w: clamp(292px, 19vw, 332px);
+  }
+}
+
 @media (orientation: landscape) and (max-height: 820px) {
-  .ai-chat,
+  .ai-chat {
+    --ai-chat-gap: var(--yg-space-2);
+  }
+
   .ai-chat__main {
     gap: var(--yg-space-2);
   }
 
   .ai-chat__conversation {
-    /* 不留硬下限：横屏高度紧张时消息区先让位，输入区必须完整可见 */
     min-height: 0;
   }
 
@@ -3626,11 +3888,11 @@ onUnmounted(() => {
   }
 
   .ai-chat__composer :deep(.el-textarea__inner) {
-    padding: var(--yg-space-2);
+    padding: var(--yg-space-1) var(--yg-space-2);
   }
 
   .ai-chat__settings-row {
-    gap: var(--yg-space-1) var(--yg-space-2);
+    gap: var(--yg-space-2);
   }
 
   .ai-chat__reasoning-text {
@@ -3638,54 +3900,22 @@ onUnmounted(() => {
   }
 }
 
-/*
- * 极矮横屏（手机横放、375–600px 高）：
- * 纵向只够「页头 + 页签 + 一条设置 + 输入区」，消息区是最后让位的那一块。
- * 设置卡压成横排的一条，消息区不再保底高度——输入区必须完整可见、可点到。
- */
 @media (orientation: landscape) and (max-height: 600px) {
-  .ai-chat__settings {
-    /* 标题与摘要并排成一条，不再上下叠两行 */
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--yg-space-2);
-  }
-
   .ai-chat__settings :deep(.el-card__header) {
-    flex: 0 1 auto;
-    min-width: 0;
-    padding: var(--yg-space-1) var(--yg-space-2);
-    border-bottom: none;
+    padding: var(--yg-space-1) var(--yg-space-3);
   }
 
   .ai-chat__settings :deep(.el-card__body) {
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: var(--yg-space-1) var(--yg-space-2);
+    padding: var(--yg-space-1) var(--yg-space-3) var(--yg-space-2);
   }
 
-  /* 标题与副标题并排，卡片高度再降一档 */
-  .ai-chat__settings :deep(.el-card__header > div > div:first-child) {
-    flex-direction: row;
-    align-items: baseline;
-    gap: var(--yg-space-2);
-  }
-
-  .ai-chat__conversation {
-    /* 会话卡让位：高度全部由消息区与输入区分配 */
-    min-height: 0;
-  }
-
-  /* 卡片内边距收紧：flat.css 固定了 .el-card__body 的 padding，这里直接压掉 */
   .ai-chat__conversation :deep(.el-card__body) {
     padding: var(--yg-space-2);
   }
 
   .ai-chat__list {
-    /* 消息区让位：输入区必须完整可见，消息区高度由剩余空间决定 */
     min-height: 0;
-    padding: var(--yg-space-1);
+    padding: var(--yg-space-2);
   }
 
   .ai-chat__composer {
@@ -3717,7 +3947,14 @@ onUnmounted(() => {
   }
 
   .ai-chat__sidebar,
-  .ai-chat__sidebar-handle {
+  .ai-chat__sidebar-handle,
+  .ai-chat__composer,
+  .ai-chat__scroll-down {
+    transition: none;
+  }
+
+  .ai-chat-scroll-fab-enter-active,
+  .ai-chat-scroll-fab-leave-active {
     transition: none;
   }
 }

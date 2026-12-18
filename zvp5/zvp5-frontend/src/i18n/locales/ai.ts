@@ -13,7 +13,11 @@ export const zhCN = {
     health: '健康状态',
     logs: '调用日志',
     monitor: '行为监控',
-    scheduled: '定时任务'
+    scheduled: '定时任务',
+    manage: 'AI 网关管理'
+  },
+  manage: {
+    sectionsLabel: 'AI 网关管理分区'
   },
   common: {
     refresh: '刷新',
@@ -81,6 +85,7 @@ export const zhCN = {
     inputPlaceholderRunning: '这一轮还在跑，可以先写下一句',
     send: '发送',
     stop: '停止',
+    scrollToBottom: '回到底部',
     requestId: '请求编号',
     copyRequestId: '复制请求编号',
     rateLimited: '请在 {seconds} 秒后重试',

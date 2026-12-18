@@ -144,6 +144,26 @@ const router = createRouter({
       redirect: '/ai/chat'
     },
     {
+      path: '/ai/manage',
+      name: 'ai-manage-root',
+      redirect: '/ai/manage/keys'
+    },
+    {
+      path: '/ai/manage/:section',
+      name: 'ai-manage',
+      component: () => import('../views/ai/AIHome.vue')
+    },
+    {
+      path: '/ai/:action(keys|engines|models|quota-admin|health|logs|monitor)',
+      name: 'ai-legacy-admin',
+      redirect: (to) => ({
+        name: 'ai-manage',
+        params: { section: to.params.action },
+        query: to.query,
+        hash: to.hash
+      })
+    },
+    {
       path: '/ai/:action',
       name: 'ai-action',
       component: () => import('../views/ai/AIHome.vue')
@@ -240,6 +260,9 @@ router.beforeEach(async (to, from) => {
   }
   // 大字典按路由懒加载；失败只影响文案，不能阻断导航（维护模式跳转也在下一行）。
   await ensureLocaleForPath(to.path).catch(() => {})
+  if (to.path.startsWith('/ai/manage')) {
+    await ensureLocaleForPath('/ai/keys').catch(() => {})
+  }
   return maintenanceGuard(to)
 })
 

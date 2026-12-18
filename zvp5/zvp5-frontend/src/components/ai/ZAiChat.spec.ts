@@ -1308,21 +1308,69 @@ describe('视口适配', () => {
     wrapper.unmount()
   })
 
-  it('设置内容横排成一条：模型 / 思考 / 上下文在一行里', async () => {
+  it('设置卡分区：模型 / 服务商 / 流式在上排，上下文水位在下排', async () => {
     const wrapper = mountPage()
     await settle()
 
     const row = wrapper.find('.ai-chat__settings-row')
     expect(row.exists()).toBe(true)
-    // 共享选择器接管模型与思考强度
-    expect(wrapper.find('.ai-picker').exists()).toBe(true)
-    // 下拉不再写死宽度
+    const primary = row.find('.ai-chat__settings-group--primary')
+    const status = row.find('.ai-chat__settings-group--status')
+    expect(primary.exists()).toBe(true)
+    expect(status.exists()).toBe(true)
+    expect(primary.find('.ai-picker').exists()).toBe(true)
+    expect(primary.find('.ai-chat__stream').exists()).toBe(true)
     expect(wrapper.find('.w-64').exists()).toBe(false)
-    // 上下文水位与压缩入口也在这行里
-    expect(row.find('.ai-chat__context').exists()).toBe(true)
-    expect(row.text()).toContain('ai.chat.sessions.context.label')
+    expect(status.find('.ai-chat__context').exists()).toBe(true)
+    expect(status.text()).toContain('ai.chat.sessions.context.label')
 
     wrapper.unmount()
+  })
+
+  it('上翻消息后出现回到底部按钮，点击后贴底并收起', async () => {
+    const wrapper = mountPage()
+    await settle()
+
+    const listWrapper = wrapper.find('.ai-chat__list')
+    const list = listWrapper.element as HTMLElement
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 400 })
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      writable: true,
+      value: 200
+    })
+    await listWrapper.trigger('scroll')
+    await wrapper.vm.$nextTick()
+
+    const fab = wrapper.find('.ai-chat__scroll-down')
+    expect(fab.exists()).toBe(true)
+    expect(fab.attributes('aria-label')).toBe('ai.chat.scrollToBottom')
+
+    await fab.trigger('click')
+    await wrapper.vm.$nextTick()
+
+    expect(list.scrollTop).toBe(2000)
+    expect(wrapper.find('.ai-chat__scroll-down').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('目标视口 1600×1200 与 1920×1080：保留桌面侧栏与高屏输入区', async () => {
+    for (const [w, h] of [
+      [1600, 1200],
+      [1920, 1080]
+    ]) {
+      viewport.width = w
+      viewport.height = h
+      const wrapper = mountPage()
+      await settle()
+
+      expect(wrapper.find('.ai-chat__sidebar').exists()).toBe(true)
+      expect(wrapper.find('.el-input-stub').attributes('data-rows')).toBe('4')
+
+      wrapper.unmount()
+    }
   })
 
   it('短视口（1280×700）：设置卡收成一行摘要，输入框 2 行起', async () => {
