@@ -18,6 +18,7 @@ import type { WatermarkFontType } from 'element-plus'
 import { zhCn } from 'element-plus/es/locale/index.mjs'
 import ZNotificationReminder from '@/components/notification/ZNotificationReminder.vue'
 import ZPrimaryDeviceGate from '@/components/notification/ZPrimaryDeviceGate.vue'
+import ZLoginReveal from '@/components/system/ZLoginReveal.vue'
 import ZBanScreen from '@/components/system/ZBanScreen.vue'
 import ZHexGrid from '@/components/decor/ZHexGrid.vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
@@ -31,9 +32,11 @@ import {
   clearPlatformGuardData
 } from '@/utils/platformGuard'
 import { startPhiEdgePhase, stopPhiEdgePhase } from '@/utils/phiEdgePhase'
+import { loginRoleKey } from '@/utils/loginRole'
 import { installScrollActivityFlag, uninstallScrollActivityFlag } from '@/utils/scrollActivity'
 import { installPageVisibilityFlag } from '@/utils/devicePerf'
 import { warmupFontsWhenIdle } from '@/utils/routePrefetch'
+import { prefetchLoginHome, resetLoginHomePrefetch } from '@/utils/homePrefetch'
 import dayjs from '@/plugins/dayjs'
 
 const { needRefresh, offlineReady, updateServiceWorker } = useRegisterSW()
@@ -197,6 +200,101 @@ watch(
   }
 )
 
+// 登录揭示：登录成功瞬间就挂一层不透明覆盖，先挡住 nav/topbar；
+// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“幕布等待”，
+// 不会先闪一下导航。等待超过 6s 兜底撤掉，避免卡死。
+const loginRevealPending = ref(false)
+const loginRevealVisible = ref(false)
+const loginRevealStarted = ref(false)
+const loginRevealRun = ref(0)
+const loginRevealName = ref('')
+const loginRevealRole = ref('')
+let loginCoverTimer: number | undefined
+
+function clearLoginCoverTimer() {
+  if (loginCoverTimer !== undefined) {
+    window.clearTimeout(loginCoverTimer)
+    loginCoverTimer = undefined
+  }
+}
+
+function finishLoginReveal() {
+  clearLoginCoverTimer()
+  loginRevealPending.value = false
+  loginRevealVisible.value = false
+  loginRevealStarted.value = false
+  delete document.documentElement.dataset.loginReveal
+}
+
+function beginLoginCover() {
+  if (loginRevealVisible.value) {
+    return
+  }
+  loginRevealName.value = userStore.name
+  loginRevealRole.value = t(`home.positions.${loginRoleKey(userStore.position)}`)
+  loginRevealRun.value += 1
+  loginRevealStarted.value = false
+  loginRevealVisible.value = true
+  document.documentElement.dataset.loginReveal = '1'
+  // 首页首屏依赖立即发；不要把时长/群组/字体排到 idle，揭示一结束就要能看见。
+  prefetchLoginHome(router)
+  clearLoginCoverTimer()
+  loginCoverTimer = window.setTimeout(() => {
+    if (!loginRevealStarted.value) {
+      finishLoginReveal()
+    }
+  }, 6000)
+}
+
+function startLoginReveal() {
+  if (!loginRevealVisible.value) {
+    return
+  }
+  clearLoginCoverTimer()
+  loginRevealStarted.value = true
+}
+
+watch(
+  () => userStore.isLogin,
+  (logged) => {
+    if (!logged) {
+      resetLoginHomePrefetch()
+      finishLoginReveal()
+      return
+    }
+    loginRevealPending.value = true
+    beginLoginCover()
+    // 极端时序下路由 watch 可能先于登录 watch 触发（同一 tick 的 replace）。
+    if (!route.path.endsWith('login') && !route.path.endsWith('maintenance')) {
+      startLoginReveal()
+    }
+  }
+)
+
+watch(
+  () => route.path,
+  () => {
+    if (!userStore.isLogin) {
+      return
+    }
+    if (route.path.endsWith('login')) {
+      return
+    }
+    if (route.path.endsWith('maintenance')) {
+      finishLoginReveal()
+      return
+    }
+    if (!loginRevealPending.value && !loginRevealVisible.value) {
+      return
+    }
+    if (!loginRevealVisible.value) {
+      beginLoginCover()
+    }
+    loginRevealPending.value = false
+    startLoginReveal()
+  }
+)
+
 // force insecure sessions to log out
 const security = ref(Number(localStorage.getItem('security') || '0') - 0)
 
@@ -314,6 +412,8 @@ onUnmounted(() => {
     clearInterval(banTimer)
     banTimer = undefined
   }
+  clearLoginCoverTimer()
+  delete document.documentElement.dataset.loginReveal
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('contextmenu', handleContextMenu)
   stopPlatformGuard()
@@ -546,6 +646,14 @@ onUnmounted(() => {
     </ElWatermark>
     <ZNotificationReminder />
     <ZPrimaryDeviceGate />
+    <ZLoginReveal
+      v-if="loginRevealVisible"
+      :key="loginRevealRun"
+      :name="loginRevealName"
+      :role="loginRevealRole"
+      :active="loginRevealStarted"
+      @done="finishLoginReveal"
+    />
   </ElConfigProvider>
 </template>
 
