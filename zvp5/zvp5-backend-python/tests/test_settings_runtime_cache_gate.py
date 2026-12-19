@@ -1,11 +1,11 @@
-"""设置中心的 Redis 版本闸（共享接口 A 的消费侧）。
+"""设置中心的 Redis 版本校验（共享接口 A 的消费侧）。
 
-钉死五件事：
+固定五件事：
 
 * 版本号没变、且上次回源不到 5 分钟 → 刷新**不碰 ADB**（每 5 秒只剩一条 GET）；
 * 别的进程写设置（``cache.flush_scopes(["settings"])``）→ 版本号变 → 本进程
   下一次刷新只读一次库；
-* Redis 不可用 → 退回改造前的「每 5 秒读库」，行为不坏；
+* Redis 不可用 → 退回改造前的「每 5 秒读库」，行为不变；
 * 5 分钟强制回源：绕过 API 直接改库也能在 5 分钟内生效；
 * 旧 ``ai.role_quota``（V051 之前的 ``ocr`` / ``chat``）归并进 ``af`` 而不是
   每次刷新刷一条 warning。
@@ -24,7 +24,7 @@ from services import settings_runtime
 
 
 class FakeRedis:
-    """版本闸够用的替身：get / incr / expire / scan_iter / unlink。"""
+    """版本校验够用的替身：get / incr / expire / scan_iter / unlink。"""
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
@@ -134,7 +134,7 @@ def _seed(repo: FakeSettingsRepo, key: str, value) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 版本闸
+# 版本校验
 # ---------------------------------------------------------------------------
 
 def test_unchanged_version_does_not_touch_the_database(
@@ -177,7 +177,7 @@ def test_redis_unavailable_falls_back_to_reading_every_time(
     run(settings_runtime.refresh())
     run(settings_runtime.refresh())
 
-    # 版本读不到 → 闸门禁用 → 与改造前一致：每轮都读库。
+    # 版本读不到 → 校验禁用 → 与改造前一致：每轮都读库。
     assert repo.calls == 2
 
 
@@ -187,7 +187,7 @@ def test_five_minute_fallback_rereads_without_a_version_change(
     run(settings_runtime.refresh())
     assert repo.calls == 1
 
-    # 有人绕过 API 直接改库：版本号不变，只能靠兜底回源。
+    # 有人绕过 API 直接改库：版本号不变，只能依靠回退重新读取。
     _seed(repo, "ops.max_query_count", 9999)
     run(settings_runtime.refresh())
     assert repo.calls == 1

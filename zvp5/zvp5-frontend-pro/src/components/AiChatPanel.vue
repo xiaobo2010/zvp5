@@ -136,7 +136,7 @@ const lastFailedClientMsgId = ref('')
 
 /** 用户是否贴着底部；上滑阅读时暂停自动滚动。 */
 const stickToBottom = ref(true)
-/** 暂停跟随后又来了多少条新消息。 */
+/** 暂停自动跟随后新增的消息条数。 */
 const newMessagesBelow = ref(0)
 let previousBodyOverflow = ''
 let drawerReturnFocus: HTMLElement | null = null
@@ -371,7 +371,7 @@ watch(mobileSessionsOpen, (open) => {
 let desktopMediaQuery: MediaQueryList | null = null
 
 function handleDesktopViewportChange(event: MediaQueryListEvent) {
-  // 抽屉只属于移动布局；转成桌面后必须关闭并归还 body 滚动。
+  // 抽屉仅用于移动布局；切换为桌面布局后必须关闭并恢复 body 滚动。
   if (event.matches && mobileSessionsOpen.value) {
     closeMobileSessions(false)
   }
@@ -592,8 +592,8 @@ async function loadHistory(
   const token = ++historyToken
   historyLoading.value = true
   historyError.value = ''
-  // 请求发起时就要定下阅读意图：等响应回来再读 stickToBottom 可能已被其他
-  // 滚动/渲染改掉，手动刷新就会把上滑的用户拽回底部。
+  // 请求发起时即需记录当前滚动跟随意图：响应返回后再读取 stickToBottom 可能
+  // 已被其他滚动/渲染修改，手动刷新会把上滑阅读中的视图拉回底部。
   const wasSticky = options.sticky ?? stickToBottom.value
   const previousCount = historyMessages.value.length
 
@@ -663,7 +663,7 @@ function listIsNearBottom(): boolean {
 function retryHistory() {
   const oid = activeOid.value
   if (!oid) return
-  // 手动刷新沿用点击瞬间的真实滚动位置：上滑阅读不被拽回底部。
+  // 手动刷新沿用点击瞬间的实际滚动位置，不把上滑阅读中的视图拉回底部。
   void loadHistory(oid, viewEpoch, { sticky: listIsNearBottom() })
   // Recover a poll that stopped after transient failures; a finished run simply
   // yields no active row and leaves the existing error/transcript untouched.
@@ -1160,7 +1160,7 @@ async function cancelCurrentRun() {
 function beginProgrammaticScroll() {
   programmaticScroll = true
   if (programmaticScrollTimer) clearTimeout(programmaticScrollTimer)
-  // 没有 scrollend 的浏览器兜底：平滑滚动一般 <500ms。
+  // 不支持 scrollend 的浏览器的回退方案：平滑滚动一般 <500ms。
   programmaticScrollTimer = setTimeout(endProgrammaticScroll, 600)
 }
 
@@ -2702,7 +2702,7 @@ onUnmounted(() => {
 /* Responsive                                                                  */
 /* -------------------------------------------------------------------------- */
 
-/* 短视口（1024x600 等）：70dvh 会低于 520 的 min-height，把输入区顶出首屏。
+/* 短视口（1024x600 等）：70dvh 会低于 520 的 min-height，将输入区挤出首屏。
    这里给工作区固定下限并允许整页滚动；消息区保留 min-height，输入区不被
    .chat-main 的 overflow 裁掉。 */
 @media (max-height: 700px) and (min-width: 769px) {
@@ -2828,7 +2828,7 @@ onUnmounted(() => {
 
   .control-row > .model-select,
   .control-row > .provider-select {
-    /* column 方向下 flex-basis 会变成高度，桌面残留的 180px/170px 必须清掉 */
+    /* column 方向下 flex-basis 会变成高度，桌面残留的 180px/170px 必须清除 */
     flex: none;
     width: 100%;
     max-width: none;

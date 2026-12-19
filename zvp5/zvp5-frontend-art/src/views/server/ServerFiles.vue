@@ -49,7 +49,7 @@ const QUICK_DIRS = [DEFAULT_ROOT]
 const isPortrait = useMediaQuery('(max-aspect-ratio: 6/5)')
 
 // 宽屏才铺开完整五列并把操作列固定在右侧:
-// 窄屏表格总宽装不下,固定列会像盖子一样压在修改时间上。
+// 窄屏表格总宽不足,固定列会遮挡修改时间列。
 const wideTable = useMediaQuery('(min-width: 1280px)')
 
 const currentPath = ref(DEFAULT_ROOT)
@@ -62,7 +62,7 @@ const loading = ref(false)
 // 目录读取的请求序号：只有最后一次请求的结果才允许落到页面上，
 // 慢的旧响应晚回来时直接丢弃（快速切换目录时最容易触发）。
 let loadSeq = 0
-// 写操作（新建 / 上传 / 改名 / 改权限 / 删除）在飞时锁住入口：
+// 写操作（新建 / 上传 / 改名 / 改权限 / 删除）在途时锁住入口：
 // 授权框与接口往返期间按钮仍可点会重复提交，也容易让用户以为没生效。
 const busy = ref(false)
 
@@ -218,7 +218,7 @@ function openEntry(entry: FileEntry) {
   }
 }
 
-// 面包屑从白名单根开始,根以上的祖先点不进去,不再渲染成死链
+// 面包屑从白名单根开始,根以上的上级目录不可点击,不再渲染成死链
 function crumbs(): { name: string; path: string | null }[] {
   const root = rootOf(currentPath.value)
   const parts = currentPath.value.split('/').filter(Boolean)
@@ -791,11 +791,11 @@ void load()
     min-height: 0;
     flex: 1 1 auto;
     gap: var(--yg-space-3);
-    /* 兜底:即便容器高度算错,也不许高过「视口减去底部让位」,
+    /* 保底:即便容器高度算错,也不允许超过「视口减去底部让位」,
        保证表格底边永远在底部悬浮药丸上方。
        底部让位直接引用外壳的 --yg-content-bottom-inset(App.vue 在
        .yg-layout__content 上下发,随 DOM 继承),本页不再写第二份数值。
-       视口基准跟外壳一致用 100vh,不混用 100dvh,免得两套基准打架。 */
+       视口基准跟外壳一致用 100vh,不混用 100dvh,避免两套基准不一致。 */
     max-height: calc(100vh - var(--yg-content-bottom-inset, 96px));
   }
 
@@ -812,7 +812,7 @@ void load()
     display: none;
   }
 
-  /* 竖屏:胶囊行贴着卡片内边距走,别让卡片吃掉一屏高度 */
+  /* 竖屏:胶囊行贴合卡片内边距,避免卡片占满一屏高度 */
   .quick-card :deep(.el-card__body) {
     padding: var(--yg-space-2);
   }
@@ -960,8 +960,8 @@ void load()
   line-height: 20px;
 }
 
-/* 表格区加载宿主:EP 的 v-loading 遮罩是 position:absolute + inset:0,
-   这里把宿主钉成 relative 并裁掉溢出,遮罩严格限制在表格区内,
+/* 表格区加载容器:EP 的 v-loading 遮罩是 position:absolute + inset:0,
+   这里把容器设为 relative 并裁掉溢出,遮罩严格限制在表格区内,
    绝不越界盖住上面的面包屑或下面的分页按钮。 */
 .files-table-wrap {
   position: relative;

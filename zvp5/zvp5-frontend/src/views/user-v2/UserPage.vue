@@ -309,7 +309,7 @@ const primaryDevice = computed(() => {
 })
 
 // 签发/清绑走 aiRequest：错误体可能是字符串 detail（权限不足），此时
-// AiRequestError 的 message 为空、code 就是整句中文，展示两者兜底。
+// AiRequestError 的 message 为空、code 就是整句中文，按两者回退展示。
 function describeDeviceError(error: unknown, fallbackKey: string): string {
   const aiError = aiErrorOf(error)
   return aiError?.message || aiError?.code || t(fallbackKey)
@@ -729,7 +729,6 @@ watch(
   --el-border-radius-round: 0;
   --el-card-border-radius: 0;
   --el-tag-border-radius: 0;
-  --el-button-border-radius: 0;
   --el-alert-border-radius-base: 0;
   display: flex;
   flex-direction: column;
@@ -946,7 +945,7 @@ html[data-theme='light'] .phx-user {
   padding-block: 2px;
 }
 
-/* 页签 + 权限按钮：独立一行，390 下自动换行不撑破页头 */
+/* 页签 + 权限按钮：独立一行，390 下自动换行不溢出页头 */
 .phx-page-head :deep(.el-page-header__extra) {
   display: flex;
   flex-wrap: wrap;

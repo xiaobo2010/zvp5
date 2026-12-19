@@ -249,8 +249,8 @@ const railSide = computed(() => (seed.value % 2 === 0 ? 'left' : 'right'))
   grid-area: 1 / 1;
 }
 
-/* 幽灵层有 transform，会自己开层叠上下文；不显式压回去会盖住正文，
-   hover 时尤其明显（深色字被粉色幽灵挡住）。 */
+/* 阴影副本层（__ghost）有 transform，会创建层叠上下文；不显式设置层级会遮挡正文，
+   hover 时尤其明显（深色字被粉色副本遮挡）。 */
 .z-pilot-plate__ghost {
   position: relative;
   z-index: 0;

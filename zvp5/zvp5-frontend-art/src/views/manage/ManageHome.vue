@@ -350,7 +350,7 @@ watch([current, compactTabs], () => {
   -webkit-overflow-scrolling: touch;
   border: none;
   border-radius: var(--yg-radius-pill);
-  /* 液态玻璃观感：复用标准库配方，模糊半径压到 sm —— 横向滑动时每帧都要重采样 */
+  /* 液态玻璃观感：复用标准库方案，模糊半径压到 sm —— 横向滑动时每帧都要重采样 */
   -webkit-backdrop-filter: blur(var(--yg-glass-blur-sm)) saturate(180%);
   backdrop-filter: blur(var(--yg-glass-blur-sm)) saturate(180%);
 }

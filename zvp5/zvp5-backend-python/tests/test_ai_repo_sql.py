@@ -54,7 +54,7 @@ def test_consume_is_a_single_conditional_update() -> None:
     sql = _consume()
 
     assert sql.upper().startswith("UPDATE AI_QUOTA SET ")
-    # 自增在 SET 里、闸门在 WHERE 里：两者同一条语句才由行锁串行化。
+    # 自增在 SET 里、条件校验在 WHERE 里：两者同一条语句才由行锁串行化。
     assert "SET used=(ai_quota.used + 1)" in sql
     assert "AND ai_quota.used + 1 <= ai_quota.limit_count" in sql
     # 三个键谓词缺一个都会扣错行（别人的额度 / 上个月的额度 / 另一种能力）。
@@ -84,7 +84,7 @@ async def test_consume_without_state_sends_no_read_back_select() -> None:
     """``want_state=False``：成功分支只有那一条 UPDATE，没有回读。
 
     回读是纯粹的展示值（``used`` / ``limit``），每轮对话都付一次跨洋往返；对
-    「扣完就不用」的调用方是白花的钱。
+    「扣完就不用」的调用方会浪费费用。
     """
 
     class _Session:
@@ -131,7 +131,7 @@ def test_list_visible_orders_personal_first_with_case() -> None:
         "ORDER BY CASE ai_credentials.scope WHEN 'personal' THEN 0 ELSE 1 END"
         in sql
     )
-    # 按字符串排会得到相反的结果（'shared' > 'personal'），这里把错误写法钉死。
+    # 按字符串排会得到相反的结果（'shared' > 'personal'），这里固定正确写法。
     assert "scope DESC" not in sql
     assert sql.index("CASE ai_credentials.scope") < sql.index(
         "ai_credentials.name ASC"
@@ -187,13 +187,13 @@ def test_insert_binds_key_scope_column() -> None:
     sql = _insert("personal")
 
     assert "request_id, key_scope, prompt_tokens" in sql
-    # key_scope 紧邻 request_id 之后、V031 的 token 列之前：锚定这个位置就能
+    # key_scope 紧邻 request_id 之后、V031 的 token 列之前：固定这个位置就能
     # 确定它落在 key_scope 那一格，而不是碰巧在别处出现了同样的字符串。
     assert "'req-1', 'personal', NULL, NULL, NULL" in sql
 
 
 def test_insert_binds_null_key_scope_explicitly() -> None:
-    """``None`` 必须写成 NULL，而不是让列默认值顶替（默认值表达不了「未知」）。"""
+    """``None`` 必须写成 NULL，而不是让列默认值替代（默认值表达不了「未知」）。"""
     sql = _insert(None)
     assert "'req-1', NULL, NULL, NULL, NULL" in sql
     assert "'req-1', 'server'" not in sql
@@ -364,7 +364,7 @@ def test_stats_group_stmt_groups_by_the_given_dimension() -> None:
     assert "ai_call_logs.purpose" in sql
     assert "GROUP BY ai_call_logs.purpose" in sql
     assert "sum(ai_call_logs.units)" in sql
-    # 调用多的在前：面板第一眼要看到最烧钱/最常用的那个维度。
+    # 调用多的在前：面板应优先显示消耗额度最多/最常用的维度。
     assert "ORDER BY count(*) DESC" in sql
 
 
@@ -428,7 +428,7 @@ def test_credentials_insert_binds_expires_at() -> None:
 # AI_API_KEYS：认证查询与 expires_at 的三态
 # ---------------------------------------------------------------------------
 #
-# 认证是每个请求都要跑的路径，所以两件事必须在 SQL 形状里钉住：
+# 认证是每个请求都要执行的路径，所以两件事必须在 SQL 形状里固定：
 #
 # * 查 key 只按 ``token_hash`` 等值命中唯一索引（``ux_ai_api_keys_token_hash``）；
 #   退化成「把行都取回来在 Python 里比」既慢，又会在拼错时静默放行。
@@ -463,7 +463,7 @@ def test_api_key_list_is_scoped_to_one_owner() -> None:
     sql = _sql(ai_api_keys_repo._list_stmt(USER_OID))
 
     assert f"ai_api_keys.user_oid = '{USER_OID}'" in sql
-    # 新的在前：管理面板第一眼看到的是刚签发的 key。
+    # 新的在前：管理面板优先显示刚签发的 key。
     assert "ORDER BY ai_api_keys.created_at DESC" in sql
 
 
@@ -516,7 +516,7 @@ def test_api_key_touch_only_writes_last_used_at() -> None:
     sql = _sql(ai_api_keys_repo._touch_stmt("a" * 24, TS)).lower()
 
     assert sql.startswith("update ai_api_keys set last_used_at=")
-    # 采样写不能顺手把 enabled / name / token_hash 改回去。
+    # 采样写不能同时把 enabled / name / token_hash 改回去。
     assert "enabled" not in sql
     assert "name" not in sql
     assert "token_hash" not in sql
@@ -573,7 +573,7 @@ def test_count_chat_stmt_only_counts_chat_rows_of_the_window() -> None:
 
 
 def test_stats_cache_stmt_is_still_one_row_per_window() -> None:
-    """新增两个分组不能顺手动到缓存那条（它必须是窗口级单行）。"""
+    """新增两个分组不能连带修改缓存那条（它必须是窗口级单行）。"""
     sql = _sql(ai_call_logs_repo._stats_cache_stmt([ai_call_logs_repo._filters(time_start=TS)[0]]))
 
     assert "GROUP BY" not in sql

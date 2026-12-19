@@ -91,7 +91,7 @@ VOLUNTEER_SCAN_MAX = 30
 VOLUNTEER_ITEMS_PER_BUCKET = 10
 
 QUOTA_LIMIT_MAX = 100_000
-# 用户侧额度只有一个 AF 池（V051）：agent 的 ai_quota_set 只认 ``af``，
+# 用户侧额度只有一个 AF 池（V051）：agent 的 ai_quota_set 仅接受 ``af``，
 # 站点级 ``ocr_<engine>`` 是平台出资的另一条链路，不在这里设。
 QUOTA_KINDS = ("af",)
 
@@ -179,7 +179,7 @@ async def _audit(
     log_type: str = AUDIT_LOG_TYPE,
     level: str = "warning",
 ) -> None:
-    """审计是旁路：写失败只记 warning，绝不把「已经做完的事」报成失败。"""
+    """审计是独立辅助路径：写失败只记 warning，绝不把「已经做完的事」报成失败。"""
     try:
         await audit_system_op(
             str(user.get("id") or ""),
@@ -628,7 +628,7 @@ async def _impl_volunteer_audit(
             continue
 
         # 「标准时长」没有独立列：同一活动同一 mode 内出现的最大时长就是满额，
-        # 比它低的记录即缺口（基准随结果一起返回，避免读者自行猜测口径）。
+        # 比它低的记录即缺口（基准随结果一起返回，避免读者自行推断口径）。
         standard: dict[str, float] = {}
         for member in members:
             if member.get("status") != "effective":
@@ -904,7 +904,7 @@ async def _impl_attachment_gc_run(
             if int(result.get("originals") or 0) < batch_size:
                 break
     finally:
-        # 失败也要审计：已经删掉的行是既成事实，「删到一半崩了」更需要留痕。
+        # 失败也要审计：已经删除的行是既成事实，「删到一半异常」更需要留痕。
         await _audit(
             user,
             "agent_attachment_gc_run",

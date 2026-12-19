@@ -28,12 +28,12 @@ html[data-scrolling] .phi-time__gap-num {
    登录揭示期间（性能）
    App.vue 在登录成功、揭示覆盖层出现时给 <html> 打 data-login-reveal，
    done/超时/登出后移除。
-   注意：这里不能把 .yg-layout 设为 visibility:hidden。幕布拉开时露出的
+   注意：这里不能把 .yg-layout 设为 visibility:hidden。覆盖层展开时露出的
    必须是已经排好版、已经拿完数据的真实首页（对应区域实时可见），
    而不是先看到空底、等覆盖层卸载后主页再“闪”出来。首帧防闪由 App 在
    同一 tick 挂载 Teleport 覆盖层保证。
-   只暂停遮罩下仍在跑的常驻装饰动画，避免与幕布争 Mali 的合成带宽；
-   一次性入场动画不在此列，让它们在幕布下自然跑完，揭幕时页面已稳定。
+   只暂停遮罩下仍在运行的常驻装饰动画，避免与覆盖层争用 Mali 的合成带宽；
+   一次性入场动画不在此列，让它们在覆盖层下正常播放完，揭示时页面已稳定。
    ========================================================================== */
 html[data-login-reveal] .yg-phi::before,
 html[data-login-reveal] .yg-phi-velocity,
@@ -70,11 +70,11 @@ html[data-page-hidden] *::after {
    取舍原则：
      * 常驻的全屏合成层（蜂窝漂移、扫光、登录首屏动效）直接停掉——它们没有
        交互信息，停掉只是少了动感，不会让页面看起来“坏了”；
-     * 竖屏玻璃药丸在滚动期间降低模糊半径（背后是滚动内容，每帧重采样）；
+     * 竖屏玻璃悬浮导航在滚动期间降低模糊半径（背后是滚动内容，每帧重采样）；
        横屏玻璃栏背后是静态 shell，保持原样不动。
    ========================================================================== */
 
-/* 竖屏药丸：滚动中把 backdrop-filter 采样成本压下来（横屏玻璃栏不在此列）。
+/* 竖屏悬浮导航：滚动中降低 backdrop-filter 采样成本（横屏玻璃栏不在此列）。
    注意 v2 皮肤的模糊挂在 `::before` 玻璃层上，元素本身是 none，必须打到伪元素。 */
 html[data-low-gpu][data-scrolling] .yg-glass-nav--portrait::before {
   -webkit-backdrop-filter: blur(8px) saturate(160%);
@@ -112,7 +112,7 @@ html[data-low-gpu] .z-login-backdrop__motion > * {
 }
 
 /* 登录揭示过场：整块过场仍按原时序播放，只停掉两条常驻循环
-   （准星环慢转、警示带爬动）——它们会与幕布合成抢带宽，且停在任意相位都成立。 */
+   （准星环慢转、警示带爬动）——它们会与覆盖层合成争用带宽，且停在任意相位都成立。 */
 html[data-low-gpu] .login-reveal .login-reveal__reticle,
 html[data-low-gpu] .login-reveal .login-reveal__hazard::before {
   animation: none;
@@ -126,7 +126,7 @@ html[data-low-gpu] .phi-time__panel .phi-time__gap-num {
   animation: none;
 }
 
-/* 服务器管理台：危险单元呼吸用 drop-shadow（逐帧重绘），骨架/忙碌扫光用
+/* 服务器管理台：危险单元明暗动画用 drop-shadow（逐帧重绘），占位/忙碌扫光用
    background-position（逐帧重绘），低端设备一律静态；顶部加载条只动 transform，保留。 */
 html[data-low-gpu] .phi-srv-hex--danger,
 html[data-low-gpu] .phi-srv-skel__line,

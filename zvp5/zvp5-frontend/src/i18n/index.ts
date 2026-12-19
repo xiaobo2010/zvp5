@@ -24,7 +24,7 @@ const appliedNamespaces = new Set<LocaleNamespace>()
  * 按路径补齐该路由需要的字典。
  *
  * 单个字典加载失败只让对应文案退化成 key，不能把导航（尤其维护模式跳转）
- * 一起拖死，所以逐个 catch。
+ * 一起失败，所以逐个 catch。
  */
 export async function ensureLocaleForPath(path: string): Promise<void> {
   const wanted = namespacesForPath(path).filter((name) => !appliedNamespaces.has(name))

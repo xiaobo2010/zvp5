@@ -43,7 +43,7 @@ def _get_stmt(xuehai_id: str):
 
 #: ``ban_count += 1`` 的原子 upsert。Oracle 的 ``MERGE`` 是唯一能「不存在才插、
 #: 存在就加」的单语句写法：先查再插的写法在并发首罚时会让两个事务都看到「无行」，
-#: 一个插入成功、另一个撞主键——而调用方为了不让封禁消失把异常吞成第 1 档，
+#: 一个插入成功、另一个触发主键冲突——而调用方为了不让封禁消失把异常降级为第 1 档，
 #: 计数就永久少一次（梯度实际被压低一档）。
 _MERGE_INCREMENT = text(
     """
@@ -65,7 +65,7 @@ def _merge_increment_stmt():
 
 
 def _increment_stmt(xuehai_id: str, at: datetime):
-    """``MERGE`` 撞唯一键后的补救：把这次计数补上（行已存在）。"""
+    """``MERGE`` 触发唯一键冲突后的补救：把这次计数补上（行已存在）。"""
     return (
         update(counters_tbl)
         .where(counters_tbl.c.xuehai_id == xuehai_id)
@@ -98,9 +98,9 @@ class OracleDeviceBanCountersRepo:
     async def increment(self, xuehai_id: str, at: datetime | None = None) -> int:
         """``ban_count += 1`` 并返回新值；首次违规从 1 开始。
 
-        单语句 ``MERGE`` 保证并发首罚也只加一次：两个事务撞同一条「不存在」
+        单语句 ``MERGE`` 保证并发首罚也只加一次：两个事务触发同一条「不存在」
         时，后到者在主键上失败，转成 ``UPDATE ... ban_count + 1`` 重试，绝不
-        把异常吞成「第 1 档」（那等于让梯度永久少一档）。返回值一律**回读**
+        把异常降级为「第 1 档」（那等于让梯度永久少一档）。返回值一律**回读**
         库里的行，不用「读到的旧值 + 1」推算。
         """
         now = at or datetime.now()

@@ -11,7 +11,7 @@
    来自**当前 roles**而非 JWT 快照，且校验 ``sid == session_id`` 与未封禁。
 4. **已知前向约束**：socket.io 的 ``auth`` 载荷在 CONNECT 包内，**握手这一层
    读不到** —— 只把 token 放 auth 载荷的客户端仍会被握手层 503（``connect``
-   处理器能读，但那时握手已经结束）。用例钉住这一点，避免被误当成回归。
+   处理器能读，但那时握手已经结束）。用例覆盖这一点，避免被误判为回归。
 5. **门控语义**：HTTP 侧是「缓存 + fresh」两级；跨进程 disable 让缓存陈旧为
    True 时，fresh 立刻纠正为放行。
 
@@ -21,7 +21,7 @@
   自检隔离生效，绝不碰生产的 ``system_state.db``；用例前后 ``invalidate_cache()``。
 * **用户库用假 repo**（``monkeypatch.setattr(backends, "get_users_repo", ...)``，
   与 ``tests/test_auth_security.py`` 同法），不连 Oracle / Mongo。
-* **盾牌 UA 陷阱**：``main.shield_middleware`` 要求 UA 含 ``Mozilla``，否则
+* **shield UA 限制**：``main.shield_middleware`` 要求 UA 含 ``Mozilla``，否则
   418。所有请求都带，别把 418 误判成失败。
 * 探测路径走一个**不存在**的非豁免路由：放行时是 404（路由层），被拦时是
   503，无需真实业务数据。
@@ -56,7 +56,7 @@ import realtime  # noqa: E402
 from db import backends, system_state  # noqa: E402
 from util.cert import jwt_encode, jwt_private_key  # noqa: E402
 
-# 盾牌中间件要求 UA 含 Mozilla，否则 418 —— 所有请求都带。
+# shield 中间件要求 UA 含 Mozilla，否则 418 —— 所有请求都带。
 MOZ = {"User-Agent": "Mozilla/5.0 (regression harness)"}
 ADMIN_OID = "64b7f0c2e1a3b4c5d6e7f801"
 STUDENT_OID = "64b7f0c2e1a3b4c5d6e7f802"

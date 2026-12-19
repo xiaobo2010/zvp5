@@ -53,7 +53,7 @@ export function clearPlatformGuardData(): void {
   devtoolsWeakStreak = 0
 }
 
-// localStorage 在隐私模式/配额满时会抛异常;巡检是旁路能力,不能因此影响主流程。
+// localStorage 在隐私模式/配额满时会抛异常;巡检是后台辅助能力,不能因此影响主流程。
 function readKey(key: string): string | null {
   try {
     return localStorage.getItem(keyName(key))
@@ -208,7 +208,7 @@ function detectBridge(): PlatformSignal | null {
  * devtools 命中分两级,不同证据用不同连击阈值:
  * - strong(强证据):debugger 真实挂起 > 300ms。开着开发者工具时注入的
  *   debugger 会真的挂起主线程,低端设备上连续 3 个采样周期都出现几乎
- *   不可能是巧合 —— 未停靠的独立工具窗口(不压缩窗口)只能靠这条兜住。
+ *   不可能是巧合 —— 未停靠的独立工具窗口(不压缩窗口)只能靠这条覆盖。
  * - weak(弱证据):窗口宽高双向压缩都 > 240px(停靠式面板的典型形态),
  *   连续 5 个采样周期才成立,避免误伤分屏/缩放。
  *

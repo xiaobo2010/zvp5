@@ -9,8 +9,8 @@
 * 合并后无人调用的死端点（503 契约桩、users_v3 的设备绑定管理、单用户日志、
   封禁梯度重置）已于 2026-11-19 全部删除，路由表里只剩前端真实调用的端点。
 
-**注册顺序是契约**：静态段（``/auth``、``/me/*``）与不当兜底的集合路由必须先于
-参数段 ``/{user_id}`` 注册，否则会被参数段吞掉。
+**注册顺序是契约**：静态段（``/auth``、``/me/*``）与不应作为后备匹配的集合路由必须先于
+参数段 ``/{user_id}`` 注册，否则请求会被参数段捕获。
 """
 
 import asyncio
@@ -82,7 +82,7 @@ router = APIRouter()
 _logger = logging.getLogger(__name__)
 
 # 失败登录的证据：同一 oid 60 秒内最多写一条。没有这个节流，攻击者每提交一次
-# 错误密码就能往 APP_LOGS 里塞一行，「记录失败」会变成新的日志风暴入口。
+# 错误密码就能往 APP_LOGS 里写入一行，「记录失败」会变成新的日志风暴入口。
 _LOGIN_FAILURE_LOG_SECONDS = 60
 _LOGIN_FAILURE_LOG_MAX_ENTRIES = 4096
 _login_failure_logged: dict[str, float] = {}
@@ -147,7 +147,7 @@ async def _run_risk(trigger: str, user_oid: str) -> None:
     try:
         await risk_monitor.evaluate(trigger, user_oid)
     except Exception:
-        # evaluate 本身已兜底；这里再包一层是因为调用点都在登录/导出主路径上。
+        # evaluate 本身已处理异常；这里再包一层是因为调用点都在登录/导出主路径上。
         _logger.warning("风险规则 %s 评估失败，忽略", trigger, exc_info=True)
 
 
@@ -158,7 +158,7 @@ async def _run_risk(trigger: str, user_oid: str) -> None:
 #
 # 这里不学 ``main.py`` 再用 Semaphore 限并发：模块级 Semaphore 会绑定第一个
 # 事件循环，而测试里每个 TestClient 都是新循环，跨循环复用直接 RuntimeError；
-# 限流带来的收益（任务本身只是一次 insert + 一次评估）不值这个坑。
+# 限流带来的收益（任务本身只是一次 insert + 一次评估）不值得承担该风险。
 _background_tasks: set[asyncio.Task] = set()
 
 
@@ -222,7 +222,7 @@ async def _log_device_mismatch_then_evaluate(
     primary: object,
 ) -> None:
     """非主设备登录的审计 + 两条风控，同样先写日志后评估（同上的计数依赖）。"""
-    # 审计写失败不得吞掉这次拒绝的语义：拒绝早已同步返回，这里只补证据。
+    # 审计写失败不得掩盖这次拒绝的语义：拒绝早已同步返回，这里只补充证据。
     try:
         await ZVMSLog(
             str(request.url),
@@ -337,7 +337,7 @@ def _profile_payload(user_doc, user_id: str) -> Optional[dict]:
 
 
 async def _reject_banned_device(xuehai_id: str) -> None:
-    """设备闸：这台机器被封就 403，**与当前提交的账号无关**。
+    """设备校验：这台机器被封就 403，**与当前提交的账号无关**。
 
     放在密码校验之前是有意的：设备封禁是「机器被拉黑」，先验密码会泄露
     「这个账号存在且密码对不对」的信息给一台已知的违规机器，也让被借用的
@@ -372,7 +372,7 @@ async def _guard_primary_device(
     log_name: str,
     xuehai_id: str,
 ) -> None:
-    """主设备闸（第三步）：凭据正确但设备不是本人的 → 给挑战令牌，不发 token。
+    """主设备校验（第三步）：凭据正确但设备不是本人的 → 给挑战令牌，不发 token。
 
     这里**不封账号**也**不封设备**：账号密码已经证明是本人，换设备是常见
     事实（新平板、旧机坏了），按封禁处理会把所有人挡在门外。真正解决路径是
@@ -412,7 +412,7 @@ async def _guard_primary_device(
             },
         )
 
-    # 未绑定主设备的账号仍放行：存量账号从没绑过，锁死等于全站登录不可用。
+    # 未绑定主设备的账号仍放行：存量账号从未绑定，一律禁止将导致全站登录不可用。
     if not primary or str(primary) == xuehai_id:
         return
 
@@ -480,8 +480,8 @@ async def auth_user(auth: AuthUser, request: Request, response: Response):
     async with session_scope() as session:
         users_repo = backends.get_users_repo(session)
 
-        # 三步顺序（设计 §5）：设备闸 → 凭据校验 → 主设备闸。
-        # 设备闸的库读在 services/device_guard.py 内自开 session，不在这份共享
+        # 三步顺序（设计 §5）：设备校验 → 凭据校验 → 主设备校验。
+        # 设备校验的库读在 services/device_guard.py 内自开 session，不在这份共享
         # 范围内（改动它超出本次范围）。
         await _reject_banned_device(xuehai_id)
 
@@ -526,7 +526,7 @@ async def auth_user(auth: AuthUser, request: Request, response: Response):
                     id, credential, validation_mode
                 )
         except HTTPException as exc:
-            # 失败分支同样要留证据（摘要，不含凭据）：这两条规则只认服务端自己
+            # 失败分支同样要留证据（摘要，不含凭据）：这两条规则仅使用服务端自己
             # 写下的行。封禁态走 ban_evasion_retry，密码错走 login_failure_burst。
             # 证据与判定合成一个后台任务：顺序写反就数不到本次失败。
             if exc.detail == "Password incorrect":
@@ -559,7 +559,7 @@ async def auth_user(auth: AuthUser, request: Request, response: Response):
             raise
 
         # user_doc 是上面读过的那一份（可能是 None），不再重复 get_by_oid。
-        # None 时保留 get_user_name 兜底：oid 直达且库读不到时仍要有个名字。
+        # None 时保留 get_user_name 作为后备：oid 直达且库读不到时仍要有个名字。
         log_name = user_doc["name"] if user_doc else await get_user_name(id)
 
         # v4.2.4-2 R4（设计 §3.2）：维护期间只放行 admin —— 非 admin 一律拒绝下发
@@ -689,12 +689,12 @@ async def auth_user_by_temp_password(
     也只有一个能拿到 token。签发的 token 只有 1 小时有效期且带 ``tp`` claim——
     这条链路本身是安全事件，会话不该和正常登录一样活 10 天。
 
-    兑换前的两道闸与 ``/auth`` 同源：
+    兑换前的两道校验与 ``/auth`` 同源：
 
     1. 请求头设备必须就是挑战签发时那台机器。挑战是**这台设备**的单次许可，
        换台机器兑换等于把它变成可转手的通用凭据；这里只拒绝，不消耗 attempts
        （否则拿着别人的 challenge 连打几次就能把号刷到封禁）；
-    2. 设备封禁闸（头里没带设备号时退回挑战里的设备号）。被拉黑的机器连
+    2. 设备封禁校验（头里没带设备号时退回挑战里的设备号）。被封禁的机器连
        兑换的机会都不该有，也不该拿到 token。
     """
     xuehai_id = xuehai_id_from(request)
@@ -787,7 +787,7 @@ async def _device_ban_status(
 ) -> tuple[bool, Optional[str], Optional[datetime]]:
     """设备封禁状态统一问 :mod:`services.device_guard`。
 
-    服务层在并行车道落地，这里延迟导入：路由模块不因服务层尚未就绪而在导入期
+    服务层正在并行实现，这里延迟导入：路由模块不因服务层尚未就绪而在导入期
     失败，同时保证常量与判定逻辑只有一份实现（本层不重复推导账号封禁联动）。
 
     ``session`` 交给服务层复用本请求的事务，省掉「一次请求开三条连接」；替身
@@ -835,7 +835,7 @@ async def get_my_device(request: Request, user=Depends(get_current_user)):
     async with session_scope() as session:
         current = await _get_zvms_new_user(user["id"], session)
         if xuehai_id:
-            # 空设备号不代表任何设备，拿它去查只会命中脏数据行。
+            # 空设备号不代表任何设备，用它查询只会匹配到非法数据行。
             device_banned, ban_reason, ban_until = await _device_ban_status(
                 xuehai_id, session
             )
@@ -1023,7 +1023,7 @@ def _normalize_student_id(raw: str) -> str:
 
     刻意不再套 ``validate_number``（8 位纯数字 / 年份窗口 / 班号 1-25 / 座号
     1-60）：班级内建号的学号由各班级自定义编号规则，格式限制由管理员承担。
-    这里只挡三类会真的炸后端的输入：
+    这里只拦截三类会导致后端异常的输入：
 
     * strip 后为空 —— 空登录名既无法登录也无法被 ``find_by_business_id`` 命中；
     * 超出列宽 —— Oracle 抛 ORA-12899 变成 500；
@@ -1031,7 +1031,7 @@ def _normalize_student_id(raw: str) -> str:
       「密码明明对却登不上」，控制字符则会污染审计日志与导出。
 
     字符集保持宽松（字母 / 数字 / 常见符号都放行），唯一性仍由下方
-    ``find_by_business_id`` + ``uq_users_business_id`` 兜底。
+    ``find_by_business_id`` + ``uq_users_business_id`` 作为后备约束。
 
     返回 strip 后的学号，调用方一律使用返回值。
     """
@@ -1077,7 +1077,7 @@ async def create_user_v3(
     if not valid:
         raise HTTPException(status_code=400, detail=message)
 
-    # 建号不套班级/年级级的学号格式闸（validate_number），只做「能存能登」轻校验。
+    # 建号不套班级/年级级的学号格式校验（validate_number），只做「能存能登」轻校验。
     # 改学号端点用的是同一个 _normalize_student_id——它是纠错入口，口径必须与
     # 建号一致，否则「建得出来却改不回去」。
     student_id = _normalize_student_id(payload.id)
@@ -1195,7 +1195,7 @@ async def delete_user_v3(
         await repo.delete_user_cascade(str(oid), str(user["id"]))
     except UserGoneError:
         # 前置读与事务读之间的并发删除：目标已经不在库里的，对外就是 404。
-        # 此时整个事务未 commit，会话关闭时自动回滚，不留半删状态。
+        # 此时整个事务未 commit，会话关闭时自动回滚，不留下部分删除状态。
         raise HTTPException(status_code=404, detail="用户不存在")
 
     log.with_text(
@@ -1593,7 +1593,7 @@ async def modify_user_roles_v3(
     **目标侧保护**（v4.2.4-2 补）：操作者是 admin 不足以动手改任意账号——
     改别人的 admin 角色、改自己的角色都被 :func:`role_change_forbidden` 拦下
     （细节与理由见该函数）。目标账号的 `admin` 级判定用**实时**角色（与
-    密码重置端点同源，``get_user_permissions``），不吃 JWT 快照。
+    密码重置端点同源，``get_user_permissions``），不使用 JWT 快照。
     """
     per = user.get("per") or []
     if "admin" not in per:
@@ -1648,9 +1648,9 @@ async def modify_user_student_id_v3(
     自定的编号规则不该被平台的 8 位数字约定拦住。
 
     校验三层：轻校验（失败 → **400**，文案见 :func:`_normalize_student_id`）+
-    唯一性闸（重复 → **409**，与创建用户的既有契约一致）+ 数据库唯一约束
-    ``uq_users_business_id`` 兜底（并发窗口下的写入被约束拒绝时同样转 409，
-    不再冒泡成 500）。
+    唯一性校验（重复 → **409**，与创建用户的既有契约一致）+ 数据库唯一约束
+    ``uq_users_business_id`` 作为最终保障（并发窗口下的写入被约束拒绝时同样转 409，
+    不再向上抛出成为 500）。
 
     学号是登录名，改完轮换 ``session_id``（交给 repo 的写语句），旧 token 立即
     失效——目标用户需用新学号重新登录，与改角色/改密码同一行为。
@@ -1712,8 +1712,8 @@ async def set_user_banned_v3(
 
     * 不能封自己——生效后唯一的管理入口被自己关掉，无自助恢复路径；
     * 不能封**另一个** admin——封禁会轮换 ``session_id``，对方立即掉线且
-      无法登录，等于绕过双人授权把同级的复核通道掐断。目标是否 admin 用
-      **实时**角色（``get_user_permissions``）判定，不吃 JWT 快照。
+      无法登录，等于绕过双人授权中断同级的复核通道。目标是否 admin 用
+      **实时**角色（``get_user_permissions``）判定，不使用 JWT 快照。
       解封方向不拦（放出来只会恢复对方权限），但仍需 admin 鉴权。
 
     封禁时长由 ``duration_days`` 表达：不传 = 永久（历史行为），传了就按
@@ -1741,9 +1741,9 @@ async def set_user_banned_v3(
         if str(oid) == str(user["id"]):
             raise HTTPException(status_code=403, detail="不能封禁自己")
 
-        # 目标侧保护与 ``modify_user_roles_v3`` 的等级闸同源：admin 级账号只认
-        # 本人。封禁会轮换 session_id，对方立即掉线，等于绕过双人授权把同级的
-        # 复核通道掐断。角色用**实时**读取（不吃 JWT 快照）。
+        # 目标侧保护与 ``modify_user_roles_v3`` 的等级校验同源：admin 级账号仅允许
+        # 本人操作。封禁会轮换 session_id，对方立即掉线，等于绕过双人授权中断同级的
+        # 复核通道。角色使用**实时**读取（不使用 JWT 快照）。
         target_per = await get_user_permissions(target)
         if "admin" in (target_per or []):
             raise HTTPException(status_code=403, detail="不能封禁管理员账号")

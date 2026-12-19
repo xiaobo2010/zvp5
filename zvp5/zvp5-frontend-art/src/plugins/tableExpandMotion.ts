@@ -3,7 +3,7 @@
  *
  * Element Plus 的展开行是瞬时插入 / 移除的，观感很硬。这里统一做两件事：
  * - 展开：监听文档里新增的 `td.el-table__expanded-cell`，在首次绘制前用 WAAPI
- *   从 0 高度弹性展开；内容异步渲染（骨架屏 → 正文）时也能正确接到；
+ *   从 0 高度弹性展开；内容异步渲染（骨架屏 → 正文）时也能正确衔接；
  * - 收起：捕获期拦住展开图标的点击，先播完收拢动画，再触发原生收起。
  *
  * 树形表格的展开图标不产生 `el-table__expanded-cell`，因此不受影响。
@@ -102,7 +102,7 @@ function playOpenWhenReady(cell: HTMLElement) {
   })
   observer.observe(cell, { childList: true, subtree: true })
 
-  // 兜底：内容高度在后续帧里长出来（无 childList 变化的情况）
+  // 保底：内容高度在后续帧中增长（无 childList 变化的情况）
   const tick = () => {
     if (observer === undefined) {
       return

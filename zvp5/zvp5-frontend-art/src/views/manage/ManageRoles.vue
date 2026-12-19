@@ -66,7 +66,7 @@ const tabs = computed<Array<{ value: ManageTab; label: string }>>(() => [
  * ------------------------------------------------------------------ */
 
 /**
- * 功能开关按模块分组展示；分组只影响排版，能力本身仍由后端 feature_keys 说了算。
+ * 功能开关按模块分组展示；分组只影响排版，能力本身仍由后端 feature_keys 决定。
  * 顺序与 ROLE_FEATURE_KEYS 一致：AI 能力 → 活动与数据 → 运维只读。
  */
 interface FeatureGroup {
@@ -126,7 +126,7 @@ function normalizeFeatures(features: Record<string, boolean> | undefined): Recor
  * 归一化月度配额。
  *
  * 用户侧额度统一成了 `af`；后端若还下发 V051 之前的 `chat` / `ocr`（历史数据
- * 或未迁移的旧接口），一律兜底显示为 `af`，别让页面因为少一个字段就炸掉。
+ * 或未迁移的旧接口），一律默认显示为 `af`，避免因缺少字段导致页面异常。
  */
 function normalizeQuotas(quotas: Partial<RoleQuotas> | undefined): RoleQuotas {
   const legacy = quotas as (Partial<RoleQuotas> & { chat?: number | null; ocr?: number | null }) | undefined
@@ -371,7 +371,7 @@ async function savePolicy() {
   saving.value = true
   try {
     const updated = await updateRolePolicy(role, cloneInput(target), code)
-    // 弹层等请求落地才关闭：失败时保持打开，用户可以直接补一个新动态码
+    // 弹层等待请求完成后才关闭：失败时保持打开，用户可以直接补一个新动态码
     dialog.succeed()
     applyPolicy(updated, role)
     ElMessage.success(t('manage.rolePolicies.saved'))

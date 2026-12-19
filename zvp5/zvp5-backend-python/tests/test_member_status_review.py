@@ -1,6 +1,6 @@
 """成员级义工状态审核 ``PUT /v2/activities/{aid}/members/{sid}/status``。
 
-钉住四件事：
+固定四件事：
 
 1. 权限与「加成员/删成员」同权（``volunteer_member.validate_create_permission``）：
    只有 admin/department 能审核，普通用户 403 且不产生任何写；

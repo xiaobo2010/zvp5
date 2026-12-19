@@ -392,7 +392,7 @@ class RolePoliciesRepo(Protocol):
          "quotas":   [{"role", "kind", "monthly_limit", "updated_at",
                        "updated_by"}, ...]}
 
-    ``enabled`` 已由 ``NUMBER(1)`` 翻成 ``bool``；``monthly_limit`` 是
+    ``enabled`` 已由 ``NUMBER(1)`` 转换为 ``bool``；``monthly_limit`` 是
     ``int | None``。``get_role`` / :meth:`upsert_role` 返回
     ``{"role", "features", "quotas", "updated_at", "updated_by"}``。
     """

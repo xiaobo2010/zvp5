@@ -1,7 +1,7 @@
 """OCR 引擎注册表的管理面（admin CRUD 的业务校验与组装）。
 
-为什么独立成模块：``services.ai.ocr_engines`` 是**纯适配器**（只吃明文凭证、不碰
-加解密、不碰库），把校验/加解密塞进去会让三个适配器的同签名口子变浑；而路由层又
+为什么独立成模块：``services.ai.ocr_engines`` 是**纯适配器**（只接收明文凭证、不碰
+加解密、不碰库），把校验/加解密放入其中会让三个适配器的同签名接口职责混杂；而路由层又
 不该写业务校验（错误码要稳定、加解密只该有一处）。中间这一层就是它。
 
 三条硬口径：
@@ -9,7 +9,7 @@
 * **凭证只以密文进库**：整份 secret dict 序列化后走 :func:`crypto.encrypt_secret`，
   与 ``ai_credentials.api_key_cipher`` 同一套 AES-GCM。明文不落库、不进日志、
   不出现在任何响应里（视图里只有 ``key_hint`` = 账号标识的末四位）。
-* **必填字段按 kind 定**：缺 region 的腾讯引擎会在第一次识别时才炸，而那时用户
+* **必填字段按 kind 定**：缺 region 的腾讯引擎会在第一次识别时才失败，而那时用户
   已经扣过额度了——录入时就拒掉。
 """
 
@@ -28,7 +28,7 @@ _logger = logging.getLogger(__name__)
 
 # 引擎名会进 ``ai_call_logs.provider``（VARCHAR2(40)）与前端下拉，所以按 ASCII
 # 小写名收窄；上限取 40 而不是表上的 64：超 40 的名字会让审计写入静默失败
-# （``audit.record`` 吞异常），等于丢掉对账依据。
+# （``audit.record`` 捕获并忽略异常），等于丢失对账依据。
 _NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 _PRIORITY_MIN = 0
 _PRIORITY_MAX = 999  # NUMBER(3)
@@ -130,7 +130,7 @@ async def create_engine(
         )
     except DuplicateOcrEngine:
         raise _duplicate(clean_name) from None
-    # 撞名也可能以「类名相同但来自另一层」的形式出现（仓储实现细节），按名字兜底。
+    # 名称冲突也可能以「类名相同但来自另一层」的形式出现（仓储实现细节），按名称匹配。
     except Exception as exc:  # noqa: BLE001
         if type(exc).__name__ == "DuplicateOcrEngine":
             raise _duplicate(clean_name) from None
@@ -249,7 +249,7 @@ def _clean_priority(value: object) -> int:
 def _secret_dict(kind: str, secret: object) -> dict:
     """校验并归一化凭证：必填字段按 ``kind`` 取，其余字段只做形状校验。
 
-    已下线 kind 的存量行没有表项，``.get`` 兜成「不接受任何凭证」。
+    已下线 kind 的存量行没有表项，``.get`` 回退为「不接受任何凭证」。
     """
     required = _REQUIRED_SECRET_FIELDS.get(kind, ())
     if secret is None:

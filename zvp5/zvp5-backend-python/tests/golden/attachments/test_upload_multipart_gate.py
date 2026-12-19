@@ -244,7 +244,7 @@ def test_text_field_named_file_is_still_rejected(monkeypatch) -> None:
 
 
 def test_xuehai_device_without_unlock_is_blocked(monkeypatch) -> None:
-    """设备闸仍在：学海设备不带临时凭证照样 403，且提示改成「需要密码解锁」。"""
+    """设备校验仍在：学海设备不带临时凭证照样 403，且提示改成「需要密码解锁」。"""
     repo = _patch_repos(monkeypatch)
 
     response = _client().post(

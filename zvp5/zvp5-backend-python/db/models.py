@@ -80,11 +80,7 @@ metadata = MetaData()
 
 # Reusable column type aliases.
 _oid = VARCHAR2(24)
-_int18 = NUMBER(18)
-_int4 = NUMBER(4)
 _int3 = NUMBER(3)
-_hours = BINARY_DOUBLE
-_ts = oracle.TIMESTAMP
 
 
 def _oid_pk() -> Column:
@@ -139,7 +135,7 @@ users = Table(
     _json("users", "eligibility", nullable=True),
     _json("users", "past", nullable=True),
     Column("banned", NUMBER(1), nullable=False, server_default=text("0")),
-    # 封禁元数据（V013）: ``banned`` 仍是唯一的登录闸门，这四列只回答
+    # 封禁元数据（V013）: ``banned`` 仍是唯一的登录校验，这四列只回答
     # 「为什么、到什么时候、谁/哪条规则判的」。``ban_until IS NULL`` 且
     # ``banned=1`` = 永久封禁；规则封禁到期由任务侧解封（本层只存事实）。
     Column("ban_reason", VARCHAR2(512), nullable=True),
@@ -468,7 +464,7 @@ app_logs = Table(
 )
 Index("ix_app_logs_xuehai_id", app_logs.c.xuehai_id)
 # 规则封禁要按「用户 + 时间窗」数不同学海设备（COUNT(DISTINCT xuehai_id)）；
-# 单列索引只能吃到 APP_USER 一半，复合索引让时间窗过滤留在索引里。
+# 单列索引只能使用 APP_USER 的前缀部分，复合索引让时间窗过滤留在索引里。
 Index("ix_app_logs_user_ts", app_logs.c.app_user, app_logs.c.ts_raw)
 # 管理端日志页按 ts_raw 倒序分页，并按类型/级别过滤后再排序；两条索引分别
 # 服务「无过滤」与「type(±level) + 时间窗」两种查询形状。保留期清理用的是
@@ -817,7 +813,7 @@ Index(
 #   只存 bcrypt 哈希：明文只在创建响应里出现一次，DB 泄露也无法还原。单次使用
 #   （``used_at``）+ 30 分钟过期（``expires_at``）+ 可撤销（``revoked_at``）：
 #   三个时间戳而不是一个状态列，是因为「用过 / 过期 / 被撤销」在审计上是三种
-#   不同的事实，合并成枚举会丢掉时间点。
+#   不同的事实，合并成枚举会丢失时间点。
 #   无外键：签发人与目标用户都可能被硬删除，而密码行是审计材料。
 # ---------------------------------------------------------------------------
 
@@ -1055,7 +1051,7 @@ Index(
     ban_violations.c.created_at,
     ban_violations.c.batch_id,
 )
-# 管理页按 created_at 倒序分页、无其它过滤：上面两条复合索引都以 user_oid 打头，
+# 管理页按 created_at 倒序分页、无其它过滤：上面两条复合索引都以 user_oid 开头，
 # 服务不了「全表按时间排序」这一种形状。
 Index("ix_ban_violations_created", ban_violations.c.created_at)
 
@@ -1063,7 +1059,7 @@ Index("ix_ban_violations_created", ban_violations.c.created_at)
 # ---------------------------------------------------------------------------
 # USER_WARNINGS  ← new (警告账本; V041)
 #   每 (用户, 规则, 自然月) 最多一行：月度归零靠唯一索引天然完成，**没有 cron**。
-#   唯一冲突是预期的控制流（「本月已警告过」），仓储层把 ORA-00001 翻成 False。
+#   唯一冲突是预期的控制流（「本月已警告过」），仓储层把 ORA-00001 转换为 False。
 #   PERIOD 与 AI_QUOTA 同口径（YYYYMM 文本）；无外键：警告是审计材料。
 # ---------------------------------------------------------------------------
 
@@ -1111,7 +1107,7 @@ Index(
 #   不变式：PROMPT_TOKENS / COMPLETION_TOKENS / TOTAL_TOKENS 为 NULL ⟺ 这次
 #   调用的 UNITS 是**估算值**（流式上游没回 usage 帧，按「4 字符 ≈ 1 token」算）。
 #   上游回了 usage 就是实测量，UNITS 也由它折算。别用 0 代替 NULL：0 是一个
-#   真实的 token 数，会把「不知道」伪装成「没有」。
+#   真实的 token 数，会把「不知道」误报为「没有」。
 # ---------------------------------------------------------------------------
 
 ai_call_logs = Table(
@@ -1208,7 +1204,7 @@ Index(
 )
 Index("ix_ai_call_logs_created", ai_call_logs.c.created_at)
 # 管理页按 status（以及 provider）过滤后按 created_at 倒序：既有复合索引以
-# endpoint 打头，单 status 过滤吃不到；这两列的组合索引才是那种形状的访问路径。
+# endpoint 开头，无法仅按 status 过滤使用；这两列的组合索引才是该查询形状的访问路径。
 Index(
     "ix_ai_call_logs_status_created",
     ai_call_logs.c.status,
@@ -1389,7 +1385,7 @@ Index(
 #   创建响应里出现一次，永不落库——所以这张表泄露也拿不到可用的 key。
 #   NAME 在**同一 owner 内**唯一：key 的名字是管理人员认 key 的标签，不同用户
 #   各叫各的「CI」互不影响（ux_ai_api_keys_owner_name）。
-#   TOKEN_HASH 全局唯一：所有 key 走同一个校验入口，撞哈希等于两条记录互相遮蔽。
+#   TOKEN_HASH 全局唯一：所有 key 走同一个校验入口，哈希冲突会导致两条记录互相遮蔽。
 #   EXPIRES_AT 可空 = 永不过期；到期与 enabled=0 在鉴权层是同一条 401 路径。
 #   LAST_USED_AT 是采样写的（最多每 60 秒回写一次），不是精确审计。
 # ---------------------------------------------------------------------------
@@ -1429,7 +1425,7 @@ Index(
 #   看不见「模型在试探白名单外的工具」和「写操作被谁驳回」。
 #   OID 是 32 位 uuid4().hex（不是 24 位 ObjectId）：提案 oid 直接作为对外句柄
 #   （confirm/reject 的路径参数），与业务实体的 oid 空间分开，避免有人拿活动 id
-#   去撞提案。
+#   与提案冲突。
 #   ARGS_HASH 是**完整参数（ARGS_PAYLOAD）的 sha256**：确认时要能重算并比对
 #   （防「批准的东西」与「执行的东西」不是同一份）。ARGS_PAYLOAD 是 CLOB，
 #   可复原的 canonical JSON；ARGS_SUMMARY 只是 ≤500 的展示副本，永不参与校验。
@@ -1585,7 +1581,7 @@ Index(
 # ---------------------------------------------------------------------------
 # AI_MESSAGES  ← new (会话内消息; V035)
 #   SEQ 会话内从 1 起，UNIQUE(CONVERSATION_OID, SEQ) 由 seq 分配所在的会话行锁
-#   兜底：并发写同一会话时宁可 ORA-00001 重试，也不写重号。
+#   作为后备约束：并发写同一会话时宁可 ORA-00001 重试，也不写重号。
 #   ROLE 只有 user/assistant/tool —— **没有** summary：摘要是会话级水位，不是一条
 #   消息，UI 用 SUMMARY_UPTO_SEQ 画分隔线。
 #   CONTENT / TOOL_CALLS 是 CLOB：工具结果全文 ≤8000 字符，超过 VARCHAR2 上限。
@@ -1633,14 +1629,14 @@ ai_messages = Table(
 #   调用流水、工具留痕、消息三条链路靠它串起来。
 #   活跃唯一性是**函数唯一索引**（uq_ai_runs_active_conv / _owner）：键只在
 #   queued|running 时求值，终态行键为 NULL 而 Oracle 不索引全 NULL 键，所以终态
-#   行不互斥。应用层的 SELECT ... FOR UPDATE + 检查只是第一道闸，并发两个 POST
-#   仍可能都通过；数据库这道闸把第二个变成 ORA-00001 → 409 AI_RUN_CONFLICT。
+#   行不互斥。应用层的 SELECT ... FOR UPDATE + 检查只是第一道校验，并发两个 POST
+#   仍可能都通过；数据库这层约束把第二个变成 ORA-00001 → 409 AI_RUN_CONFLICT。
 #   CLIENT_MSG_ID 是客户端幂等键（可空）：重试命中 uq_ai_runs_client_msg → 返回
 #   已有 run，不重复写消息、不重复计费。NULL 不参与唯一性。
 #   CANCEL_REQUESTED 不是状态：worker 在轮边界与工具执行前读它，已执行的工具
-#   不可回滚，所以取消是「不再开始下一轮」，终态由 status 记。
+#   不可回滚，所以取消是「不再开始下一轮」，终态由 status 记录。
 #   HEARTBEAT_AT 由独立 ticker 每 30s 刷新（不能只在轮边界刷：单轮最坏可占满
-#   剩余 run deadline），watchdog 用它判僵尸。
+#   剩余 run deadline），watchdog 用它判定失联。
 # ---------------------------------------------------------------------------
 
 ai_runs = Table(
@@ -1766,7 +1762,7 @@ Index("ix_ai_prompt_audit_created", ai_prompt_audit.c.created_at)
 #   REVIEW_STATUS 与 ENABLED 是两个事实：改 prompt 要重新过审，但排程不必重建，
 #   所以不能合并成一个「是否可用」的字段。
 #   LAST_RUN_AT 兼作 claim 的 CAS 期望值：`WHERE ... AND last_run_at=:expected`
-#   让并发的两个 tick 只有一个能领取；进程崩溃也不会把任务卡死（下一次 tick
+#   让并发的两个 tick 只有一个能领取；进程崩溃也不会使任务永久卡住（下一次 tick
 #   重新读快照，expected 就是崩溃时写下的时间戳）。
 #   NEXT_RUN_AT 是调度器唯一的取数依据，执行/跳过/失败三条分支都必须推进它。
 #   PROMPT_TEXT 不复用 AI_PROMPT_AUDIT：那是按天清理的捕获日志，这里是用户资产。
@@ -1891,7 +1887,7 @@ role_quotas = Table(
 #   （同 AI_CALL_LOGS）。
 #   「同一用户同一 period 同一 kind 只有一条 pending」由服务层查重，不建函数唯一
 #   索引：把终态行排除在外的 CASE 索引收益不抵复杂度，并发双提交的极小窗口由
-#   审批端「非 pending 再批 → 409」兜住。
+#   审批端「非 pending 再批 → 409」拦截。
 # ---------------------------------------------------------------------------
 
 ai_quota_requests = Table(
@@ -1954,9 +1950,9 @@ Index(
 #   名 upsert」；多一个 oid 只会多一次查询，还得再维护 (model) 的唯一索引。
 #   RATE 是 Agent Fuel 倍率（1 = 基准价），CHECK 要求 > 0：0 或负数不是「配置不
 #   精确」而是让计量变成免费/倒扣，属于数据损坏。
-#   ENABLED 只表达启用状态，不删行：停用一个模型不该连同配好的倍率一起丢掉。
+#   ENABLED 只表达启用状态，不删行：停用一个模型不应连同配置好的倍率一起丢弃。
 #   NOTES 是给人看的口径说明（为什么这个模型贵一倍），不参与任何计算。
-#   无外键：模型名来自 JSON 列，凭据删掉后这一行仍是审计与回滚材料。
+#   无外键：模型名来自 JSON 列，凭据删除后这一行仍是审计与回滚材料。
 # ---------------------------------------------------------------------------
 
 ai_models = Table(

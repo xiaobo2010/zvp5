@@ -16,7 +16,6 @@
 
 /* ---------- 外壳 ---------- */
 .phi-srv {
-  --phi-srv-cut: 18px;
   --phi-srv-cut-sm: 10px;
   --phi-srv-ok: #63e58b;
   --phi-srv-warn: #ffc266;

@@ -42,8 +42,8 @@ MODEL = "gpt-x"
 
 @pytest.fixture(autouse=True)
 def _agent_unlocked():
-    """确认/驳回的 HTTP 面现在有 30 分钟密码门：本文件验证的是提案语义，门禁由
-    ``test_agent_unlock`` 守着，所以把两个参与者预置成已解锁。"""
+    """确认/驳回的 HTTP 面现在有 30 分钟密码校验：本文件验证的是提案语义，解锁校验由
+    ``test_agent_unlock`` 覆盖，所以把两个参与者预置成已解锁。"""
     asyncio.run(agent_unlock.clear_state())
     asyncio.run(agent_unlock.mark_unlocked(ADMIN_ID))
     asyncio.run(agent_unlock.mark_unlocked(STUDENT_ID))
@@ -581,7 +581,7 @@ async def test_unknown_tool_in_a_stored_proposal_is_refused(env) -> None:
 
 @pytest.mark.asyncio
 async def test_expiry_cas_never_overwrites_a_confirmed_row(env) -> None:
-    """终态不可被覆盖：过期与确认撞车时，后到的一方影响 0 行。"""
+    """终态不可被覆盖：过期与确认并发冲突时，后到的一方影响 0 行。"""
     events, _members = env
     created = await _propose()
 
@@ -589,7 +589,7 @@ async def test_expiry_cas_never_overwrites_a_confirmed_row(env) -> None:
     assert events.rows[0]["status"] == "confirmed"
     assert events.rows[0]["confirmed_at"] is not None
 
-    # 模拟「确认之后才跑到的清理」：CAS 从 proposed 出发，影响 0 行。
+    # 模拟「确认之后才执行的清理」：CAS 从 proposed 出发，影响 0 行。
     await proposal._mark_expired(created["oid"])
     assert events.rows[0]["status"] == "confirmed"
 
@@ -1033,7 +1033,7 @@ def test_router_uses_the_ai_error_envelope(monkeypatch) -> None:
 
 
 def test_router_gate_rejection_writes_an_audit_row(monkeypatch) -> None:
-    """门禁 403 也要有行：否则「谁在没权限时反复试探 agent」看不见。"""
+    """校验拒绝 403 也要有审计行：否则「谁在没权限时反复试探 agent」看不见。"""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

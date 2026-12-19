@@ -86,7 +86,7 @@ async function refreshStatus() {
 }
 
 async function onEnable() {
-  // 请求在飞时直接忽略二次点击:表单校验会先跑,慢网下双击会开两次确认框。
+  // 请求在途时直接忽略二次点击:表单校验会先跑,慢网下双击会开两次确认框。
   if (submitting.value) return
   const valid = await maintenanceFormRef.value?.validate().catch(() => false)
   if (!valid) return

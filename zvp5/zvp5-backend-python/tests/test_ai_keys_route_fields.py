@@ -1,6 +1,6 @@
-"""``/api/ai/keys`` 路由层的 ``headers`` / ``api_path`` 透传（车道 2b）。
+"""``/api/ai/keys`` 路由层的 ``headers`` / ``api_path`` 透传（并行任务 2b）。
 
-服务层的校验与脱敏已经在 ``tests/test_ai_llm_headers.py`` 钉住了；这里只钉**路由
+服务层的校验与脱敏已经在 ``tests/test_ai_llm_headers.py`` 固定；这里只固定**路由
 有没有把这两个字段送下去**——漏传不会报错，只会让管理员配好的自定义头静默失效，
 是最难从响应里发现的一类问题。
 """
@@ -132,7 +132,7 @@ def test_patch_passes_them_through_fields(update_entry):
 
     assert response.status_code == 200
     sent = update_entry.calls[0]
-    # 路由层不重新校验：错误码口径全在 credentials，重复一遍只会漂移。
+    # 路由层不重新校验：错误码口径全在 credentials，重复一遍只会造成不一致。
     assert sent["fields"]["headers"] == {"X-Api-Key": API_KEY}
     assert sent["fields"]["api_path"] == "/v1/messages"
     assert sent["oid"] == OID

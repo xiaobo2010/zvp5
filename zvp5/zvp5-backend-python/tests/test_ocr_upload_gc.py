@@ -1,7 +1,7 @@
 """OCR 上传图保留期清理（``purge_ocr_uploads`` + ``tasks/ocr_upload_gc.py``）。
 
-钉的是**删除口径**——这条链上一旦写错就是不可逆的数据丢失，所以用真 SQLite
-跑真删（不是断言 SQL 字符串），只有表结构换成 SQLite 能编译的同名列替身
+固定的是**删除口径**——这条链上一旦写错就是不可逆的数据丢失，所以用真 SQLite
+执行真实删除（不是断言 SQL 字符串），只有表结构换成 SQLite 能编译的同名列替身
 （Oracle 的 ``VARCHAR2``/``TIMESTAMP``/``BLOB`` 在 SQLite 上编译不了，
 ``tests/test_purge_device_bindings.py`` 是同一套做法）。
 
@@ -9,11 +9,11 @@
 
 * 只删「活动无关 + 未裁决 + 超期 + volunteer_order 原图」；活动图、已裁决图、
   未超期图、其它 purpose 一律保留；
-* 被 non-thumb 子行引用的原图不删（无 FK 可级联，删了就是悬挂引用）；
+* 被 non-thumb 子行引用的原图不删（无 FK 可级联，删除后会留下悬挂引用）；
 * thumb / FILE_OCR / FILE_EVENTS 同批清干净；
 * 同 sha256 的共享不跨 owner：别人的同 hash 行按自己的口径独立判定，不受影响；
 * 批大小夹紧 + 短批即停 + 批数封顶；
-* 任务层：默认 3 天、config 覆盖、异常吞掉只记错误、已删计数不丢。
+* 任务层：默认 3 天、config 覆盖、异常捕获后只记录错误、已删计数不丢失。
 """
 
 from __future__ import annotations
@@ -246,7 +246,7 @@ async def test_thumbnails_and_side_tables_go_with_their_original(db):
 
 @pytest.mark.asyncio
 async def test_an_original_with_a_non_thumb_child_is_kept(db):
-    """没有 FK 可级联：删了原图就会留下悬挂的 derived 行，宁可整张保留。"""
+    """没有 FK 可级联：删除原图就会留下悬挂的 derived 行，宁可整张保留。"""
     original, thumb = _upload(db)
     derived = db.insert_file(kind="derived", parent_oid=original)
 
@@ -335,7 +335,7 @@ async def test_nothing_expired_leaves_every_table_untouched(db):
 
 
 def test_oracle_sql_carries_the_whole_predicate():
-    """口径写死一遍，防「SQLite 跑得过、Oracle 少一个条件」。"""
+    """口径固定一份，防止「SQLite 能通过、Oracle 少一个条件」。"""
     stmt = files_repo._ocr_upload_candidates_stmt(CUTOFF, 200)
     sql = " ".join(
         str(
@@ -482,9 +482,9 @@ async def test_failures_are_swallowed_and_counts_are_kept(stub_backend, monkeypa
 
     stats = await ocr_upload_gc.run_ocr_upload_gc()
 
-    assert len(repo.calls) == 2  # 第二批炸了，没有第三批
+    assert len(repo.calls) == 2  # 第二批失败，没有第三批
     assert "error" in stats and "db down" in stats["error"]
-    # 第一批真删掉的行照常计数。
+    # 第一批真实删除的行仍正常计数。
     assert stats["originals"] == 2
     assert stats["thumbs"] == 2
     assert stats["ocr_rows"] == 3

@@ -1,10 +1,10 @@
 """Stage 2 Web SSH 终端的离线用例。
 
 不连真 sshd、不连真库：SSH 连接经 ``ssh_bridge._connect_factory`` 换成替身，
-双人守卫与审计在路由命名空间打桩。覆盖契约 §2.2-§2.4：ticket 生命周期、
+双人授权校验与审计在路由命名空间使用桩。覆盖契约 §2.2-§2.4：ticket 生命周期、
 WS 协议帧、并发/尺寸硬约束、审计不含终端内容。
 
-跑法：``.venv/bin/python -m pytest tests/test_v4242_ssh.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_v4242_ssh.py -q``
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ WS_PATH = "/api/system/ssh/ws"
 
 
 class FakeReader:
-    """``process.stdout`` 替身：先吐预置分片，之后阻塞到 close 才返回 EOF。"""
+    """``process.stdout`` 替身：先输出预置分片，之后阻塞到 close 才返回 EOF。"""
 
     def __init__(self, chunks=(), eof: bool = False) -> None:
         self._chunks = list(chunks)
@@ -458,7 +458,7 @@ def test_unfinished_line_is_not_audited_as_a_command(env):
 
 
 def test_command_audit_failure_never_breaks_the_terminal(env, monkeypatch):
-    """审计是旁路：写库炸了终端照样能用。"""
+    """审计是附加记录：写库失败时终端仍能使用。"""
     env.install_ssh()
 
     class BrokenLog:

@@ -654,7 +654,6 @@ onMounted(async () => {
   --el-border-radius-small: 0;
   --el-border-radius-round: 0;
   --el-border-radius-circle: 0;
-  --el-button-border-radius: 0;
 }
 
 html[data-theme='light'] .profile-page,
@@ -667,7 +666,7 @@ html[data-theme='light'] .profile-device-dialog-input {
   --yg-focus-ring-color: #007a70;
 }
 
-/* ---------- 页面骨架 ---------- */
+/* ---------- 页面结构 ---------- */
 .profile-page {
   display: flex;
   flex-direction: column;
@@ -914,7 +913,7 @@ html[data-theme='light'] .profile-device-dialog-input {
   color: var(--yg-text-danger);
 }
 
-/* ---------- 骨架 / 空状态：斜切条 + 菱形图标 ---------- */
+/* ---------- 加载占位 / 空状态：斜切条 + 菱形图标 ---------- */
 .profile-page .yg-skeleton__text {
   border-radius: 0;
   background: linear-gradient(
@@ -1454,7 +1453,7 @@ html[data-theme='light'] .profile-device-dialog-input {
   pointer-events: none;
 }
 
-/* 无框开关：软填充切角轨道 + 切角滑块；滑块仍走 left 弹簧位移，按压回缩 */
+/* 无框开关：软填充切角轨道 + 切角滑块；滑块仍使用 left 弹簧位移，按压回缩 */
 .profile-switch-control :deep(.el-switch__core) {
   border: 0;
   border-radius: 0;
@@ -1606,7 +1605,7 @@ html[data-theme='light'] .profile-device-dialog-input {
   }
 }
 
-/* 面板斜向 clip reveal；终点多留余量，结束时硬阴影不会“跳出来” */
+/* 面板斜向 clip reveal；终点多留余量，结束时硬阴影不会突然露出 */
 @keyframes phx-panel-in {
   from {
     opacity: 0;

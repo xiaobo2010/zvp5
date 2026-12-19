@@ -7,7 +7,6 @@ import type {
   AiAgentUsage
 } from '@/../types/ai'
 import { reactive } from 'vue'
-import type { ChatTurn } from './chatSession'
 
 /**
  * 智能体模式的展示模型。
@@ -25,7 +24,7 @@ import type { ChatTurn } from './chatSession'
  * `tools_nginx`，共 60 条；`platform_help` 走 `TOOL_LABEL_KEYS` 覆盖，不在此列）。
  *
  * 这张表**不是权限判据**（权限在服务端），漏一条的后果只是界面显示「未知工具」；
- * 所以这里宁可列全，也不要靠「名字看着像就通配」——那会把模型编的名字也翻成
+ * 所以这里宁可全部列出，也不按名称相似度做通配——那会把模型编造的名字也翻成
  * 一个看似正常的标签，审计时反而分不清。
  */
 const KNOWN_TOOLS = [
@@ -161,7 +160,7 @@ export function isAgentUnlocked(now: number = Date.now()): boolean {
 /**
  * 记下服务端给的到期时间。
  *
- * 解析不了（空串、垃圾值）就落成未解锁，不拿硬编码的 30 分钟兜底：
+ * 解析失败（空串、非法值）时视为未解锁，不使用硬编码的 30 分钟作为默认值：
  * 窗口长度只认服务端这一个来源。
  */
 export function setAgentUnlockedUntil(iso: string): number | null {
@@ -243,11 +242,11 @@ export interface AgentProposalCard {
   oid: string
   toolName: string
   argsSummary: string
-  /** 结构化预览；后端没给或形状不认识时为 null（退回参数摘要）。 */
+  /** 结构化预览；后端未提供或结构无法识别时为 null（回退到参数摘要）。 */
   preview: AiAgentPreview | null
   /** 确认时是否需要另一位管理员的动态码。 */
   requiresDualAuth: boolean
-  /** 30 分钟双人授权窗口是否已命中（命中时确认不再要码）。 */
+  /** 30 分钟双人授权窗口是否已命中（命中时确认无需再输入动态码）。 */
   dualAuthCached: boolean
   expiresAt: string
   state: AgentProposalState
@@ -256,22 +255,6 @@ export interface AgentProposalCard {
   errorTitle?: string
   errorHint?: string
   requestId?: string | null
-}
-
-/** 对话页的一轮：对话模式只用到基类字段，智能体模式多挂事件与提案。 */
-export type PageTurn = ChatTurn & {
-  mode?: 'chat' | 'agent'
-  events?: AgentEventView[]
-  proposals?: AgentProposalCard[]
-  /** run 的终止原因（触顶/超时），用于顶部提示而非报错。 */
-  stopReason?: AiAgentStopReason | null
-  /** run 的轮数与 token 用量。 */
-  rounds?: number
-  usage?: AiAgentUsage | null
-  /** 回看一次历史 run 的事件。 */
-  replay?: AgentEventView[] | null
-  replayLoading?: boolean
-  replayFailed?: boolean
 }
 
 /** 标签键覆盖：名字翻译不走 `tools.<snake_case>` 通配的那几条。 */
@@ -395,7 +378,7 @@ function readNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-/** 事件数组的防御性收敛：形状不认识的行直接丢弃，不让一条脏数据打挂整页。 */
+/** 事件数组的防御性收敛：形状无法识别的行直接丢弃，避免单条异常数据导致整页渲染失败。 */
 export function normalizeEventViews(raw: unknown): AgentEventView[] {
   if (!Array.isArray(raw)) {
     return []
@@ -423,7 +406,7 @@ export function normalizeEventViews(raw: unknown): AgentEventView[] {
  * 预览归一化。
  *
  * 后端按 kind 给出结构化预览；形状不认识（后端加了新 kind）或必填字段缺失
- * 的一律丢弃（返回 null），让界面退回参数摘要，而不是渲染半截数据。
+ * 的一律丢弃（返回 null），让界面退回参数摘要，而不是渲染不完整数据。
  */
 export function normalizePreview(raw: unknown): AiAgentPreview | null {
   const record = readRecord(raw)
@@ -603,32 +586,6 @@ export function previewTitleKey(preview: AiAgentPreview | null): string {
     return 'ai.agent.preview.none'
   }
   return `ai.agent.preview.${preview.kind}`
-}
-
-/** 预览作用对象（路径 / 表名 / 主机）：给标题旁的一行摘要用。 */
-export function previewTarget(preview: AiAgentPreview | null): string {
-  if (!preview) {
-    return ''
-  }
-  switch (preview.kind) {
-    case 'diff':
-    case 'new_file':
-    case 'mkdir':
-    case 'delete':
-    case 'chmod':
-      return preview.path
-    case 'rename':
-      return preview.from
-    case 'row_insert':
-    case 'row_update':
-    case 'row_delete':
-      return preview.table
-    case 'sql':
-    case 'command':
-      return preview.target
-    default:
-      return ''
-  }
 }
 
 /** diff 的行分类：新增 / 删除 / 上下文 / 块头。 */

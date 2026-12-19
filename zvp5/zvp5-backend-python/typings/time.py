@@ -7,7 +7,6 @@ from config import (
     ON_TO_OFF_RATE,
     BASE_ON_CAMPUS, BASE_SOCIAL_PRACTICE,
 )
-from typings.activity import ActivityMode
 
 
 class UserActivityTime(BaseModel):
@@ -22,10 +21,6 @@ class UserActivityTime(BaseModel):
     @property
     def total(self) -> float:
         return self.on_campus_raw + self.off_campus_raw + self.social_practice
-
-    @property
-    def total_effective(self) -> float:
-        return self.on_campus + self.off_campus + self.social_practice
 
     @property
     def diff(self) -> float:
@@ -49,10 +44,3 @@ class UserActivityTime(BaseModel):
             max((self.on_campus_raw - BASE_ON_CAMPUS), 0) * ON_TO_OFF_RATE,
             MAX_EXCEED_DISCOUNT,
         )
-
-
-class UserTimeStat(BaseModel):
-    _id: str
-    user: str  # ObjectId
-    time: UserActivityTime
-    origins: tuple[str, ActivityMode, float]

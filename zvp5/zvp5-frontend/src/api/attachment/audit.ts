@@ -6,7 +6,7 @@
  * 逐行坐标与 FILE_EVENTS 时间线。
  *
  * 裁决与删除都是留痕动作，调用方拿到失败必须显式提示——这里统一把后端的
- * error 信封转成抛错，不静默吞掉。
+ * error 信封转成抛错，不静默忽略。
  */
 import axios from '@/plugins/axios'
 import type {
@@ -135,7 +135,7 @@ export async function getAttachmentAudit(oid: string): Promise<AttachmentAuditDe
 /** 裁决附件：通过（verified）或驳回（rejected），可附备注。
  *
  * ``verificationToken`` 是密码再认证签发的 5 分钟短令牌（``purpose=verify``），
- * 后端只认 body 里的 ``verification_token``；塞进 Authorization 会被当成登录态。
+ * 后端只认 body 里的 ``verification_token``；放进 Authorization 会被当成登录态。
  */
 export async function decideAttachment(
   oid: string,

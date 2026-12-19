@@ -36,7 +36,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: pushSpy })
 }))
 
-// 真实中文 locale 当翻译器：断言写人话文案，才能证明弹窗与报错确实落到中文。
+// 真实中文 locale 当翻译器：断言使用可读文案，才能证明弹窗与报错确实落到中文。
 vi.mock('vue-i18n', async () => {
   const { zhCN } = await import('@/i18n/locales/manage')
   const messages: Record<string, unknown> = { manage: zhCN }

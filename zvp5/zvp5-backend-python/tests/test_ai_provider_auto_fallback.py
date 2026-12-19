@@ -348,7 +348,7 @@ def _chat_client() -> TestClient:
 async def test_agent_auto_mode_preferred_provider_in_cooldown_falls_back_with_bare_model(
     env, monkeypatch
 ) -> None:
-    """agent 自动模式下首选渠道冷却时，自动落到同裸名的另一渠道，且发给上游的是裸模型名。"""
+    """agent 自动模式下首选渠道冷却时，自动回退到同一无前缀模型名的另一渠道，且发给上游的是无前缀模型名。"""
     env.conv.seed("siliconflow/gpt-4o-mini")
     for _ in range(routing.FAILURE_THRESHOLD):
         await routing.mark_failure(f"shared:{'a' * 24}")
@@ -387,7 +387,7 @@ async def test_agent_auto_mode_preferred_provider_in_cooldown_falls_back_with_ba
 async def test_agent_auto_mode_retries_other_provider_on_transient_failure(
     env, monkeypatch, error_code: str
 ) -> None:
-    """agent 自动模式下 qualified 模型遇到 502/429/超时 时，自动故障转移到同裸名备选渠道。"""
+    """agent 自动模式下 qualified 模型遇到 502/429/超时 时，自动故障转移到同一无前缀模型名的备选渠道。"""
     seen: list[tuple[str, str]] = []
 
     async def _fake_chat(payload: dict, entry: dict, api_key: str) -> dict:
@@ -492,7 +492,7 @@ async def test_agent_explicit_provider_does_not_cross_provider(env, monkeypatch)
 async def test_p12_qualified_seed_switch_provider_e2e_and_locked_to_target(
     env, monkeypatch
 ) -> None:
-    """会话 model=siliconflow/gpt-4o-mini 时显式切 provider=openai：按裸名重解析并锁定 openai。"""
+    """会话 model=siliconflow/gpt-4o-mini 时显式切 provider=openai：按无前缀模型名重新解析并锁定 openai。"""
     env.conv.seed("siliconflow/gpt-4o-mini")
     seen: list[tuple[str, str]] = []
 
@@ -539,7 +539,7 @@ async def test_p12_qualified_seed_switch_provider_e2e_and_locked_to_target(
 async def test_p12_resolve_run_model_handles_slash_bare_name_and_rejects_empty_bare_name(
     env,
 ) -> None:
-    """含斜杠的裸模型名可跨 provider 重解析；bare name 为空或目标无该模型时明确报错。"""
+    """含斜杠的无前缀模型名可跨 provider 重解析；bare name 为空或目标无该模型时明确报错。"""
     chosen, candidates, requested = await executor._resolve_run_model(
         user_oid=ADMIN_OID,
         roles=["admin"],

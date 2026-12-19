@@ -83,7 +83,7 @@ const CONTENT_BYTE_MAX = 4000
  * `services/changelog_notifications.py: SYSTEM_AUTHOR_OID`）。
  *
  * 新后端会在每条通知上返回 `source_ref`（非空即自动生成），这是首选判据；
- * 但生产后端可能还是旧版本、暂时不返回该字段，此时用哨兵 oid 兜底识别，
+ * 但生产后端可能还是旧版本、暂时不返回该字段，此时用哨兵 oid 作为后备识别，
  * 避免「等后端上线才生效」的空窗。人工通知不可能用这个全零 oid。
  */
 const SYSTEM_AUTHOR_ID = '000000000000000000000000'
@@ -177,7 +177,7 @@ async function loadNotifications() {
   try {
     const data = await listAll()
     // 版本 CHANGELOG 自动生成的公告不在本表展示：每发一版都会多一条，把真正
-    // 人工发送的公告挤下去；版本记录在同屏下方单独呈现，这里再列一遍只会
+    // 人工发送的公告位置被挤占；版本记录在同屏下方单独呈现，这里再列一遍只会
     // 增加管理成本。服务端仍保留这些行（可停用/回滚），只是不混进人工列表。
     rows.value = data.notifications.filter((item) => !isGeneratedNotice(item))
     loadFailed.value = false

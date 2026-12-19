@@ -79,7 +79,7 @@ def _get_indicators_stmt():
 
 def _delete_indicators_stmt():
     # ``NO_PARALLEL`` 是正确性不是调优：ADB 会话带 ``pdml_enabled=YES``，这条
-    # 全表 DELETE 会被自动并行，随后同一事务里的 INSERT 撞 ``ORA-12838``。
+    # 全表 DELETE 会被自动并行，随后同一事务里的 INSERT 触发 ``ORA-12838``。
     # 同款修法见 :mod:`db.repos.oracle.temp_passwords`。
     return delete(indicators_tbl).prefix_with("/*+ NO_PARALLEL */", dialect="oracle")
 

@@ -102,7 +102,7 @@ def test_purpose_does_not_use_like() -> None:
 def test_time_bounds_are_closed_interval() -> None:
     where = _where(_page(since=START, until=END))
 
-    # Oracle 方言把 datetime 渲染成 TO_DATE(...)（仍是裸列比较）。
+    # Oracle 方言把 datetime 渲染成 TO_DATE(...)（仍是直接列比较）。
     assert (
         "ai_prompt_audit.created_at >= TO_DATE('2026-10-01 00:00:00'" in where
     )
@@ -171,7 +171,7 @@ def test_filters_combine_into_one_where_clause() -> None:
     assert f"ai_prompt_audit.user_oid = '{USER_OID}'" in where
     assert "ai_prompt_audit.purpose = 'agent'" in where
     assert "DBMS_LOB.INSTR(ai_prompt_audit.prompt_text, '运动会') > 0" in where
-    # Oracle 方言把 datetime 渲染成 TO_DATE(...)（仍是裸列比较）。
+    # Oracle 方言把 datetime 渲染成 TO_DATE(...)（仍是直接列比较）。
     assert (
         "ai_prompt_audit.created_at >= TO_DATE('2026-10-01 00:00:00'" in where
     )
@@ -214,7 +214,7 @@ def test_page_orders_newest_first_and_paginates() -> None:
 
 
 def test_created_at_range_is_index_friendly() -> None:
-    """``created_at >= / <=`` 是裸列比较（没有包函数），可走 ``(created_at)`` 索引。"""
+    """``created_at >= / <=`` 是直接列比较（没有包函数），可走 ``(created_at)`` 索引。"""
     where = _where(_page(since=START, until=END))
 
     assert "TO_CHAR" not in where.upper()

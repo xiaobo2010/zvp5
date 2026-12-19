@@ -1,13 +1,13 @@
 """``POST /api/system/ssh/suggest``：AI 起草 SSH 命令（生成 ≠ 执行）。
 
-不连库、不出网、不建 SSH：AI 组件在 ``services.ai`` 命名空间打桩，用户库与
-``ZVMSLog`` 在路由命名空间打桩。两组断言：
+不连库、不出网、不建 SSH：AI 组件在 ``services.ai`` 命名空间使用测试桩，用户库与
+``ZVMSLog`` 在路由命名空间使用测试桩。两组断言：
 
 * 错误码与计费口径必须和 ``/api/ai/v1/chat/completions`` 一致（404/429/504/400）；
 * 这个端点**从不执行**：``ssh_exec.run_once``、``SshSession.open``、``issue_ticket``
   一次都不能被调用（fixture 退出时统一复核）。
 
-跑法：``.venv/bin/python -m pytest tests/test_system_ssh_suggest.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_system_ssh_suggest.py -q``
 """
 
 from __future__ import annotations
@@ -180,7 +180,7 @@ def env(monkeypatch, quiet_ai_governance):
 
     monkeypatch.setattr(providers, "chat_completion", chat_completion)
 
-    # 两条执行原语都换成「一碰就炸」的记录器：本端点必须一条都碰不到。
+    # 两条执行原语都替换为「调用即抛异常」的记录器：本端点必须一次都不调用。
     async def _open(cls, *args, **kwargs):
         shell_calls.append("SshSession.open")
         raise AssertionError("suggest 不得打开 SSH 会话")
@@ -284,7 +284,7 @@ def test_suggest_returns_command_explanation_model(env):
     data = body["data"]
     assert data["command"] == GOOD_COMMAND
     assert data["explanation"] == "查看服务状态"
-    # 对外回显的是合格 ID（provider/model），不再是裸名。
+    # 对外回显的是合格 ID（provider/model），不再是无前缀模型名。
     assert data["model"] == "team/gpt-x"
     assert isinstance(data["request_id"], str) and len(data["request_id"]) == 32
 
@@ -294,7 +294,7 @@ def test_suggest_uses_server_side_system_prompt(env):
     _post(env, context="caddy 在 docker 里，宿主是 ubuntu 22.04")
 
     payload = env.upstream[0]["payload"]
-    # 上游请求体只要裸模型名：合格 ID 是网关自己的命名空间。
+    # 上游请求体只接受无前缀模型名：合格 ID 是网关自己的命名空间。
     assert payload["model"] == "gpt-x"
     assert payload["stream"] is False
     assert payload["messages"][0] == {
@@ -310,7 +310,7 @@ def test_suggest_accepts_explicit_model(env):
     response = _post(env, model="gpt-y")
 
     assert response.status_code == 200
-    # 传裸名也接受（唯一命中），回显统一升格成合格 ID。
+    # 传无前缀模型名也接受（唯一命中），回显统一转换为合格 ID。
     assert response.json()["data"]["model"] == "team/gpt-y"
 
 
@@ -339,7 +339,7 @@ def test_suggest_translates_thinking_to_a_switch_for_zhipu(env):
 
 
 def test_suggest_without_thinking_sends_no_field(env):
-    """空 = 上游默认：不给模型塞一个它可能不认识的字段。"""
+    """空 = 上游默认：不给模型传入它可能不认识的字段。"""
     _post(env)
 
     payload = env.upstream[0]["payload"]
@@ -416,7 +416,7 @@ def test_suggest_strips_markdown_fence(env):
 
 
 def test_suggest_flattens_multiline_command(env):
-    """换行粘进终端 = 隐式回车：模型给多行时压成一行，内容不丢。"""
+    """换行粘进终端 = 隐式回车：模型给多行时压成一行，内容不丢失。"""
     env.script.append(
         _completion("systemctl restart caddy\nsystemctl status caddy")
     )
@@ -447,7 +447,7 @@ def test_suggest_rejects_overlong_command(env):
 
 
 # ---------------------------------------------------------------------------
-# 上游 / 门禁错误
+# 上游 / 校验错误
 # ---------------------------------------------------------------------------
 
 
@@ -457,7 +457,7 @@ def test_suggest_unknown_model_returns_404(env):
     assert response.status_code == 404
     assert response.json()["detail"] == "model_not_found"
     assert env.upstream == []
-    # 门禁拒绝也留流水（同 chat 面），但一次上游都没打。
+    # 校验拒绝也留流水（同 chat 面），但一次上游都没调用。
     (row,) = env.audits
     assert (row["status"], row["error_code"]) == ("rejected", "model_not_found")
 

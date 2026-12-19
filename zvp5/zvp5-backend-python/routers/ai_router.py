@@ -9,7 +9,7 @@
    注册是同一类约束。
 2. re-export 旧的外部引用符号（``_require_admin`` / ``_error_type`` /
    ``_has_ai_access`` / ``AI_FORBIDDEN_MESSAGE`` / ``ai_scene`` / 请求模型等），
-   避免尚未迁移的导入点立刻炸；新代码请直接从 :mod:`routers.ai.common` 或对应
+   避免尚未迁移的导入点立即失败；新代码请直接从 :mod:`routers.ai.common` 或对应
    的端点域模块导入。
 
 两套协议故意并存，不统一错误体：
@@ -17,9 +17,9 @@
 * ``/api/ai/ocr``、``/api/ai/health``、``/api/ai/keys`` 走仓库约定
   ``{"status","code","data"}`` + ``HTTPException``；
 * ``/api/ai/v1/*`` 是 OpenAI 兼容面，错误体必须是 ``{"error":{"message","type","code"}}``，
-  因为客户端是 OpenAI SDK，它不认识 zvp 的 ``detail``，读到别的形状只会抛解析错误。
+  因为客户端是 OpenAI SDK，它不支持 zvp 的 ``detail``，读到别的形状只会抛解析错误。
 
-流式请求**不做 provider 切换**：字节已经吐给客户端了，重放等于把两份答案拼在一起。
+流式请求**不做 provider 切换**：字节已经发送给客户端，重放等于把两份答案拼接在一起。
 """
 
 from __future__ import annotations

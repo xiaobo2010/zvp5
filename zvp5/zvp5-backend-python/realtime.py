@@ -25,7 +25,7 @@ _logger = logging.getLogger(__name__)
 SOCKET_PATH_PREFIX = "/socket.io"
 
 # 握手阶段能看到的 token 来源只有 ``Authorization`` 头。query 传 token 会落进
-# 反代 access log（``?token=...`` 被整行记下），因此一律不认；socket.io 客户端
+# 反向代理 access log（``?token=...`` 被整行记下），因此一律不接受；socket.io 客户端
 # 该走 CONNECT 包的 ``auth`` 载荷（见 connect_token）。
 _server: Any = None
 
@@ -77,11 +77,6 @@ def register_server(server: Any) -> None:
     """登记全局唯一的 ``socketio.AsyncServer``（main 启动时调用一次）。"""
     global _server
     _server = server
-
-
-def get_server() -> Any:
-    """返回已登记的 server；未登记时返回 ``None``（例如只 import 本模块的测试）。"""
-    return _server
 
 
 async def disconnect_all_clients() -> int:

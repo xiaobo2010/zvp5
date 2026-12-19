@@ -94,7 +94,7 @@ export async function listRead(signal?: AbortSignal): Promise<Record<string, num
   // 已读映射是后台轮询的辅助数据：调用方（notificationStore）已有静默降级
   // —— 拉取失败就保留上一次结果。老后端还没有这个端点时会返回 405
   // （`/notifications/{oid}` 只允许 PUT/DELETE），按 60s 节流反复弹通用 toast
-  // 只会干扰用户，所以这里压掉兜底提示。
+  // 只会干扰用户，所以这里抑制默认提示。
   const response = await axios({
     method: 'get',
     url: '/v1/notifications/read',

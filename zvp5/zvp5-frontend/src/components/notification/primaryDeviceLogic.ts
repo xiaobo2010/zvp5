@@ -96,7 +96,7 @@ export function isValidXuehaiId(raw: string): boolean {
   return /^[0-9]{1,32}$/.test(normalizeXuehaiId(raw))
 }
 
-/** 内部代号（AI_HTTP_400 之类）不是人话，展示时换成兜底文案。 */
+/** 内部代号（AI_HTTP_400 之类）不是可读文案，展示时换成默认文案。 */
 function isInternalCode(value: string): boolean {
   return /^AI_[A-Z0-9_]+$/.test(value)
 }
@@ -105,7 +105,7 @@ function isInternalCode(value: string): boolean {
  * 从异常里取出能直接展示的中文提示。
  *
  * 后端 400/403 的 detail 是整句中文，aiRequest 会把它放进 code（此时 message 为空）；
- * 结构化 detail 则把 message 填好。两者都优先透出，只有内部代号才回落兜底文案。
+ * 结构化 detail 则把 message 填好。两者都优先透出，只有内部代号才回落到默认文案。
  */
 export function primaryDeviceErrorMessage(error: unknown, fallback: string): string {
   const message = resolveErrorMessageOr(error, '').trim()

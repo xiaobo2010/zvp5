@@ -3,13 +3,13 @@
 管理员看到的日志里，``user`` 是 oid，光看哈希分不出人。显示名必须在**读路径**
 解析，才同时修好历史数据；写路径继续只落 oid（``performer`` 过滤依赖它）。
 
-这里钉住三件事：
+这里固定三件事：
 
 * LIST 语句必须带 ``users`` 列 ``user_name`` / ``name`` 与 ``user_id`` /
   ``business_id``，并且是 **LEFT OUTER JOIN**：``app_user`` 为空串（未登录
   请求）或指向已删除用户时，行不能消失。
-* ``COUNT`` 语句不 join：总数与显示名无关，多连一张表只是白付代价。
-* ``_log_row`` 把两列透出，缺失时为 ``None``（前端回落「匿名」）。
+* ``COUNT`` 语句不 join：总数与显示名无关，多连一张表只会增加无谓开销。
+* ``_log_row`` 把两列透出，缺失时为 ``None``（前端回退显示「匿名」）。
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def test_count_sql_does_not_join_users():
 
 
 def test_query_filter_stays_on_url_and_data_after_the_join():
-    """``query`` 只匹配 url/data：join 不能顺手把 users.name 也纳入搜索。
+    """``query`` 只匹配 url/data：join 不能同时把 users.name 纳入搜索。
 
     ``REGEXP_LIKE`` 已换成 ``LOWER(col) LIKE ... ESCAPE``：正则引擎不再参与，
     但命中的列范围不变（url + data，大小写不敏感）。

@@ -51,7 +51,7 @@ Row = dict[str, Any]
 
 # 生产 ADB 的会话带 ``pdml_enabled=YES``（``PARALLEL_DEGREE_POLICY=AUTO``）：
 # 这里的 ``DELETE`` 会被自动并行执行，随后同一事务里对**同一张表**的 ``INSERT``
-# 立刻撞 ``ORA-12838``（``cannot read/modify an object after modifying it in
+# 立刻触发 ``ORA-12838``（``cannot read/modify an object after modifying it in
 # parallel``，空表也复现）。所以每个「删完马上插回同表」的 DELETE 都带
 # ``NO_PARALLEL``：这是正确性，不是性能调优。同款修法见
 # :mod:`db.repos.oracle.temp_passwords`。

@@ -1,7 +1,7 @@
 """Web SSH 多目标（单网关 + 服务端目标目录）的离线用例。
 
 网关部署在 API 服务器上，前端只能选目标 id；host/port/user/密钥路径全部来自
-``ZVP5_SSH_TARGETS`` / ``settings.SSH_TARGETS``。本文件钉住四件事：
+``ZVP5_SSH_TARGETS`` / ``settings.SSH_TARGETS``。本文件固定四件事：
 
 * 配置解析：JSON/list、非法 JSON、重复 id、缺省字段、legacy 退化；
 * HTTP 契约：``GET /targets`` 只给 id/label/display，未知 target 400；
@@ -10,7 +10,7 @@
 
 不连真 sshd、不连真库：连接工厂与审计/仓储都换成替身。
 
-跑法：``.venv/bin/python -m pytest tests/test_ssh_targets.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_ssh_targets.py -q``
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def configured(monkeypatch):
 
 @pytest.fixture
 def api(monkeypatch, configured):
-    """最小可用应用：admin 仓储/权限/双人守卫/审计全部打桩。"""
+    """最小可用应用：admin 仓储/权限/双人授权校验/审计全部使用桩。"""
     audits: list[dict] = []
     approve_calls: list[tuple] = []
 

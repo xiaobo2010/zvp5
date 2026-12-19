@@ -6,7 +6,7 @@
  * - 页码轨道可左右拖动：滑块 1:1 跟随手指（不做整数吸附），拖得越快横向拉伸越明显；
  * - 松手时滑块以强回弹弹簧滑到整数页，同时做一次缩放脉冲；
  * - 点击页码 / 上一页 / 下一页 / 跳页，每次都会重新播放弹簧动画与脉冲，
- *   动画由 WAAPI 驱动，不依赖 CSS 过渡状态，所以不会被上一次性状吞掉；
+ *   动画由 WAAPI 驱动，不依赖 CSS 过渡状态，因此不会被上一次动画覆盖；
  * - `prefers-reduced-motion` 时关闭全部弹性。
  *
  * 兼容：对外仍暴露 total / currentPage / pageSize / pageSizes / hideOnSinglePage
@@ -179,7 +179,7 @@ function onPointerDown(event: PointerEvent) {
     return
   }
   const el = thumbRef.value
-  // 手指按下立刻接管滑块，取消还没播完的弹簧，避免和手动定位打架
+  // 手指按下立刻接管滑块，取消还没播完的弹簧，避免与手动定位冲突
   el?.getAnimations().forEach((animation) => animation.cancel())
   if (el) {
     el.style.scale = '1'

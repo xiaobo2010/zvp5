@@ -59,7 +59,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # 等于让一次误调用把 JSON 落进仓库/配置目录，既不安全也不好清。
 #
 # 为什么不是 ``/tmp``：后端 service 开了 ``PrivateTmp=true``，``/tmp`` 是服务私有的
-# 挂载，备份在服务重启后就没了，管理员在宿主机上也看不到——而「删前备份」唯一
+# 挂载，备份在服务重启后就没了，管理员在主机上也看不到——而「删前备份」唯一
 # 的价值就是事后能找回。``data/`` 与进程生命周期无关，且和库、日志同属持久目录。
 BACKUP_ROOT = (REPO_ROOT / "data" / "backups").resolve()
 

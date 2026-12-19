@@ -34,7 +34,7 @@ Row = dict[str, Any]
 _UNKNOWN_CLASS = "未知班级"
 
 # ``list_classes`` 的硬上限：列表接口只做「合并后排序切片」，班级数量本就很小，
-# 但没有上限就等于允许一条 SQL 拉全表。给个明确天花板，超出的部分由分页兜。
+# 但没有上限就等于允许一条 SQL 查询全表。设置明确上限，超出的部分由分页处理。
 _CLASS_LIST_CAP = 1000
 
 # Permission-group membership: Mongo ``{"permissions": {"$in": [...]}}`` matches
@@ -104,7 +104,7 @@ def _list_classes_stmt(query: str, page: int, size: int):
 
 
 def _list_classes_count_stmt(query: str):
-    """越界页补总数用：空页上窗口计数不可观测（同 ``list_page`` 的兜底）。"""
+    """越界页补总数用：空页上窗口计数不可观测（同 ``list_page`` 的后备查询）。"""
     stmt = select(func.count()).select_from(groups_tbl)
     if query:
         stmt = stmt.where(

@@ -984,8 +984,8 @@ async def test_executor_still_proposes_existing_write_tools(env, monkeypatch):
     assert status == "proposed"
     assert created["oid"] == "proposal-1"
     assert seen and seen[0]["tool"].name == "update_member_duration"
-    # 提案路径本就不写工具事件（流水在 proposals 表里），这里顺带把「行为没变」
-    # 钉住：direct 分支才新增事件留痕，既有写工具一个字段都没动。
+    # 提案路径本就不写工具事件（记录在 proposals 表里），这里同时验证「行为未变」
+    # 验证：direct 分支才新增事件记录，既有写工具字段未变。
     assert env.events.rows == []
     assert json.loads(message["content"])["status"] == "proposed"
 

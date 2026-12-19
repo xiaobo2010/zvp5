@@ -194,7 +194,7 @@ function codeBlock() {
   replaceSelection(replacement, cursor)
 }
 
-// AI 写作助手：打开弹窗时把「选中的范围」快照下来。弹窗拿走了焦点，等到用户点
+// AI 写作助手：打开弹窗时把「选中的范围」快照下来。弹窗获得了焦点，等到用户点
 // 「应用」时 textarea 的 selectionStart 已经不可信，只能按快照回写。
 const aiVisible = ref(false)
 const aiSource = ref('')

@@ -37,7 +37,7 @@ function goBack() {
   void router.replace({ path: FALLBACK_ROUTE, query: route.query })
 }
 
-// 进入编辑器时保留 query：activity/session 等参数不能在换页时丢掉。
+// 进入编辑器时保留 query：activity/session 等参数不能在换页时丢失。
 function target(mode: 'create' | 'edit') {
   return { name: 'activity-register-mode', params: { mode }, query: route.query }
 }

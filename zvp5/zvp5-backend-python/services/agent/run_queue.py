@@ -2,21 +2,21 @@
 
 为什么是进程内：部署是单 worker（``config/supervisor.conf`` 没有 ``--workers``），
 ``asyncio`` 本身就是队列；多 worker 需要外部租约，本期明确不做（§0.3）。所以本
-模块的全局状态（泵、信号量、在飞表）就是「当前队列」的唯一真相，与
+模块的全局状态（泵、信号量、运行中任务表）就是「当前队列」的唯一可信状态，与
 ``tasks/retention.py`` 的进程内作业同一范式。
 
-三条不能省的机制：
+三项必要机制：
 
 * **领取是 CAS**：``claim_next`` 在同一个事务里 ``queued → running``（行锁 +
   ``SKIP LOCKED``），两个泵不会领到同一条。
 * **心跳与上游等待解耦**：每 run 一个独立 ticker 刷 ``heartbeat_at``。只在轮边界
   刷的话，单轮最坏能占满整个 run deadline（``executor.run_timeout_seconds()``），
-  watchdog 会把活着的任务判成僵尸（§4.3）。
+  watchdog 会把仍在运行的任务判定为失联（§4.3）。
 * **终态只能 CAS 一次**：``finish`` 回 ``False`` 说明 watchdog 已经把它写成
-  ``interrupted``；这时统计不许再写——「已扣的费」与 run 记录必须对得上。
+  ``interrupted``；这时统计不允许再写入——「已扣费用」与 run 记录必须一致。
 
 `should_stop` 是 **async** 的：executor 侧必须 ``await``。直接 ``if should_stop()``
-拿到的是协程对象（恒真），会让整次 run 在第二轮就停住。
+拿到的是协程对象（恒真），会让整次 run 在第二轮就停止。
 """
 
 from __future__ import annotations
@@ -65,29 +65,29 @@ DEFAULT_MAX_RUNS_PER_USER = 1
 DEFAULT_HEARTBEAT_SECONDS = 30
 DEFAULT_IDLE_SECONDS = 1.0
 # 空闲退避倍率（相对于 ``DEFAULT_IDLE_SECONDS``）：1s → 5s → 30s。
-# 队列常年是空的，空闲时每秒一次 ``claim_next``（一次 SELECT + 一次 CAS UPDATE）
-# 纯属白烧连接与 ADB 往返；但「有活」时必须立刻回到 1s，否则提交后要等半分钟
-# 才开跑——所以 kick / 线程回收唤醒会把退避清零。
+# 队列通常为空，空闲时每秒执行一次 ``claim_next``（一次 SELECT + 一次 CAS UPDATE）
+# 会浪费数据库连接与 ADB 往返；但出现任务时必须立即回到 1s 间隔，否则提交后要等半分钟
+# 才开始执行——因此 kick / 线程回收唤醒会清零退避。
 IDLE_BACKOFF = (1.0, 5.0, 30.0)
 DEFAULT_STALE_SECONDS = 360
 STALE_MARGIN_SECONDS = 60
-# 单次 run 从库里回放的历史消息上限：超长会话该由压缩截断（§5），这里只是兜住
-# 「一次把上万条 CLOB 拉进内存」的病态情形。
+# 单次 run 从库里回放的历史消息上限：超长会话应由压缩截断（§5），这里只是防止
+# 「一次把上万条 CLOB 拉入内存」的极端情况。
 DEFAULT_HISTORY_MESSAGES = 400
 HISTORY_PAGE = 100
 
-# 个人首页的「最近 run」：默认 5 条，最多 10 条。上限写死在这里而不是交给查询串：
-# 首页是一条横幅，没有翻页需求，放开只会让同一份数据被无限次拉取。
+# 个人首页的「最近 run」：默认 5 条，最多 10 条。上限固定在这里而不是交给查询串：
+# 首页仅展示一条列表，没有翻页需求，放开上限只会让同一份数据被无限次拉取。
 RECENT_LIMIT_DEFAULT = 5
 RECENT_LIMIT_MAX = 10
 
 # 工具结果落库长度与模型看到的同长（executor 用 head+tail 截断，错误结果放宽到
-# 16000；这里用同一个上限再做一次 head+tail，避免普通 ``_clip`` 把尾巴/标记切掉）。
+# 16000；这里用同一个上限再做一次 head+tail，避免普通 ``_clip`` 截断尾部/标记）。
 MAX_TOOL_CONTENT_CHARS = executor.MAX_TOOL_ERROR_CHARS
 # ``ai_runs.error_message`` 是 VARCHAR2(500)，超了是 ORA-12899。
 MAX_ERROR_MESSAGE_CHARS = 500
 
-# 管理员 ZVAgent 的图片上传：附件只存 FILES 表，消息里只留 oid；真正转成
+# 管理员 ZVAgent 的图片上传：附件只存 FILES 表，消息里只留 oid；实际转成
 # ``image_url`` 是在执行前一刻（见 ``_expand_agent_images``），所以图片内容永远
 # 不会进 AI_MESSAGES / 审计日志。
 MAX_AGENT_ATTACHMENTS = 4
@@ -110,25 +110,25 @@ RUN_CONFLICT = conversations.RUN_CONFLICT
 INTERRUPTED_CODE = "AI_RUN_INTERRUPTED"
 INTERRUPTED_MESSAGE = "执行进程失去心跳"
 # 显式 provider 的持久化约束（``AI_RUNS.MODEL`` 里的 ``lock:<provider>``，见
-# :mod:`services.agent.run_lock`）读不懂时：run 直接失败，绝不退回自动路由。
+# :mod:`services.agent.run_lock`）无法解析时：run 直接失败，绝不回退到自动路由。
 PROVIDER_LOCK_INVALID_CODE = "AI_RUN_PROVIDER_LOCK_INVALID"
 PROVIDER_LOCK_INVALID_MESSAGE = "provider 锁定信息损坏，已拒绝执行"
-# 幂等重试撞上「同一个 client_msg_id 已产生过另一种 provider 约束」：409，不静默忽略。
+# 幂等重试遇到「同一个 client_msg_id 已产生过另一种 provider 约束」：409，不静默忽略。
 PROVIDER_CONFLICT_CODE = "AI_RUN_PROVIDER_CONFLICT"
 PROVIDER_CONFLICT_MESSAGE = (
     "this client_msg_id already produced a run with a different provider lock"
 )
 # 执行期封禁与 ``util.ban`` 的 detail 同字面量（前端按它分流到「账号封禁」页）；
-# 消息进 ``AI_RUNS.error_message``（VARCHAR2(500)），所以只写一句人话。
+# 消息进 ``AI_RUNS.error_message``（VARCHAR2(500)），因此只写一句可读的中文提示。
 USER_BANNED_CODE = "USER_BANNED"
 USER_BANNED_MESSAGE = "该账号当前处于封禁状态，本次任务已中止。"
 
 # ---------------------------------------------------------------------------
 # 进程内状态
 #
-# ``_pump_task`` 是唯一的泵；``_in_flight`` 给 watchdog 用（本地心跳时间戳是它
-# 自己的事实，不读库：watchdog 要判「这个协程还活着吗」，而库里的 heartbeat_at
-# 正是它自己刷的，读库只会得到「我刚写过」的答案）。
+# ``_pump_task`` 是唯一的泵；``_in_flight`` 供 watchdog 使用（本地心跳时间戳反映
+# 协程自身状态，不读库：watchdog 要判断「这个协程是否仍在运行」，而库里的 heartbeat_at
+# 正是该协程自己刷新的，读库只能得到刚刚写入的值）。
 # ---------------------------------------------------------------------------
 _pump_task: "asyncio.Task | None" = None
 _semaphore: "asyncio.Semaphore | None" = None
@@ -138,7 +138,7 @@ _in_flight: dict[str, dict] = {}
 
 
 # ---------------------------------------------------------------------------
-# 配置读取（非法值一律回落默认，绝不把部署配置错误变成启动失败）
+# 配置读取（非法值一律回退到默认值，避免部署配置错误导致启动失败）
 # ---------------------------------------------------------------------------
 
 def _positive_int(name: str, default: int) -> int:
@@ -160,8 +160,8 @@ def concurrency() -> int:
 def max_runs_per_user() -> int:
     """单用户活跃 run 上限（``AI_RUN_MAX_PER_USER``，默认 1）。
 
-    入队时的第一道闸；真正的裁决者是 ``uq_ai_runs_active_owner`` 这个函数唯一
-    索引（活跃行不计 NULL），两者冲突时以数据库为准（ORA-00001 → 409）。
+    入队时的第一道校验；最终裁决由 ``uq_ai_runs_active_owner`` 这个函数唯一
+    索引决定（活跃行不计 NULL），两者冲突时以数据库为准（ORA-00001 → 409）。
     """
     return _positive_int("AI_RUN_MAX_PER_USER", DEFAULT_MAX_RUNS_PER_USER)
 
@@ -172,10 +172,10 @@ def heartbeat_seconds() -> float:
 
 
 def stale_seconds() -> int:
-    """判僵尸的阈值：``max(360, run_timeout + 60)`` 是**下限**。
+    """判定失联的阈值：``max(360, run_timeout + 60)`` 是**下限**。
 
-    阈值必须大于单次上游调用的最坏耗时，否则正常的长轮次会被误杀；配得比下限还
-    小的一律抬回下限（§4.3 的硬约束）。
+    阈值必须大于单次上游调用的最坏耗时，否则正常的长轮次会被误判；配置值低于下限时
+    一律提升到下限（§4.3 的硬约束）。
     """
     floor = max(
         DEFAULT_STALE_SECONDS, executor.run_timeout_seconds() + STALE_MARGIN_SECONDS
@@ -196,7 +196,7 @@ def _messages() -> Any:
 
 
 def _conversations() -> Any:
-    """会话行（压缩水位只用 ``set_summary`` 这一个写入口）。"""
+    """会话行（压缩水位只使用 ``set_summary`` 这一个写入口）。"""
     return backends.get_ai_conversations_repo()
 
 
@@ -227,12 +227,12 @@ def _clip(text: object, limit: int) -> str | None:
 
 
 def run_view(row: Mapping[str, Any]) -> dict:
-    """run 视图（§3.2）。计数列 NULL 表示「还没有结果」，展示成 0 而不是 ``—``：
-    前端拿它画进度，缺字段比 0 更容易让页面崩。
+    """run 视图（§3.2）。计数列 NULL 表示「尚无结果」，展示为 0 而非 ``—``：
+    前端用它绘制进度，缺少字段比返回 0 更容易导致页面异常。
 
-    ``model`` / ``requested_provider`` 的真相分两层：显式 provider 的约束编码在
+    ``model`` / ``requested_provider`` 的实际来源分为两层：显式 provider 的约束编码在
     ``AI_RUNS.MODEL`` 里（:mod:`services.agent.run_lock`，跨重启有效），进程内
-    ``run_cache`` 只是快路径与「实际命中」。所以锁标记优先，且**绝不**把
+    ``run_cache`` 只是快速路径与「实际命中」记录。所以锁标记优先，且**绝不**把
     ``lock:<provider>`` 当模型名发给前端。
     """
     oid = str(row.get("_id") or "")
@@ -242,7 +242,7 @@ def run_view(row: Mapping[str, Any]) -> dict:
     if lock.provider is not None:
         requested_provider = lock.provider
     elif lock.corrupt:
-        # 标记损坏时 run 已按 fail-closed 失败；不要用内存值假装「请求方已知」，
+        # 标记损坏时 run 已按 fail-closed 失败；不要用内存值误标为「请求方已知」，
         # 否则一个坏标记会同时显示「锁定未知」和「请求了某家」。
         requested_provider = None
     elif "requested_provider" in meta:
@@ -278,7 +278,7 @@ def run_view(row: Mapping[str, Any]) -> dict:
 # ---------------------------------------------------------------------------
 
 def is_admin(user: Mapping[str, Any] | dict) -> bool:
-    """管理员天然旁路内容审核（不再有「无限制模式」开关）。"""
+    """管理员默认跳过内容审核（不再有「无限制模式」开关）。"""
     per = (user or {}).get("per")
     if not isinstance(per, (list, tuple, set, frozenset)):
         return False
@@ -294,14 +294,14 @@ async def _reject_unsafe(
     unavailable: bool = False,
     audit_oid: str | None = None,
 ) -> None:
-    """内容审核拒绝：判定成立时先记违规+警告+首档封号，再抛 422。
+    """内容审核拒绝：判定成立时先记录违规、警告和首档封号，再抛出 422。
 
     对外只有一个错误码与一句固定文案：不区分警告/封禁，也不解释处罚梯度。
     ``unavailable`` 是「判定没跑起来」——只拒绝本次回答，不写任何证据。
 
-    ``audit_oid`` 是留存行（``AI_PROMPT_AUDIT``）的句柄：被拒的问题同样要标
-    ``REFUSED=1``，发了警告再标 ``WARNED=1``——否则「他被拒过几次」只能靠猜
-    错误码去对时间。
+    ``audit_oid`` 是留存行（``AI_PROMPT_AUDIT``）的标识：被拒的问题同样要标
+    ``REFUSED=1``，发出警告再标 ``WARNED=1``——否则「该用户被拒过几次」只能通过
+    比对错误码与时间来推断。
     """
     warned = False
     if not unavailable:
@@ -314,9 +314,9 @@ async def _reject_unsafe(
             )
             warned = bool((outcome or {}).get("warned"))
             if (outcome or {}).get("banned"):
-                # 刚落的封禁必须立刻对执行期可见（should_stop 的缓存不能等 TTL）。
+                # 刚写入的封禁必须立即对执行期可见（should_stop 的缓存不能等待 TTL）。
                 ban_state.invalidate(str(user.get("id") or ""))
-        except Exception:  # noqa: BLE001 - 证据入库失败不该把拒绝变成 500
+        except Exception:  # noqa: BLE001 - 证据入库失败不应将拒绝响应变成 500
             _logger.exception("AI 安全认证违规入库失败（本次仍然拒绝）")
     await prompt_audit.record_outcome(
         audit_oid, refused=True, warned=True if warned else None
@@ -424,7 +424,7 @@ async def _load_agent_image(user: Mapping[str, Any], oid: str) -> str | None:
             return None
         encoded = base64.b64encode(bytes(content)).decode("ascii")
         return f"data:{mime};base64,{encoded}"
-    except Exception:  # noqa: BLE001 - 图片是增强项，读失败按缺图处理
+    except Exception:  # noqa: BLE001 - 图片是可选增强项，读取失败按缺图处理
         _logger.warning("agent image load failed for %s", oid, exc_info=True)
         return None
 
@@ -434,8 +434,8 @@ async def _expand_agent_images(
 ) -> list[dict]:
     """把「最后一条 user 消息」里的附件 part 换成 ``image_url``。
 
-    历史轮次的图片不重发（base64 会让每一轮都重复计费），统一降级成占位文本；
-    当前轮的图片按总体积上限注入，超限的也降级成占位。
+    历史轮次的图片不重发（base64 会让每一轮都重复计费），统一降级为占位文本；
+    当前轮的图片按总体积上限注入，超限的也降级为占位文本。
     """
     if not any(isinstance(m.get("content"), list) for m in messages):
         return messages
@@ -475,13 +475,13 @@ async def _expand_agent_images(
 def _persisted_model(*, model: str | None, provider: str | None) -> str | None:
     """写进 ``AI_RUNS.MODEL`` 的值：显式 provider → 锁标记，其余保持原表达式。
 
-    自动 run 这里一个字节都不改（仍然是「本次提交的模型记录」，可以为 NULL）。
-    显式 provider 则必须落库：解锁内存之后（重启续跑 / LRU 淘汰），这一列是
+    自动 run 这里不做任何修改（仍然是「本次提交的模型记录」，可以为 NULL）。
+    显式 provider 则必须落库：内存状态释放后（重启续跑 / LRU 淘汰），这一列是
     唯一还能证明「用户要求只跑这一家」的地方。
 
     唯一的例外是**保留前缀**：自动路径的模型名来自用户（定时任务里甚至可以是
-    裸文本），字面写成 ``lock:openai`` 落库后会被误当成显式锁。这类名字只丢
-    「记录」，不丢执行——该列本来就不参与选路，所以不写它比拒绝提交更符合
+    裸文本），字面写成 ``lock:openai`` 落库后会被误当成显式锁。这类名字只丢弃
+    「记录」，不影响执行——该列本来就不参与选路，因此不写它比拒绝提交更符合
     「自动 run 行为不变」。
     """
     if provider is not None:
@@ -489,10 +489,10 @@ def _persisted_model(*, model: str | None, provider: str | None) -> str | None:
             return run_lock.encode(provider)
         except ValueError as exc:
             # 目录里的名字不合规范 charset（只可能来自历史数据）：明确拒绝，
-            # 绝不能「编码不了就退回自动」——那等于把硬约束悄悄降级。
+            # 绝不能「无法编码就退回自动路由」——那会使硬性约束静默降级。
             raise AgentError("provider_not_found", str(exc), 404) from None
     if model and run_lock.is_reserved(model):
-        # 不写标记，也不猜「用户本意」：执行仍走会话/覆盖模型，只是不留这条记录。
+        # 不写标记，也不推断用户意图：执行仍走会话/覆盖模型，只是不留这条记录。
         _logger.warning(
             "ai run model %r collides with the provider lock prefix, record dropped",
             str(model).strip(),
@@ -509,7 +509,7 @@ def _provider_conflict(existing: "run_lock.LockMark", requested: str | None) -> 
     + 原锁 X + 本次未传 → 相容且保留 X（客户端重试漏传字段是常态）;
     + 原锁 X + 本次 Y    → 冲突。
 
-    损坏的标记同样按冲突处理：「读不懂的约束」不能被静默忽略或改写。
+    损坏的标记同样按冲突处理：「无法解析的约束」不能被静默忽略或改写。
     """
     if existing.corrupt:
         return True
@@ -534,21 +534,21 @@ async def submit(
 ) -> dict:
     """把一条用户消息 + 一个 ``queued`` run 原子落库。
 
-    调用方负责紧跟着 ``await kick()``——这里刻意不 kick：提交是纯数据操作，起泵
-    是编排决定（也让「只入队不执行」的测试不必收拾一个跑着的协程）。
+    调用方负责紧跟着 ``await kick()``——这里刻意不 kick：提交是纯数据操作，启动泵
+    是编排决策（也让「只入队不执行」的测试无需清理运行中的协程）。
 
     幂等：带 ``client_msg_id`` 时**不做**活跃 run 预检，直接交给仓储。预检会把
     「客户端重试同一个键」也判成冲突，而 ``insert_queued`` 能区分这两种冲突
-    （撞幂等键 → 返回已有 run；撞活跃唯一索引 → :class:`ActiveRunConflict`）。
+    （触发幂等键 → 返回已有 run；触发活跃唯一索引 → :class:`ActiveRunConflict`）。
 
-    ``model`` 只是**记录**（写进 ``AI_RUNS.model`` 备查）：实际执行用的模型一律
-    取 ``conversation.model``（R2）。``conversation`` 是调用方刚读过的那一行——
-    传进来就省掉一次同为「会话 + 归属」的查询，不传则自己查（语义完全一样）。
+    ``model`` 只是**记录**（写进 ``AI_RUNS.model`` 备查）：实际执行使用的模型一律
+    取自 ``conversation.model``（R2）。``conversation`` 是调用方刚读取的那一行——
+    传入可省去一次「会话 + 归属」查询，不传则自行查询（语义完全一样）。
 
     显式 ``provider`` 例外：它不能只靠内存（``_OVERRIDES`` / ``run_cache``），
-    否则进程重启后 queued 的 run 续跑、或 run_cache 被 LRU 淘汰时，约束就没了，
-    run 会退回自动路由。所以这一列被借去放 :func:`run_lock.encode` 的锁标记
-    ``lock:<provider>``——零 DDL，跨重启有效；``model`` / ``client_msg_id`` 等
+    否则进程重启后 queued 的 run 续跑、或 run_cache 被 LRU 淘汰时，约束会丢失，
+    run 会回退到自动路由。因此该列用于存放 :func:`run_lock.encode` 的锁标记
+    ``lock:<provider>``——无需 DDL，跨重启有效；``model`` / ``client_msg_id`` 等
     其余语义不变。
 
     ``reference`` 是只读场景的参考内容（已脱敏）：**不落消息表**，只在进程内随
@@ -565,7 +565,7 @@ async def submit(
             user=user, oid=str(conversation_oid)
         )
     if str(conversation.get("mode")) != "agent":
-        # 往 chat 会话提交后台任务等于把同步 SSE 的产物换成任务流：语义不同，
+        # 向 chat 会话提交后台任务会将同步 SSE 响应改为任务流：语义不同，
         # 必须拒绝（§3.4）。
         raise AgentError(
             conversations.MODE_MISMATCH,
@@ -627,9 +627,9 @@ async def submit(
             raise AgentError(exc.code, exc.message, exc.status_code) from None
         canonical_provider = route.requested_provider
         if canonical_provider is None:
-            # 不变式：显式请求必须解析出规范名。为空说明选路层把锁丢了（未来重构
-            # 最典型的事故）。宁可 500，也不能静默入队一个「看起来显式、实际
-            # 自动」的 run——那正好是本次持久化修复要消灭的语义。
+            # 不变式：显式请求必须解析出规范名。为空说明选路层丢失了锁信息（未来重构
+            # 最典型的事故）。宁可返回 500，也不能静默入队一个「看起来显式、实际
+            # 自动」的 run——那正是本次持久化修复要消除的语义。
             _logger.error(
                 "explicit provider %r was not canonicalized by routing", requested_provider
             )
@@ -641,19 +641,19 @@ async def submit(
 
     image_oids = await _validate_agent_attachments(user, attachment_oids)
 
-    # 密码门在审核之前：没有解锁的人连「被审核的机会」都不该有——否则审核命中
-    # 会把一次未授权的探测写进违规证据里，处罚依据就不干净了。
+    # 密码校验在内容审核之前：未解锁的用户不应有机会进入审核流程，否则审核命中
+    # 会把一次未授权的探测写入违规证据，影响处罚依据的准确性。
     # **只读场景豁免**（oracle 条件）：只读场景（终端 / 文件编辑 / 义工分析 /
-    # 活动分析）只声明读工具，风险面与「能改数据」的普通 agent 不同；再要一次
-    # 密码只是让「看一眼日志」多一步，挡不住任何真实风险。
+    # 活动分析）只声明读工具，风险面与「能修改数据」的普通 agent 不同；再要求一次
+    # 密码只会让「查看日志」多一步操作，无法阻挡任何真实风险。
     #
-    # 豁免判据用 :func:`services.ai.conversations.scene_allows` 而不是写死
-    # ``is_admin``：场景的准入角色是 ``SCENE_MIN_ROLES`` 一个地方的事，密码门跟着
-    # 同一张表走，「谁进得了场景」与「谁免密码」才不会漂移——写死 admin 时
-    # ``activity`` 对 ``department`` 放开，部门提交照样 422，路由层放行变成空话。
-    # 判据仍然是「**只读场景** 且 **该场景允许的角色**」：非只读场景一律要解锁，
-    # 未知场景 ``scene_allows`` fail-closed，拼错不会变成跳过门禁。
-    # 条件写死在这里，不开放成参数——那等于给调用方一个「跳过门禁」的开关。
+    # 豁免判据使用 :func:`services.ai.conversations.scene_allows` 而非固定为
+    # ``is_admin``：场景的准入角色集中定义在 ``SCENE_MIN_ROLES``，密码校验沿用
+    # 同一张表，「谁能进入场景」与「谁免密码」才能保持一致——若固定为 admin，即使
+    # ``activity`` 对 ``department`` 放开，部门提交仍会返回 422，路由层放行不会生效。
+    # 判据仍然是「**只读场景** 且 **该场景允许的角色**」：非只读场景一律需要解锁，
+    # 未知场景 ``scene_allows`` fail-closed，拼写错误不会变成跳过校验。
+    # 条件固定在此处，不开放为参数——否则等于向调用方提供「跳过校验」的开关。
     scene = conversation.get("scene")
     if not (
         conversations.is_readonly_scene(scene)
@@ -666,13 +666,13 @@ async def submit(
                 422,
             )
 
-    # 管理员天然旁路审核（不再是「无限制模式」开关）：审核分支根本不进入，也就
-    # 没有「跳过了审核」这条记录——正常的管理员 run 只留 executor 每轮的审计行
-    # （``roles_snapshot`` 带 admin，事后仍能区分是谁提的）。
+    # 管理员默认跳过审核（不再有「无限制模式」开关）：不会进入审核分支，也就
+    # 没有「跳过了审核」这条记录——正常的管理员 run 只保留 executor 每轮的审计行
+    # （``roles_snapshot`` 带 admin，事后仍能区分提交者）。
     #
-    # 内容安全**只有一道判据**：:func:`services.ai.safety_guard.screen`——用当前
-    # 会话的模型在入队前判一次「是否属于平台事务」，无关即拒绝并走首档封号。规则
-    # 词表不再参与门禁（词表本体保留在 :mod:`services.ai.moderation` 备查）。
+    # 内容安全**只有一类判据**：:func:`services.ai.safety_guard.screen`——使用当前
+    # 会话的模型在入队前判定一次「是否属于平台事务」，无关即拒绝并执行首档封号。规则
+    # 词表不再参与拦截（词表本身保留在 :mod:`services.ai.moderation` 备查）。
     if not is_admin(user):
         verdict = await safety_guard.screen(
             user,
@@ -680,7 +680,7 @@ async def submit(
             model_hint=(str(model).strip() or None) if model else conversation.get("model"),
         )
         if not verdict.allowed:
-            # 被拒原文不留就永远查不到「他到底说了什么」；留存仍受
+            # 被拒原文不留就永远查不到「用户实际说了什么」；留存仍受
             # ``ai.prompt_capture_roles`` 白名单约束（capture 内部判断）。
             audit_oid = await prompt_audit.capture(
                 user=dict(user),
@@ -696,8 +696,8 @@ async def submit(
                 audit_oid=audit_oid,
             )
     if client_msg_id is None:
-        # 第一道闸：应用层先看着像冲突就回 409（省一次必然失败的插入）。第二道是
-        # 数据库的函数唯一索引，两道都要有。
+        # 第一道校验：应用层发现明显冲突就先返回 409（省去必然失败的插入）。第二道是
+        # 数据库的函数唯一索引，两道都需要。
         active = await _runs().list_active(owner_oid)
         for row in active:
             if str(row.get("conversation_oid")) == str(conversation_oid):
@@ -709,8 +709,8 @@ async def submit(
 
     persisted_model = _persisted_model(model=model, provider=canonical_provider)
     run_id = uuid4().hex
-    # 覆盖先登记、后插入：行可见之后泵随时可能 `claim_next` 到它。这只是快路径
-    # （同进程内少读一次库）；唯一真相是即将写进 AI_RUNS.MODEL 的锁标记。
+    # 覆盖信息先登记、后插入：行可见之后泵随时可能 `claim_next` 到它。这只是快速路径
+    # （同进程内少读一次库）；最终依据是即将写入 AI_RUNS.MODEL 的锁标记。
     _remember_override(
         run_id,
         model=(overrides or {}).get("model"),
@@ -730,7 +730,7 @@ async def submit(
             model=persisted_model,
         )
     except ActiveRunConflict as exc:
-        # 没入队就没有 run 能消费这份覆盖：留着会污染同一会话的下一次 run。
+        # 未入队就没有 run 会消费这份覆盖：保留会污染同一会话的下一次 run。
         _OVERRIDES.pop(run_id, None)
         run_cache.clear_provider_meta(run_id)
         raise AgentError(
@@ -749,8 +749,8 @@ async def submit(
         run_cache.clear_provider_meta(run_id)
         raise
 
-    # 首条用户消息定标题（§2.1）。只在「还没有标题」时写一次：之后改名是用户的
-    # 事，重试或第二条消息都不该把标题改回去。
+    # 首条用户消息确定标题（§2.1）。只在「还没有标题」时写一次：后续改名由用户
+    # 操作，重试或第二条消息都不应把标题改回去。
     if created and not str(conversation.get("title") or "").strip():
         try:
             await conversations.retitle(
@@ -760,16 +760,16 @@ async def submit(
             _logger.warning("ai conversation title backfill failed")
 
     actual_run_id = str(row.get("_id") or run_id)
-    # 落库后的真相：新建行的锁标记来自本次参数；去重命中时来自**已有**那一行。
+    # 落库后的实际状态：新建行的锁标记来自本次参数；去重命中时来自**已有**那一行。
     lock = run_lock.decode(row.get("model"))
     if not created:
-        # 命中的是**已有**的 run：覆盖登记在本次新生成的 run_id 上，没人会消费它。
+        # 命中的是**已有**的 run：覆盖信息登记在本次新生成的 run_id 上，不会有消费者。
         _OVERRIDES.pop(run_id, None)
         run_cache.clear_provider_meta(run_id)
         if _provider_conflict(lock, canonical_provider):
             # 同一个幂等键产生了两种不同的 provider 约束：既不能静默沿用旧的
-            # （用户以为换了渠道却没换），也不能把已有 run 改写。409 + rejected
-            # 流水——「悄悄忽略」正是这条矩阵要消灭的行为。
+            # （用户以为换了渠道但实际未换），也不能把已有 run 改写。409 + rejected
+            # 审计记录——「静默忽略」正是该约束矩阵需要避免的行为。
             await audit.record(
                 user_oid=owner_oid,
                 capability="chat",
@@ -789,16 +789,16 @@ async def submit(
     else:
         _remember_reference(actual_run_id, reference)
     if lock.provider is not None:
-        # 快路径：让紧随其后的 run_view / SSE 不必解释锁标记就能显示请求方。
+        # 快速路径：让紧随其后的 run_view / SSE 无需解析锁标记就能显示请求方。
         run_cache.set_provider_meta(actual_run_id, requested_provider=lock.provider)
     meta = run_cache.get_provider_meta(actual_run_id)
     payload = {
         "run_id": actual_run_id,
         "message_oid": str(row.get("message_oid") or ""),
-        # 去重命中的是**已有** run，它的状态不一定还是 queued（客户端在 run
-        # 结束后重试同一个键很常见）。硬写 queued 会让调用方以为任务还在排队。
+        # 去重命中的是**已有** run，其状态不一定是 queued（客户端在 run
+        # 结束后重试同一个键很常见）。硬写 queued 会让调用方误以为任务仍在排队。
         "status": str(row.get("status") or "queued"),
-        # 锁是持久化事实，内存元信息只是补充：重启/淘汰之后仍要能回显。
+        # 锁是持久化事实，内存元信息仅为补充：重启/淘汰之后仍要能回显。
         "provider": lock.provider or meta.get("requested_provider"),
         "provider_locked": lock.marked,
     }
@@ -810,13 +810,13 @@ async def submit(
 # ---------------------------------------------------------------------------
 # 只读场景（终端 / 文件编辑）
 #
-# 参考内容（用户在终端里选中的输出 / 正在看的文件片段）**不落 AI_MESSAGES**：
-# 它不是用户说的话，写进消息表会让历史回放把它当对话。它随 run_id 在进程内交给
+# 参考内容（用户在终端中选中的输出 / 正在查看的文件片段）**不落 AI_MESSAGES**：
+# 它不是用户输入的消息，写入消息表会让历史回放将其当作对话。它随 run_id 在进程内交给
 # 执行器，再由执行器随 ``AI_PROMPT_AUDIT`` 一起留档。
 #
-# 进程内传递的前提与队列本身相同：单 worker（见模块 docstring）。真丢了（进程
-# 重启后 queued 的 run 继续跑）也只是「这一轮没有参考内容」，不会丢消息、不会
-# 影响计费——所以不值得为它加一列 CLOB。
+# 进程内传递的前提与队列本身相同：单 worker（见模块 docstring）。丢失时（进程
+# 重启后 queued 的 run 继续执行）也只是「这一轮没有参考内容」，不会丢消息、不会
+# 影响计费——因此不值得为它增加一列 CLOB。
 # ---------------------------------------------------------------------------
 _REFERENCES: dict[str, str] = {}
 REFERENCES_MAX = 64
@@ -842,8 +842,8 @@ def _take_reference(run_id: str) -> str | None:
 #: 覆盖丢失 → 退回会话现有值（不会丢消息、不会改变计费口径）。
 #:
 #: ``provider`` 是个例外，它同时被编码写进 ``AI_RUNS.MODEL``（:mod:`run_lock`）：
-#: 模型退一级只是「换了档」，provider 退一级等于**换了一家上游**，那是用户明确
-#: 禁止的。这里的 provider 因此只当快路径，``_execute`` 以落库的锁为准。
+#: 模型回退一档只是切换档位，provider 回退一档等于**更换上游供应商**，这是用户明确
+#: 禁止的。这里的 provider 因此只作为快速路径，``_execute`` 以落库的锁为准。
 _OVERRIDES: dict[str, dict[str, str]] = {}
 OVERRIDES_MAX = 64
 
@@ -886,13 +886,13 @@ async def submit_scene(
 ) -> dict:
     """只读场景的一次提问：复用该用户的场景会话，入队并返回 ``{run_id, conversation_oid}``。
 
-    会话复用、参考内容脱敏都在这一层决定：路由层只做协议翻译，不自己拼 prompt。
+    会话复用、参考内容脱敏都在这一层决定：路由层只负责协议转换，不自行拼接 prompt。
     ``context`` 先脱敏再交给 ``submit``（脱敏必须在入库/入 prompt 之前，见
     :func:`services.ai.conversations.scene_reference`）。
 
     ``model`` / ``thinking`` 是**按次覆盖**：只作用于这一次 run，不改写场景会话行上的
-    固定值（不传 = 与今天完全一致，沿用会话值）。覆盖在入队前登记，所以在泵领到
-    这一行之前就已经就位——不存在「先跑一轮默认档再用覆盖档」的中间态。
+    固定值（不传时行为保持不变，沿用会话值）。覆盖在入队前登记，因此在泵领取
+    该行之前就已生效——不存在「先执行一轮默认档再使用覆盖档」的中间态。
     """
     conversation = await conversations.ensure_scene(user=user, scene=scene)
     reference = conversations.scene_reference(context)
@@ -919,8 +919,8 @@ async def submit_scene(
 async def cancel(*, user: Mapping[str, Any], run_id: str) -> dict:
     """请求中止一次 run。``queued`` 直接进终态，``running`` 只置标志。
 
-    已执行的工具不能回滚，所以取消不是「撤销」而是「到此为止」：worker 在轮边界与
-    每次工具执行前读这个标志，消息照常落库（§3.2）。
+    已执行的工具不能回滚，所以取消不是「撤销」而是「停止后续执行」：worker 在轮边界与
+    每次工具执行前读取该标志，消息照常落库（§3.2）。
     """
     owner_oid = str(user.get("id") or "")
     row = await _runs().get(str(run_id), owner_oid)
@@ -935,19 +935,19 @@ async def cancel(*, user: Mapping[str, Any], run_id: str) -> dict:
         if latest is None:
             raise AgentError(RUN_NOT_FOUND, "run not found", 404)
         if not latest.get("cancel_requested"):
-            # CAS 抢不到：这一瞬间它已经进了终态。
+            # CAS 未成功：此时它已进入终态。
             raise AgentError(RUN_NOT_CANCELLABLE, "run is already finished", 409)
         return {"status": str(latest.get("status"))}
 
     if str(row.get("status")) == "queued":
-        # 还没开跑：不必等 worker 在轮边界看到标志（也免得它占一次上游调用）。
-        # 只有真的写成 cancelled 才回收进程内载荷：仍被领走（running）时，执行器
-        # 还要按次覆盖跑这一轮。
+        # 尚未开始执行：不必等 worker 在轮边界看到标志（也避免它占用一次上游调用）。
+        # 只有真正写成 cancelled 才回收进程内载荷：若仍被领取（running），执行器
+        # 还需按单次覆盖执行这一轮。
         if await _runs().mark_cancelled_if_queued(str(run_id)):
             _take_reference(str(run_id))
             _take_override(str(run_id))
 
-    # 状态刚变过：下一次轮询必须回源，否则前端会再看到 1 秒「仍在跑」。
+    # 状态刚发生变化：下一次轮询必须回源，否则前端会多看到 1 秒「运行中」。
     run_cache.invalidate(str(run_id))
     live.publish_resync(str(run_id))
     latest = await _runs().get(str(run_id), owner_oid) or row
@@ -964,10 +964,10 @@ async def compact_conversation(
 
     顺序固定，每一步都省不得：
 
-    1. **归属**：``require_row`` 只认 ``owner_oid``，别人的 oid 一律 404（不做探针）；
+    1. **归属**：``require_row`` 只匹配 ``owner_oid``，他人 oid 一律返回 404（不提供探测）；
     2. **活跃 run**：同会话还有 ``queued|running`` 就 409 ``AI_RUN_CONFLICT``。并发
-       压缩会与 worker 的 ``set_summary`` / ``context_tokens`` 打架，而 worker 手里的
-       上下文是压缩前那一份——两边都赢不了；
+       压缩会与 worker 的 ``set_summary`` / ``context_tokens`` 冲突，而 worker 使用的
+       上下文是压缩前那一份——双方无法同时成功；
     3. **回放历史**：与 run 启动同一条路径（摘要水位之后、带 ``seq``）。空会话直接
        回 ``nothing_to_compact``，不当错误；
     4. **压缩**：``executor.compact_messages(force=True)``——绕过阈值，与自动路径共用
@@ -975,9 +975,9 @@ async def compact_conversation(
     5. **落库**：摘要 + ``summary_upto_seq``，然后 ``set_context_tokens`` 把水位拉下来
        （前端占用条据此回落），降级时补 ``compaction_degraded_at``。
 
-    额度不足时 :func:`services.agent.executor.compact_messages` 抛
-    ``insufficient_quota``（429），由路由层的 ``_dispatch`` 翻成既有错误体——手动
-    压缩不能像自动路径那样悄悄硬截断用户的上下文。
+    额度不足时 :func:`services.agent.executor.compact_messages` 抛出
+    ``insufficient_quota``（429），由路由层的 ``_dispatch`` 转换为既有错误响应——手动
+    压缩不能像自动路径那样静默强制截断用户的上下文。
     """
     owner_oid = str(user.get("id") or "")
     oid = str(conversation_oid)
@@ -1003,7 +1003,7 @@ async def compact_conversation(
 
     summary = conversation.get("summary")
     text = summary.strip() if isinstance(summary, str) else ""
-    rebuilt, result = await executor.compact_messages(
+    _, result = await executor.compact_messages(
         user=dict(user),
         messages=messages,
         summary=text or None,
@@ -1014,7 +1014,6 @@ async def compact_conversation(
         scene=conversations.scene_of(conversation),
         force=True,
     )
-    del rebuilt  # 只用来算 tokens_after；会话原文不动，回放靠 summary 水位跳过
 
     if result.get("compacted"):
         upto = _optional_int(result.get("upto_seq"))
@@ -1042,17 +1041,17 @@ async def compact_conversation(
 
 
 async def _converge_queued_cancelled() -> int:
-    """把「已请求取消、却仍停在 queued」的行收敛成 ``cancelled``（故障兜底）。
+    """把「已请求取消、却仍停在 queued」的行收敛成 ``cancelled``（故障恢复处理）。
 
     正常取消由 :func:`cancel` 一步 CAS 完成：置 ``cancel_requested`` 后紧跟
-    ``mark_cancelled_if_queued``。两写之间进程退出或第二步抛错时，这行同时被两条
-    清扫路径漏掉——``claim_next`` 跳过 ``cancel_requested=1``，watchdog 只看
-    ``running``——于是它以活跃行身份永久占住 ``uq_ai_runs_active_*``，该用户/会话
-    之后的每次提交都是 409。启动收敛与 watchdog 各调用一次。
+    ``mark_cancelled_if_queued``。两次写入之间进程退出或第二步抛错时，该行会被两条
+    清理路径遗漏——``claim_next`` 跳过 ``cancel_requested=1``，watchdog 只看
+    ``running``——导致它以活跃行身份永久占用 ``uq_ai_runs_active_*``，该用户/会话
+    之后的每次提交都返回 409。启动收敛与 watchdog 各调用一次。
     """
     try:
         return int(await _runs().cancel_queued_requested() or 0)
-    except Exception:  # noqa: BLE001 - 兜底清扫失败不该挡住启动或看门狗
+    except Exception:  # noqa: BLE001 - 后备清理失败不应阻塞启动或看门狗
         _logger.exception("ai run queued-cancel convergence failed")
         return 0
 
@@ -1060,10 +1059,10 @@ async def _converge_queued_cancelled() -> int:
 async def recover_on_startup() -> int:
     """启动收敛：``running → interrupted``，``queued`` 正常保留（§4.3）。
 
-    单 worker 下「进程刚起来」等价于「没有任何合法在跑的任务」，残留的 running
-    只可能是上次崩溃留下的；而 queued 是**还没开始**的任务，起泵后自然续跑。
-    崩溃的 running 不重跑，是因为它唯一的持久化只有那条用户消息（§4.5）——重跑
-    会把已经发生的计费再花一遍。
+    单 worker 下「进程刚启动」等价于「没有任何合法运行中的任务」，残留的 running
+    只可能是上次崩溃遗留；而 queued 是**尚未开始**的任务，启动泵后自然会继续执行。
+    崩溃的 running 不重跑，是因为它唯一的持久化记录只有那条用户消息（§4.5）——重跑
+    会再次产生已发生的计费。
 
     唯一不保留的 queued 是**已请求取消**的行：它永远不会被领取，只能收敛成
     cancelled（见 :func:`_converge_queued_cancelled`）。
@@ -1086,27 +1085,27 @@ async def recover_on_startup() -> int:
 
 
 async def watchdog_tick() -> int:
-    """看门狗：心跳早于阈值的 ``running`` 判僵尸，并取消本进程里对应的协程。
+    """看门狗：将心跳早于阈值的 ``running`` 判定为失联，并取消本进程中对应的协程。
 
-    「命中后取消对应 task」是关键的一半：只改库不掐协程，执行方会在终态行上继续
-    写消息、继续扣额度（评审 P0-2）。本地心跳时间戳用来判断「哪个协程该掐」——
-    库里的 heartbeat_at 就是这个协程刷的，读库等于自问自答。
+    「命中后取消对应 task」是关键的一半：只更新数据库而不取消协程，执行方会在终态行上继续
+    写消息、继续扣减额度（评审 P0-2）。本地心跳时间戳用于判断「应取消哪个协程」——
+    库里的 heartbeat_at 正是该协程刷新的，读库无法提供独立信息。
 
-    命中后还顺手做两件收尾：失效轮询快照、给 SSE 订阅者发 resync。执行方随后
-    ``_finish`` 的 CAS 会失败（行已经是 watchdog 写的终态），不能指望它再通知
-    前端——否则订阅者会一直停在「执行中」等一个永远不来的终态帧。
+    命中后还需完成两项收尾：使轮询快照失效、向 SSE 订阅者发送 resync。执行方随后
+    ``_finish`` 的 CAS 会失败（该行已是 watchdog 写入的终态），不能依赖它再通知
+    前端——否则订阅者会一直停留在「执行中」等待不会到来的终态帧。
     """
     cutoff = datetime.now() - timedelta(seconds=stale_seconds())
     try:
         hit = await _runs().interrupt_stale(
             cutoff, error_code=INTERRUPTED_CODE, message=INTERRUPTED_MESSAGE
         )
-    except Exception:  # noqa: BLE001 - watchdog 是旁路，失败不能拖垮调度器
+    except Exception:  # noqa: BLE001 - watchdog 是独立辅助路径，失败不能拖垮调度器
         _logger.exception("ai run watchdog failed")
         return 0
 
-    # 同一拍顺手收敛半取消的 queued 行（每次一条 UPDATE，rows 恒 0 时与既有
-    # watchdog UPDATE 同量级）。失败只记日志：它不影响僵尸判定。
+    # 在同一次轮询中一并收敛部分取消的 queued 行（每次一条 UPDATE，rows 恒为 0 时与既有
+    # watchdog UPDATE 同量级）。失败只记日志：不影响失联判定。
     await _converge_queued_cancelled()
 
     for run_id, entry in list(_in_flight.items()):
@@ -1120,7 +1119,7 @@ async def watchdog_tick() -> int:
         run_cache.invalidate(str(run_id))
         live.publish_resync(str(run_id))
         # 有订阅者时 cleanup 是 no-op（由 SSE 生成器 finally 收尾）；没有订阅者
-        # 时顺手释放 live 状态，避免被掐掉的 run 留下进程内残影。
+        # 时同时释放 live 状态，避免被取消的 run 留下进程内残留状态。
         live.cleanup(str(run_id))
     return int(hit or 0)
 
@@ -1134,7 +1133,7 @@ def _primitives() -> tuple[asyncio.Semaphore, asyncio.Event]:
 
     生产里只有一个循环，这里等价于「建一次」；但 ``asyncio`` 的原语会绑在创建它
     的循环上，跨循环复用直接抛 ``RuntimeError``（测试客户端每个请求一个新循环）。
-    换循环时旧泵已经随旧循环死了，顺手把句柄丢掉，让 ``kick()`` 在新循环里重建。
+    更换事件循环时旧泵已随旧循环失效，同时丢弃句柄，让 ``kick()`` 在新循环中重建。
     """
     global _semaphore, _wake, _loop, _pump_task
     loop = asyncio.get_running_loop()
@@ -1152,7 +1151,7 @@ async def kick() -> None:
     """确保泵在跑（幂等）；已在跑就催一次，让它立刻去领一行。
 
     幂等是必须的：每个提交都会 kick 一次，若每次都起协程，队列里就有一堆泵在
-    同一个 ``claim_next`` 上互抢（正确但白烧连接）。
+    同一个 ``claim_next`` 上竞争（正确但浪费连接）。
     """
     global _pump_task
     semaphore, wake = _primitives()
@@ -1163,8 +1162,8 @@ async def kick() -> None:
 
 
 async def _pump(semaphore: asyncio.Semaphore, wake: asyncio.Event) -> None:
-    """领取循环：串行领、并发跑。异常一律就地吞掉——泵死了整个队列就停了。"""
-    idle = 0  # 连续空转次数：只影响「下一次空转等多久」，不影响领取顺序
+    """领取循环：串行领取、并发执行。异常一律就地捕获忽略——泵停止后整个队列就无法工作。"""
+    idle = 0  # 连续空闲循环次数：只影响「下一次空闲等待时长」，不影响领取顺序
     while True:
         await semaphore.acquire()
         run: dict | None = None
@@ -1188,7 +1187,7 @@ async def _pump(semaphore: asyncio.Semaphore, wake: asyncio.Event) -> None:
 
 def _spawn(run: Mapping[str, Any], semaphore: asyncio.Semaphore, wake: asyncio.Event) -> None:
     run_id = str(run.get("_id") or "")
-    # 契约：claim 之后、开跑之前就是这个初值——若进程在 ticker 起第一拍之前被掐死，
+    # 契约：claim 之后、开始执行之前就是这个初值——若进程在 ticker 起第一拍之前被终止，
     # watchdog 仍有可比较的时间戳。
     _in_flight[run_id] = {"task": None, "heartbeat": datetime.now()}
     task = asyncio.create_task(_execute(run, semaphore), name=f"ai-run-{run_id}")
@@ -1267,7 +1266,7 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
     reference = _take_reference(run_id)
     # 按次覆盖同样一次性取走：它只属于这一次 run，取不到就退回会话行上的值。
     overrides = _take_override(run_id)
-    # 持久化的 provider 约束是唯一真相：``_OVERRIDES`` 与 ``run_cache`` 只是同进程
+    # 持久化的 provider 约束是最终依据：``_OVERRIDES`` 与 ``run_cache`` 只是同进程
     # 快路径，进程重启（queued 续跑）或 LRU 淘汰之后它们都不在了，只剩
     # ``AI_RUNS.MODEL`` 里的锁标记（见 :mod:`services.agent.run_lock`）。
     persisted = run_lock.decode(run.get("model"))
@@ -1300,9 +1299,9 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             )
             return
         user = await _owner_user(owner_oid)
-        # 提交到执行之间可能已经落封（提交时审核命中、管理员手工封、并发的另一
-        # 条请求触发梯度）。已封就不发起上游调用：一次 run 能跑几十轮工具，让
-        # 它跑完等于给被封账号继续执行写操作的机会。
+        # 提交到执行之间可能已经被封禁（提交时审核命中、管理员手工封禁、并发的另一
+        # 条请求触发梯度）。已封禁就不发起上游调用：一次 run 可能执行几十轮工具，让
+        # 它执行完等于给被封账号继续执行写操作的机会。
         if user.get("banned"):
             await _log_banned_run(run_id, owner_oid)
             await _finish(
@@ -1377,7 +1376,7 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             thinking=overrides.get("thinking") or conversation.get("thinking"),
             request_id=run_id,
             # 摘要**不走 messages**（executor 只允许 user/assistant/tool，客户端
-            # 塞 system 一律 400）：它由 executor 按 §5.1 拼成第二条 system。
+            # 传入 system 一律 400）：它由 executor 按 §5.1 拼成第二条 system。
             summary=summary,
             on_round=_on_round(run_id, conversation_oid, owner_oid, state),
             should_stop=_should_stop(run_id, owner_oid, state),
@@ -1438,7 +1437,7 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             result_message_oid=state["result_message_oid"],
             usage=state["usage"],
         )
-    except Exception as exc:  # noqa: BLE001 - 一次 run 的崩溃不能带走泵
+    except Exception as exc:  # noqa: BLE001 - 单次 run 异常不能影响泵
         _logger.exception("ai run %s failed", run_id)
         await _finish(
             run_id,
@@ -1485,7 +1484,7 @@ async def _log_banned_run(run_id: str, owner_oid: str) -> None:
             type="ai_run_banned",
             level="warning",
         ).insert_log()
-    except Exception:  # noqa: BLE001 - 审计是旁路
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径
         _logger.exception("写入 ai_run_banned 日志失败（run 已按失败收尾）")
 
 
@@ -1583,7 +1582,7 @@ async def _heartbeat_loop(run_id: str, stop: asyncio.Event, state: dict) -> None
     """30s 独立 ticker：与上游等待无关地刷 ``heartbeat_at``。
 
     第二职责：``heartbeat`` 返回 False 说明行已经不在 ``running``（watchdog 判了
-    僵尸），把 ``interrupted`` 立起来让轮边界收手——比等 watchdog 掐协程更快。
+    失联），把 ``interrupted`` 置位让轮边界停止执行——比等 watchdog 取消协程更快。
     """
     interval = heartbeat_seconds()
     while True:
@@ -1610,7 +1609,7 @@ async def _heartbeat_loop(run_id: str, stop: asyncio.Event, state: dict) -> None
 # ---------------------------------------------------------------------------
 
 def _should_stop(run_id: str, owner_oid: str, state: dict):
-    """executor 的闸：轮边界 + 每次工具执行前调用（**必须 await**）。
+    """executor 的停止检查：轮边界 + 每次工具执行前调用（**必须 await**）。
 
     查库**每轮一次**：同一轮里的第 2..N 个工具复用这一行，轮收尾（``on_round``）
     把缓存清掉，于是下一轮的第一次检查必然重新读库——取消/中断仍然「每轮可见」，
@@ -1632,7 +1631,7 @@ def _should_stop(run_id: str, owner_oid: str, state: dict):
         if row is None:
             try:
                 row = await _runs().get(run_id, owner_oid)
-            except Exception:  # noqa: BLE001 - 读不到就继续：多跑一轮好过丢掉整次执行
+            except Exception:  # noqa: BLE001 - 读不到就继续：多执行一轮好过丢失整次执行
                 _logger.warning("ai run %s cancel check failed", run_id)
                 return False
             # ``None`` 也要缓存（存成空 dict）：否则「行不见了」会变成每个工具
@@ -1699,7 +1698,7 @@ def _on_round(run_id: str, conversation_oid: str, owner_oid: str, state: dict):
         )
 
         # 只有 savepoint 真正提交成功的事件才进轮询快照：事件写失败时消息照常
-        # 落库，但快照里不能出现一行「已持久化」的幽灵审计。
+        # 落库，但快照里不能出现一行「已持久化」的虚假审计记录。
         for event in committed_events:
             run_cache.append_event(run_id, _cache_event(event))
         if rows:
@@ -1734,7 +1733,7 @@ def _on_summary(conversation: dict, conversation_oid: str, state: dict):
 
     executor 已经把摘要重建进它自己的对话列表了，这里只负责**持久化**并同步内存
     里的会话行：下一次 run 组装历史时才会跳过 ``seq <= upto_seq`` 的原文。写失败
-    只记日志——压缩本身已经完成，丢掉这条摘要的代价是「下一轮再压一次」，而不是
+    只记日志——压缩本身已经完成，丢失这条摘要的代价是「下一轮再压一次」，而不是
     这次 run 的结果不对。
 
     水位只许**向前**：一次 run 现在可以压多次（长 run 会再次越过阈值），但落库只有
@@ -1755,7 +1754,7 @@ def _on_summary(conversation: dict, conversation_oid: str, state: dict):
             return
         try:
             await _conversations().set_summary(conversation_oid, text, seq)
-        except Exception:  # noqa: BLE001 - 压缩是旁路，不能因落库失败打挂 run
+        except Exception:  # noqa: BLE001 - 压缩是独立辅助路径，不能因落库失败导致 run 失败
             _logger.exception("ai conversation summary persist failed")
             return
         conversation["summary"] = text
@@ -1776,7 +1775,7 @@ def _on_compaction(conversation_oid: str, state: dict):
       所以这里只是「在 compression 的那一刻」把条拉下来；
     * 降级（硬截断）记一行 ``compaction_degraded_at``：那是事实而不是开关，不清零。
 
-    两个写都是旁路：失败只记日志，压缩已经完成，run 不该因此失败。
+    两个写入都是独立辅助操作：失败只记日志，压缩已经完成，run 不应因此失败。
     """
 
     async def on_compaction(result: dict) -> None:
@@ -1796,12 +1795,12 @@ def _on_compaction(conversation_oid: str, state: dict):
         if after is not None:
             try:
                 await _conversations().set_context_tokens(conversation_oid, after)
-            except Exception:  # noqa: BLE001 - 水位刷新是旁路
+            except Exception:  # noqa: BLE001 - 水位刷新是独立辅助操作
                 _logger.exception("ai conversation context tokens refresh failed")
         if result.get("degraded"):
             try:
                 await _conversations().mark_compaction_degraded(conversation_oid)
-            except Exception:  # noqa: BLE001 - 降级标记同样不该打挂 run
+            except Exception:  # noqa: BLE001 - 降级标记同样不应导致 run 失败
                 _logger.exception("ai conversation compaction degraded mark failed")
 
     return on_compaction
@@ -1999,7 +1998,7 @@ def _round_rows(
             # 原文进库（§2.2）：回放时要原样交还上游，解析再序列化会改形状。
             "tool_calls": json.dumps(calls, ensure_ascii=False) if calls else None,
             # 有工具调用就记 ``tool_calls``：上游常把带工具的一轮也报成 ``stop``，
-            # 照抄会让 UI 判不出"这轮要不要渲染工具块"。
+            # 直接复用会让 UI 判不出"这轮要不要渲染工具块"。
             "finish_reason": "tool_calls"
             if calls
             else (str(finish_reason) if isinstance(finish_reason, str) and finish_reason else "stop"),
@@ -2084,7 +2083,7 @@ async def list_active(owner_oid: str) -> list[dict]:
 
 
 def recent_limit(limit: object) -> int:
-    """把调用方给的 ``limit`` 夹进 1..10（协议层已校验，这里兜服务层其它入口）。"""
+    """把调用方给的 ``limit`` 夹进 1..10（协议层已校验，这里为服务层其他入口提供后备限制）。"""
     try:
         parsed = int(limit)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -2129,13 +2128,13 @@ async def run_detail(
 
     snapshot = run_cache.get(key)
     if snapshot is not None and str(snapshot["row"].get("owner_oid") or "") != owner_oid:
-        # 缓存键只有 run_id：别人的 run 不能被一次命中绕过归属检查。
+        # 缓存键只有 run_id：他人的 run 不能因一次缓存命中而绕过归属检查。
         snapshot = None
     if snapshot is None:
         row = await _runs().get(key, owner_oid)
         if row is None:
             raise AgentError(RUN_NOT_FOUND, "run not found", 404)
-        # 事件与提案是**同一张表**的两种视图：一次查询喂两处，别再各查一遍。
+        # 事件与提案是**同一张表**的两种视图：一次查询返回两处使用，无需分别查询。
         rows = await _event_rows(key)
         events = await proposal_service.run_events(
             request_id=key, user=dict(user), rows=rows
@@ -2225,7 +2224,7 @@ def _run_proposals(rows: Sequence[Mapping[str, Any]], owner_oid: str) -> list[di
 
 
 # ---------------------------------------------------------------------------
-# 历史回放（§5.1 的骨架：摘要 + 水位之后的消息）
+# 历史回放（§5.1 的结构：摘要 + 水位之后的消息）
 # ---------------------------------------------------------------------------
 
 async def _executor_messages(
@@ -2237,7 +2236,7 @@ async def _executor_messages(
 
     * ``messages`` 只放回放行（user / assistant / tool，各带 ``seq``）。摘要绝不能
       变成这里的一条 ``role="system"``：executor 只收 user/assistant/tool，
-      客户端塞 system 一律 400；
+      客户端传入 system 一律 400；
     * ``summary`` 单独传。executor 会把它按 §5.1 拼成**第二条 system**（放尾部会
       让缓存前缀退化成全站同 key）。
 
@@ -2279,7 +2278,7 @@ def _replay(rows: Sequence[Mapping[str, Any]]) -> list[dict]:
     """库里的行 → 回放形状（user / assistant / tool，每条都带 ``seq``）。
 
     防御（§2.2 硬不变量 2）：``assistant.tool_calls`` 存在但缺任一对应 ``tool``
-    结果时，把这条 assistant 和它的残缺 tool 一起丢掉。上游对「tool_calls 没有
+    结果时，把这条 assistant 和它的残缺 tool 一起丢弃。上游对「tool_calls 没有
     配对结果」直接 400，而这类残行只可能来自历史里的一次异常中断。
     """
     out: list[dict] = []
@@ -2299,7 +2298,7 @@ def _replay(rows: Sequence[Mapping[str, Any]]) -> list[dict]:
                 wanted = {str(call.get("id") or "") for call in calls}
                 got = {str(item.get("tool_call_id") or "") for item in following}
                 if not wanted <= got:
-                    index = cursor  # 丢掉残缺的一条（连同它的 tool）
+                    index = cursor  # 丢弃残缺的一条（连同它的 tool）
                     continue
             message: dict = {"role": "assistant", "content": str(row.get("content") or "")}
             if calls:

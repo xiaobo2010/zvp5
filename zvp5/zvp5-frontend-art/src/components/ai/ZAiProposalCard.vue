@@ -358,7 +358,7 @@ async function copyValue(value: string | null | undefined) {
   color: var(--yg-text-link);
 }
 
-/* 授权缓存命中：中性提示，不用警告色（它不是风险，是省事） */
+/* 授权缓存命中：中性提示，不用警告色（不是风险项，仅表示无需重复验证） */
 .ai-proposal__cached {
   flex: none;
   font-size: var(--yg-font-size-xs);

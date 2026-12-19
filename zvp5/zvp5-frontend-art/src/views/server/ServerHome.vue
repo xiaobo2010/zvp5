@@ -61,7 +61,7 @@ const tabs: SegmentedTab[] = [
   }
 ]
 
-/** 合法分区；非法深链一律回落 maintenance，不把脏值写回地址栏。 */
+/** 合法分区；非法深链一律回落 maintenance，不把非法值写回地址栏。 */
 const VALID_TABS = new Set(tabs.map((tab) => tab.value))
 const HOME_TAB = 'maintenance'
 
@@ -107,8 +107,8 @@ const verticalMode = computed(() => width.value < height.value * 1.2)
 /** 竖屏或窄屏一律改用胶囊导航；≥1024 的横屏保留原分段控件 */
 const compactTabs = computed(() => verticalMode.value || width.value < 1024)
 
-// 只有终端与文件两页在紧凑布局下需要吃满可用高度：
-// 高度交给 flex 按实际可用空间分配,不再拍脑袋算 100vh - 固定 rem。
+// 只有终端与文件两页在紧凑布局下需要占满可用高度：
+// 高度交给 flex 按实际可用空间分配,不再用 100vh - 固定 rem 估算。
 const FILL_ROUTES = new Set(['ssh', 'files'])
 const isFill = computed(() => compactTabs.value && FILL_ROUTES.has(current.value))
 
@@ -259,7 +259,7 @@ function prefetchTab(value: string): void {
      该变量随 DOM 继承,本页(及子页)直接 var(--yg-content-bottom-inset) 即可。 */
 }
 
-/* 填满模式:紧凑布局下终端/文件页吃满内容区,高度由 flex 分配。
+/* 填满模式:紧凑布局下终端/文件页占满内容区,高度由 flex 分配。
    外壳的 padding-bottom 已经把药丸占位让出来,页面只要填满剩下的盒子,
    底边必然在药丸上方。 */
 .server-shell--fill {

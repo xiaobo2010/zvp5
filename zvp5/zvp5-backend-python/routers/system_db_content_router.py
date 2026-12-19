@@ -4,13 +4,13 @@
 
 鉴权三层，顺序固定：
 
-1. 管理员闸 ``_require_system_admin``：严格 ``admin`` + 即时查库复核，不吃 token
-   里的权限快照（与 ``routers/system_router.py`` 同源）。
+1. 管理员校验 ``_require_system_admin``：严格 ``admin`` + 即时查库复核，不使用 token
+   中的权限快照（与 ``routers/system_router.py`` 同源）。
 2. 写操作：另一位管理员的 TOTP（``util/dual_auth.require_dual_auth``）。
 3. 会话：**鉴权全部通过之后**才开数据库会话 —— 所以双人码失败时一行 SQL 都
    不会执行（用例直接断言替身会话的 ``execute`` 调用数为 0）。
 
-``/query`` 不带双人码，但只读闸在服务层（``services/db_content``）：多语句、写
+``/query`` 不带双人码，但只读校验在服务层（``services/db_content``）：多语句、写
 关键字、非 SELECT/WITH 开头一律 400。写入口只有带双人码的 ``/ddl`` 和行 CRUD。
 """
 
@@ -52,7 +52,7 @@ class RowDeleteRequest(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    # 长度上限只是防「一次粘贴 10MB」；真正的合法性由只读闸判定。
+    # 长度上限只是防止「一次粘贴 10MB」；真正的合法性由只读校验判定。
     sql: str = Field(min_length=1, max_length=20000)
     # 契约 §4.3.3：limit ≤ 500。超过直接 422，不静默截断（与 files 车道一致）。
     limit: int = Field(default=100, ge=1, le=db_content.MAX_QUERY_LIMIT)
@@ -194,7 +194,7 @@ async def run_readonly_query(
     payload: QueryRequest,
     user=Depends(get_current_user),
 ):
-    """只读查询：不带双人码，但只读闸在服务层（契约 §4.3）。"""
+    """只读查询：不带双人码，但只读校验在服务层（契约 §4.3）。"""
     await _require_system_admin(user)
     async with db_content.session_scope() as session:
         data = await db_content.run_query(session, payload.sql, limit=payload.limit)

@@ -61,7 +61,7 @@ const tabs: SegmentedTab[] = [
   }
 ]
 
-/** 合法分区；非法深链一律回落 maintenance，不把脏值写回地址栏。 */
+/** 合法分区；非法深链一律回落 maintenance，不把非法值写回地址栏。 */
 const VALID_TABS = new Set(tabs.map((tab) => tab.value))
 const HOME_TAB = 'maintenance'
 
@@ -107,8 +107,8 @@ const verticalMode = computed(() => width.value < height.value * 1.2)
 /** 竖屏或窄屏一律改用胶囊导航；≥1024 的横屏保留原分段控件 */
 const compactTabs = computed(() => verticalMode.value || width.value < 1024)
 
-// 只有终端与文件两页在紧凑布局下需要吃满可用高度：
-// 高度交给 flex 按实际可用空间分配,不再拍脑袋算 100vh - 固定 rem。
+// 只有终端与文件两页在紧凑布局下需要占满可用高度：
+// 高度交给 flex 按实际可用空间分配,不再估算 100vh - 固定 rem。
 const FILL_ROUTES = new Set(['ssh', 'files'])
 const isFill = computed(() => compactTabs.value && FILL_ROUTES.has(current.value))
 
@@ -142,7 +142,7 @@ watch(
 
 /* ---------- 响应速度：分区 chunk 预取 ----------
    六个分区各自是懒加载 chunk，点下去才开始下载，等待期间页面是空的。
-   空闲时把六个 chunk 先拉下来（预取失败静默吞掉，不影响导航），
+   空闲时先加载六个 chunk（预取失败静默忽略，不影响导航），
    指针悬停时再即时预取一次——tap 到 click 的百毫秒足够命中本地缓存。 */
 const tabPaths = tabs.map((tab) => pathOfTab(tab.value))
 
@@ -254,14 +254,14 @@ function prefetchTab(value: string): void {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* 底部让位不在这儿另算一份:外壳(App.vue)已经把药丸占位算进
+  /* 底部让位不在这里另算一份:外壳(App.vue)已经把悬浮导航占位算进
      --yg-content-bottom-inset 并挂在 .yg-layout__content 上,
      该变量随 DOM 继承,本页(及子页)直接 var(--yg-content-bottom-inset) 即可。 */
 }
 
-/* 填满模式:紧凑布局下终端/文件页吃满内容区,高度由 flex 分配。
-   外壳的 padding-bottom 已经把药丸占位让出来,页面只要填满剩下的盒子,
-   底边必然在药丸上方。 */
+/* 填满模式:紧凑布局下终端/文件页占满内容区,高度由 flex 分配。
+   外壳的 padding-bottom 已经把悬浮导航占位让出来,页面只要填满剩下的盒子,
+   底边必然在悬浮导航上方。 */
 .server-shell--fill {
   height: 100%;
   min-height: calc(

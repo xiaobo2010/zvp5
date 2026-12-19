@@ -20,8 +20,8 @@ GROUP_DESCRIPTION_MAX_LENGTH = 1000
 def _validate_varchar(value: Optional[str], limit: int, label: str):
     """定长文本列的通用校验：NULL 放行、NUL 拒绝、超宽拒绝（不静默截断）。
 
-    NUL 单独拦的原因不是长度——Oracle 会把字符串里的 ``\\x00`` 当终止符吞掉，
-    落库值与用户提交的不一致；这种「悄悄改数据」比报错更难查。
+    NUL 单独拦截的原因不是长度——Oracle 会把字符串里的 ``\\x00`` 当终止符截断，
+    落库值与用户提交的不一致；这种「静默修改数据」比报错更难排查。
     """
     if value is None:
         return True, ""

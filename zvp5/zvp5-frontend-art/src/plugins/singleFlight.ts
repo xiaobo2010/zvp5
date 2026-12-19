@@ -17,13 +17,13 @@
  */
 
 export interface FlightHandle<T> {
-  /** 本次请求是否是新航班的发起者（发起者负责真正发出网络请求）。 */
+  /** 本次请求是否是新在途请求的发起者（发起者负责真正发出网络请求）。 */
   leader: boolean
-  /** 航班的最终结果；发起者失败时同样 reject。 */
+  /** 在途请求的最终结果；发起者失败时同样 reject。 */
   promise: Promise<T>
-  /** 发起者：把结果广播给所有跟随者，并结束这个航班。 */
+  /** 发起者：把结果广播给所有跟随者，并结束这个在途请求。 */
   settle: (value: T) => void
-  /** 发起者：终态失败时广播错误，并结束这个航班。 */
+  /** 发起者：终态失败时广播错误，并结束这个在途请求。 */
   fail: (error: unknown) => void
 }
 
@@ -36,7 +36,7 @@ interface Pending<T> {
 const flights = new Map<string, Pending<unknown>>()
 
 /**
- * 加入（或开启）一个航班。
+ * 加入（或开启）一个在途请求。
  *
  * 同一个 key 在途时返回同一个 promise；首个调用者是发起者，负责在拿到最终结果后
  * 调用 `settle` / `fail` 广播出去。
@@ -58,7 +58,7 @@ export function joinFlight<T>(key: string): FlightHandle<T> {
     resolve = res
     reject = rej
   })
-  // 航班可能没有任何跟随者，发起者失败时这个 promise 会无人认领。
+  // 在途请求可能没有任何跟随者，发起者失败时这个 promise 会无人认领。
   // 挂一个空处理器把「未处理的 rejection」消掉，跟随者拿到的仍是同一个 rejection。
   promise.catch(() => {})
 
@@ -81,12 +81,12 @@ export function joinFlight<T>(key: string): FlightHandle<T> {
   }
 }
 
-/** 当前在途航班数（测试用）。 */
+/** 当前在途请求数（测试用）。 */
 export function pendingFlightCount(): number {
   return flights.size
 }
 
-/** 清空在途航班（测试隔离用）。 */
+/** 清空在途请求（测试隔离用）。 */
 export function clearFlights(): void {
   flights.clear()
 }

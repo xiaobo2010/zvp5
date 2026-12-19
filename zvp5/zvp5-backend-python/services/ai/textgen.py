@@ -4,10 +4,10 @@
 既有路径上：人把文本粘进已过双人 TOTP 的 Web 终端（``routers/system_ssh_router``
 的 ``/ws``），或 agent 的 ``ssh_exec.run_once``（提案 + 双人码）。因此这里
 **不 import** ``services.ssh_bridge`` / ``services.agent.ssh_exec``：没有句柄，
-就不存在「顺手执行一下」的可能。
+就不存在「额外执行一次」的可能。
 
 错误一律抛 :class:`services.ai.routing.RouteError`（带 ``code`` + HTTP 状态），
-由路由层翻成 ``detail=code``；本模块不产生 HTTP 响应体。计费口径与
+由路由层转换为 ``detail=code``；本模块不产生 HTTP 响应体。计费口径与
 ``/api/ai/v1/chat/completions`` 一致：个人 key 不占平台额度，其余按 chat 扣。
 """
 
@@ -34,10 +34,10 @@ SUGGEST_PURPOSE = "system-ssh-suggest"
 MAX_COMMAND_CHARS = 1024
 #: 解释只做提示，超了截断而不是报错（它不进终端）。
 MAX_EXPLANATION_CHARS = 200
-#: 环境信息的服务端兜底上限（路由层还有一层 pydantic 校验）。
+#: 环境信息的服务端默认上限（路由层还有一层 pydantic 校验）。
 MAX_CONTEXT_CHARS = 2000
 
-#: 服务端固定 system prompt：**不接受客户端覆盖**。规则写死在这里而不是让前端
+#: 服务端固定 system prompt：**不接受客户端覆盖**。规则固定在这里而不是让前端
 #: 传模板，否则「绕过安全规则」就只是一个参数的事。
 SYSTEM_PROMPT = """\
 你是 zvms 运维台的「SSH 命令起草助手」。你的唯一职责是：把管理员的一句运维意图
@@ -65,7 +65,7 @@ explanation 用中文，不超过 200 字：说清这条命令做什么、影响
 确认什么。
 """
 
-# 模型常常把命令包在 ``` 里，或者顺手带上 ``$ `` 提示符。
+# 模型常常把命令包在 ``` 里，或者附带 ``$ `` 提示符。
 _FENCE_OPEN_RE = re.compile(r"^```[A-Za-z0-9_+.-]*")
 _PROMPT_PREFIX_RE = re.compile(r"^[$#]\s+")
 # 换行 + 两侧空白压成一个空格：换行一旦被前端粘进终端就等于按下回车，
@@ -109,7 +109,7 @@ def single_line(text: str) -> str:
 
 
 def strip_fence(text: str) -> str:
-    """去掉 ``` / ```json 围栏（只认整体包裹，不做全文扫描）。"""
+    """去掉 ``` / ```json 围栏（仅接受整体包裹，不做全文扫描）。"""
     body = str(text or "").strip()
     if not body.startswith("```"):
         return body
@@ -342,11 +342,11 @@ async def suggest_ssh_command(
     try:
         async with routing.slot():
             # 不接 safety_guard：本入口是 admin-only（SSH 命令起草），调用者的
-            # ``per`` 必含 admin，``is_department`` 恒为 False。挂闸门只会白烧
+            # ``per`` 必含 admin，``is_department`` 恒为 False。增加校验只会额外消耗
             # 一次上游调用。覆盖清单里登记为 GATED（理由同此）。
             result = await providers.chat_completion(payload, entry, api_key)
     except routing.RouteError as exc:
-        # 并发闸门满不是上游的错：算进熔断会把健康供应商也熔掉（同 chat 面）。
+        # 并发限制已满不是上游的错：计入熔断会错误熔断健康供应商（同 chat 面）。
         if exc.code != "AI_BUSY":
             await routing.mark_failure(key)
         await reject(exc, entry, model_name=selected_model)
@@ -380,7 +380,7 @@ async def suggest_ssh_command(
     if billable:
         try:
             await quota.consume(user_oid, "af", units, roles=roles, want_state=False)
-        except Exception as exc:  # noqa: BLE001 - 回写失败不能丢掉已生成的答案
+        except Exception as exc:  # noqa: BLE001 - 回写失败不能丢失已生成的答案
             logger.warning("ssh suggest quota write-back failed: %s", type(exc).__name__)
 
     await audit.record(

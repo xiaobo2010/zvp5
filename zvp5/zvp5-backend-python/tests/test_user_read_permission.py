@@ -1,7 +1,7 @@
 """``validate_read_user_permission`` 的班级边界（离线，不连 ADB）。
 
 旧实现无条件放行：任何登录学生都能拿 OID 读全校同学的义工时长与参与记录。
-这里钉住收紧后的口径：本人 / admin / department / 同班可读，跨班普通学生 403。
+这里固定收紧后的口径：本人 / admin / department / 同班可读，跨班普通学生 403。
 """
 
 from __future__ import annotations

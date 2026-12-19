@@ -7,7 +7,7 @@ SQLAlchemy 2.0 async Core over the ``BANNED_DEVICES`` table (设备级封禁, V0
 为什么设备封禁是一张独立表而不是 ``users`` 上的列：设备号是**外部标识**，同一
 台设备可能先后被多个账号使用，也可能在账号被删后仍要拦住。账号封禁到设备的
 联动**不写**这张表——服务层按 ``users.primary_xuehai_id`` 实时推导，这样账号
-解封/换设备后设备自动恢复，不会留下只能人工清理的僵尸行。
+解封/换设备后设备自动恢复，不会留下只能人工清理的残留行。
 
 Session ownership mirrors :mod:`db.repos.oracle.users`: with no injected session
 each method opens its own through :func:`db.oracle.session.session_scope`, and
@@ -160,7 +160,7 @@ def _page_stmt(
     """一页 + ``COUNT(*) OVER()`` 总数，一次往返。
 
     ``created_at`` 倒序（新封禁在上），同一时刻再按设备号升序保证分页稳定——
-    没有 oid 列可以兜底排序，设备号本身是主键，足够唯一。
+    没有 oid 列可作为后备排序键，设备号本身是主键，足够唯一。
     """
     stmt = select(*_columns(), func.count().over().label("total_count"))
     conds = _active_filter(include_expired, now)
@@ -248,7 +248,7 @@ class OracleDeviceBansRepo:
         """封禁一台设备：已存在则覆盖，不存在则插入。
 
         「先查后写」而不是一条 MERGE：``until``/``source`` 全列都要被覆盖，判断
-        分支只依赖主键，两条语句的差距可以忽略；真正的并发兜底是主键
+        分支只依赖主键，两条语句的差距可以忽略；真正的并发保障是主键
         （``IntegrityError`` 会让调用方重试一次，比自造 MERGE 文本更容易读）。
         """
         now = _now()

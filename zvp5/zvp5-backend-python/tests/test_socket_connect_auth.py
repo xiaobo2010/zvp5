@@ -4,15 +4,15 @@
 WebSocket 连接（HTTP 侧已被 ``_authenticate`` 挡住，实时通道是漏的）。
 
 这里驱动真实的 ``main.sio`` 事件处理器（手写 Engine.IO 长轮询帧，进程内
-``TestClient``），只打桩「库」与「权限派生」：
+``TestClient``），只使用测试桩替换「库」与「权限派生」：
 
 * 被封禁用户的 token → namespace connect 被拒（``44`` CONNECT_ERROR），原因不回给
   客户端；
-* 正常用户的 token → 照旧连上；
+* 正常用户的 token → 仍可连接；
 * token 既可以从 CONNECT 包的 ``auth.token`` 来，也可以从
   ``Authorization`` 头来，Bearer 前缀带不带都认；
 * 无 token 的匿名连接维持原行为（不被这次改动误伤）；
-* 查库炸了也必须是「拒绝连接」，不能把异常抛进 ASGI。
+* 查库抛异常也必须是「拒绝连接」，不能把异常抛进 ASGI。
 
 从仓库根运行（``util.object_id`` 在 import 期读 ``aes_key.txt``）::
 

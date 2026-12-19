@@ -5,12 +5,12 @@
 ===================  ====================================================
 模块                 职责
 ===================  ====================================================
-``app_setup``        FastAPI 实例 + CORS / 盾牌 / 安全头 / 维护模式 /
+``app_setup``        FastAPI 实例 + CORS / 安全过滤中间件（shield_middleware） / 安全头 / 维护模式 /
                      耗时统计中间件（**注册顺序即契约**）
 ``socket_events``    socket.io 服务端实例与 CONNECT / DISCONNECT 事件
 ``scheduler``        14 个 APScheduler 周期任务 + startup / shutdown
 ``meta_routes``      ``/api/``、``/api/health``、``/api/cert``、``/api/version``
-``error_handlers``   422 中文本地化、``InvalidOid`` → 400、兜底 500
+``error_handlers``   422 中文本地化、``InvalidOid`` → 400、默认 500 处理
 ``bindings``         少数「测试会打桩」的运行时协作者的活绑定
 ===================  ====================================================
 
@@ -156,7 +156,7 @@ for _router, _prefix, _tags in ROUTERS:
     app.include_router(_router, prefix=_prefix, tags=_tags)
 
 # 首页 → 探活/证书 → 异常处理 → 版本。
-# 这个交错顺序是拆分前的原样（路由表 dump 与它逐条对齐），别顺手重排。
+# 这个交错顺序保持拆分前的原样（路由表 dump 与它逐条对齐），不要一并重排。
 meta_routes.register_index(app)
 meta_routes.register_probes(app)
 error_handlers.register(app)

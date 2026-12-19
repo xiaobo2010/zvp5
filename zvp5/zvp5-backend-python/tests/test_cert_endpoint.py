@@ -6,7 +6,7 @@
    cwd），首次读入内存后复用；
 2. 文件缺失 / 不可读 → **503** + 固定中文文案（而不是 500，也不是空 200）；
 3. ``openapi_url`` 同样置空：``docs_url=None`` 只关掉 UI，``/openapi.json``
-   仍可访问，之前只靠 shield 的 SEC_PATTERN 兜着。
+   仍可访问，之前只依赖 shield 的 SEC_PATTERN 防护。
 
 离线：公钥路径由用例替换成 ``tmp_path`` 里的假文件，不碰真实密钥。
 """

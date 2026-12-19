@@ -16,7 +16,7 @@
 
 流式上游没回 usage 帧时，token 列留 NULL、UNITS 按「4 字符 ≈ 1 token」估算；
 回了 usage，则 token 列与 UNITS 都来自 usage。不要用 0 代替 NULL：0 是一个真实
-的 token 数，会把「不知道」伪装成观测值。
+的 token 数，会把「不知道」误报为观测值。
 
 估算的**完成侧字符数**只数解析出来的正文（``delta.content`` +
 ``delta.reasoning_content``），不数 SSE 原始字节：帧壳（``data: ``、``choices``、
@@ -31,7 +31,7 @@ NULL = 上游没报缓存用量（或这个上游压根没有缓存计费），�
 Anthropic 形状是唯一需要**还原**分母的一家：它的 ``input_tokens`` 只是「最后一个
 断点之后的未缓存部分」，总输入 = ``input_tokens + cache_read_input_tokens +
 cache_creation_input_tokens``。所以 ``prompt_tokens`` 缺失时按这个口径还原（仅当
-``input_tokens`` 存在时），``total_tokens`` 仍然只认上游原值——补的是命中率的分母，
+``input_tokens`` 存在时），``total_tokens`` 仍然仅使用上游原值——补的是命中率的分母，
 不是替上游算合计。
 
 本模块是纯函数 + 一个增量解析器：不读配置、不写库、不记日志，可以离线单测。
@@ -48,8 +48,8 @@ from typing import Any
 CHARS_PER_TOKEN = 4
 
 # 一帧 SSE 的文本理论上不会超过几十 KB（一个 delta 或一个 usage 帧）。缓冲区
-# 超过这个量还没见到帧结束符，说明上游吐的不是 SSE（或帧没有空行收尾）：直接
-# 丢弃，别让一个异常上游把内存吃穿。丢弃只会让 usage 缺失 → token 列为 NULL，
+# 超过这个量还没见到帧结束符，说明上游返回的不是 SSE（或帧没有空行收尾）：直接
+# 丢弃，避免一个异常上游耗尽内存。丢弃只会让 usage 缺失 → token 列为 NULL，
 # 属于「降级为估算」而不是错误。
 MAX_BUFFER_BYTES = 64 * 1024
 
@@ -57,9 +57,6 @@ _FRAME_SEPARATORS = (b"\r\n\r\n", b"\n\n")
 
 # 计费口径的三个核心列：判「这次到底有没有拿到 usage」只看这三个。
 _CORE_TOKEN_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
-
-# 缓存列：附加信息，不参与上面那个判定（理由见 ``has_tokens``）。
-_CACHE_TOKEN_KEYS = ("cache_read_tokens", "cache_write_tokens")
 
 
 def _to_int(value: Any) -> int | None:
@@ -143,9 +140,9 @@ def token_fields(usage: Any) -> dict[str, int | None]:
         # Anthropic 形状的 usage 没有 ``prompt_tokens``，只有 ``input_tokens``——
         # 而按官方定义它只是「最后一个 cache 断点之后的**未缓存**部分」，总输入
         # = ``input_tokens + cache_read_input_tokens + cache_creation_input_tokens``。
-        # 不还原的话「命中列有值、分母 NULL」，命中率恒为 None，缓存这两列白记。
+        # 不还原的话「命中列有值、分母 NULL」，命中率恒为 None，缓存这两列没有意义。
         #
-        # 这**不是**在推算 ``total_tokens``：那一列仍然只认上游原值，缺了就是
+        # 这**不是**在推算 ``total_tokens``：那一列仍然仅使用上游原值，缺了就是
         # None（自己加出来的合计会与供应商账单对不上）。这里补的只是命中率的分母。
         base = _to_int(usage.get("input_tokens"))
         if base is not None:
@@ -160,7 +157,7 @@ def token_fields(usage: Any) -> dict[str, int | None]:
 def has_tokens(fields: dict[str, int | None]) -> bool:
     """是否真的拿到了 token 数（三个**核心**列全空 = 没报）。
 
-    只认 ``_CORE_TOKEN_KEYS``，缓存列不参与。理由：调用方用这个判断决定「token
+    仅使用 ``_CORE_TOKEN_KEYS``，缓存列不参与。理由：调用方用这个判断决定「token
     列落值还是留 NULL、units 走实测还是估算」。若一帧只带
     ``prompt_tokens_details.cached_tokens`` 而三个核心列全空，把它算成「拿到
     usage」会让 units 从「按字符估算」退化成 ``af_units(None, rate)`` 的
@@ -171,7 +168,7 @@ def has_tokens(fields: dict[str, int | None]) -> bool:
 
 
 def _clean_rate(rate: object) -> float:
-    """倍率兜底：非数字 / 非有限值 / ``<= 0`` 一律按 1（基准价）算。
+    """倍率默认规则：非数字 / 非有限值 / ``<= 0`` 一律按 1（基准价）算。
 
     ``rate`` 来自 ``AI_MODELS.RATE``（管理员可编辑），坏值不该让一次已经成功的
     上游调用变成 500——更不该算出 0 AF（等于白送）。
@@ -196,7 +193,7 @@ def af_units(total_tokens: int | None, rate: float = 1.0) -> int:
 
     至少 1 是刻意的：一次调用要留下「用过」的痕迹，0 AF 会让额度表看起来什么
     都没发生。``total_tokens=None``（上游没报 usage）同样给 1——**调用方在能
-    估算时应先估算再进来**（见 :func:`estimate_af`），这里的 1 只是最后兜底。
+    估算时应先估算再调用**（见 :func:`estimate_af`），这里的 1 只是最后的默认值。
 
     结尾的 ``round(..., 9)`` 是防浮点尘：``2.4 × 1.0`` 之类本应整除的组合在
     二进制浮点下可能算成 ``3.0000000000000004``，直接 ``ceil`` 会多收 1 AF。
@@ -286,7 +283,7 @@ def _delta_chars(payload: dict[str, Any]) -> int:
 
 
 class StreamUsageTracker:
-    """增量喂 SSE 字节，拿最后一帧里的 ``usage``。
+    """增量输入 SSE 字节，取最后一帧里的 ``usage``。
 
     为什么是增量解析而不是「拼起来最后解析」：流式响应可能很长（几十万字符），
     攒全量等于把整段回答留在内存里，而 usage 只在**最后一帧**出现。这里按帧边界
@@ -342,12 +339,12 @@ class StreamUsageTracker:
     def content_chars(self) -> int:
         """流里已解析出的**正文**字符数（``delta.content`` + 思考链）。
 
-        估算 units 只看这个数，不看上游吐了多少字节：帧壳不是回答。
+        估算 units 只看这个数，不看上游返回了多少字节：帧壳不是回答。
         """
         return self._content_chars
 
     def feed(self, chunk: bytes) -> None:
-        """喂一段上游字节；只有完整的帧会被解析。"""
+        """输入一段上游字节；只有完整的帧会被解析。"""
         if not isinstance(chunk, (bytes, bytearray)) or not chunk:
             return
         self._buffer.extend(chunk)
@@ -367,7 +364,7 @@ class StreamUsageTracker:
             self._consume_frame(frame)
 
         if self._buffer and (final or len(self._buffer) > MAX_BUFFER_BYTES):
-            # 收尾时按最后一帧解析一次；超限时直接丢弃（不猜边界，避免把内容
+            # 收尾时按最后一帧解析一次；超限时直接丢弃（不推断边界，避免把内容
             # 拼错成 usage）。
             if final:
                 self._consume_frame(bytes(self._buffer))

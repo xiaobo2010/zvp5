@@ -5,12 +5,12 @@ dict（``"_id"`` = 小写 hex ``OID``）。
 
 设计要点（服务层会依赖，改之前先读）：
 
-* **唯一键就是控制流**：``(user_oid, rule_code, period)`` 唯一。插入撞键（同月
+* **唯一键就是控制流**：``(user_oid, rule_code, period)`` 唯一。插入触发冲突（同月
   已警告过）不是错误，而是「该升级为封禁」的信号，:meth:`try_record` 把它翻译
   成 ``False``——调用方据此决定警告还是按梯度封号。
 * **月度归零没有 cron**：``period`` 是 ``YYYYMM`` 文本，下个月的第一条 INSERT
   就是新行。没有「清理任务没跑」这种失效模式。
-* **savepoint**：插入包在 ``begin_nested()`` 里，撞唯一键只回滚这一小段，调用方
+* **savepoint**：插入包在 ``begin_nested()`` 里，触发唯一键冲突只回滚这一小段，调用方
   若在同一个事务里还有别的写（例如违规证据）不会被连带废掉。
 
 Session ownership mirrors :mod:`db.repos.oracle.users`: with no injected session

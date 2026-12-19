@@ -1,7 +1,7 @@
-"""Stage 2 共享双人授权守卫（``util/dual_auth.py``）的离线用例。
+"""Stage 2 共享双人授权校验（``util/dual_auth.py``）的离线用例。
 
-守卫是三块高危系统能力（Web SSH / 全盘文件管理 / 数据库内容管理）的唯一鉴权
-入口，所以这里把边界一次钉死：成功路径、错码、用自己的码、没有第二位管理员、
+校验是三块高危系统能力（Web SSH / 全盘文件管理 / 数据库内容管理）的唯一鉴权
+入口，所以这里一次固定全部边界：成功路径、错码、用自己的码、没有第二位管理员、
 重放、限流、格式非法、审计不留明文。
 
 不连真库：管理员名单与使用记录都由替身 repo 提供；只有「使用时序表结构」和
@@ -307,7 +307,7 @@ def test_audit_system_op_includes_operator_name(install, audits):
 
 
 def test_name_lookup_failure_still_writes_the_audit(monkeypatch, audits):
-    """取名失败不能丢审计：降级成空姓名，oid 仍在。"""
+    """取名失败不能丢失审计：降级成空姓名，oid 仍在。"""
 
     class BrokenNamesRepo:
         async def get_names(self, oids):

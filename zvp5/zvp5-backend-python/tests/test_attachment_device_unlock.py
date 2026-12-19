@@ -1,14 +1,14 @@
-"""附件媒体库的学海设备闸：密码解锁（5 分钟临时凭证）后放行。
+"""附件媒体库的学海设备校验：密码解锁（5 分钟临时凭证）后放行。
 
 覆盖 ``routers/attachments_router.py`` 的 ``require_xuehai_unlock``：
 
-* 没有 ``Xuehai-Id`` → 一切照旧放行；
+* 没有 ``Xuehai-Id`` → 行为不变，直接放行；
 * 有 ``Xuehai-Id`` 且带有效 ``X-Device-Unlock`` → 放行；
 * 有 ``Xuehai-Id`` 且是带 ``sign`` 的 GET（签名直链） → 放行（端点自行验签）；
 * 其余 → 403，detail 固定；
 * 凭证本身：过期拒绝、scope 不是 ``temporary_token`` 拒绝、不是同一个用户拒绝。
 
-闸门通过一个只挂依赖的探针路由验证，不碰仓储层；凭证用真实的
+该校验通过一个只注册依赖的探针路由验证，不访问仓储层；凭证用真实的
 ``util.cert.jwt_encode`` 签发，和线上同一条链路。
 """
 
@@ -32,7 +32,7 @@ USER_B = "64b7f0c2e1a3b4c5d6e7f902"
 
 
 def _app() -> FastAPI:
-    """只挂设备闸的探针应用：依赖是真实对象，端点不触库。"""
+    """只注册设备校验的探针应用：依赖是真实对象，端点不触库。"""
     app = FastAPI()
     probe = APIRouter(dependencies=[Depends(require_xuehai_unlock)])
 
@@ -62,7 +62,7 @@ def _access(user: str = USER_A) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 设备闸
+# 设备校验
 # ---------------------------------------------------------------------------
 
 
@@ -153,7 +153,7 @@ def test_signed_get_passes_without_unlock() -> None:
 
 
 def test_signed_post_still_needs_unlock() -> None:
-    """签名只对 GET 直链放行，写操作不能靠 query 绕闸。"""
+    """签名只对 GET 直链放行，写操作不能通过 query 绕过校验。"""
     response = _client().post(
         "/api/probe", params={"sign": "x"}, headers={"Xuehai-Id": "12345"}
     )

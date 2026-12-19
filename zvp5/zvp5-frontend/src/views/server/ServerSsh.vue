@@ -93,7 +93,7 @@ const sessionValue = computed(() => {
 
 const sessionHint = computed(() => statusText.value)
 
-/** 终端卡片头部的连接态徽章语气,跟六边形单元同一套配色。 */
+/** 终端卡片头部的连接态徽章配色,跟六边形单元同一套配色。 */
 const statusTagClass = computed(() => {
   if (status.value === 'connected') return 'phi-srv-tag--ok'
   if (status.value === 'closed') return 'phi-srv-tag--danger'
@@ -194,7 +194,7 @@ function confirmRootRisk(): Promise<boolean> {
 
 // 这里只决定结论并让框离场,不 resolve:
 // 真正的结算必须等 @closed(离场动画结束、DOM 已移除)。
-// 否则风险框与紧随其后的授权框会同批渲染,ElDialog 的 overlay 刚建好就被拆掉,
+// 否则风险框与紧随其后的授权框会同批渲染,ElDialog 的 overlay 刚创建好就被移除,
 // 表现为"点了我已知悉却什么也没发生",服务端根本收不到授权请求。
 function closeRisk(ok: boolean) {
   riskVerdict = ok
@@ -563,7 +563,7 @@ function disconnect() {
 
 async function openTerminal() {
   // 连接中 / 授权码待确认时忽略二次点击：
-  // 双击会同时开出两个授权框、拿到两张票据,后建立的会话会把前一个顶掉。
+  // 双击会同时开出两个授权框、拿到两张票据,后建立的会话会覆盖前一个。
   if (status.value === 'connecting' || authPending.value) return
   banner.value = ''
   const targetId = selectedTarget.value
@@ -572,7 +572,7 @@ async function openTerminal() {
     ElMessage.warning(t('server.ssh.targetRequired'))
     return
   }
-  // 从点下到 ticket 落地全程锁目标：双人码批的是这里展示的那台，
+  // 从点击到 ticket 返回全程锁定目标：双人码批的是这里展示的那台，
   // 不能在授权框关闭后、POST 返回前被切走。
   authPending.value = true
   try {
@@ -848,7 +848,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ssh-page phi-srv-page">
-    <!-- 状态单元:会话状态是这一页唯一要紧的状态,置顶放大 -->
+    <!-- 状态单元:会话状态是这一页唯一关键的状态,置顶放大 -->
     <div class="phi-srv-strip" :class="{ 'phi-srv-strip--danger': status === 'closed' }">
       <ZHexUnit
         :label="t('server.ssh.unitLabel')"
@@ -949,7 +949,7 @@ onBeforeUnmount(() => {
           :title="banner"
         />
 
-        <!-- 终端区:connecting 骨架 / 空态说明 / 终端本体 -->
+        <!-- 终端区:connecting 占位 / 空态说明 / 终端本体 -->
         <div class="terminal-stage relative">
           <!-- 连接中:终端框顶部跑一条 HUD 加载条,状态一眼可见 -->
           <div v-if="status === 'connecting'" class="phi-srv-loading"></div>
@@ -957,7 +957,7 @@ onBeforeUnmount(() => {
             ref="containerRef"
             class="terminal-box p-2"
           >
-            <!-- 连接中骨架 -->
+            <!-- 连接中占位 -->
             <ElSkeleton v-if="status === 'connecting'" :rows="4" animated />
             <!-- 未连接空态 -->
             <div
@@ -1123,7 +1123,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 全局 flat.css 已收口样式,本页只保留等宽字体继承 */
+/* 全局 flat.css 已统一处理样式,本页只保留等宽字体继承 */
 textarea,
 input {
   font-family: inherit;
@@ -1201,8 +1201,8 @@ input {
 }
 
 /* ---------- 终端卡片:高度跟着实际可用空间走 ----------
-   竖屏时底部是悬浮药丸导航,外壳(App.vue)已经把路由视图的底距让出来,
-   终端只要填满剩下的高度,底边就一定在药丸上方,不再靠 100vh - 固定 rem 估算。 */
+   竖屏时底部是悬浮导航,外壳(App.vue)已经把路由视图的底距让出来,
+   终端只要填满剩下的高度,底边就一定在悬浮导航上方,不再靠 100vh - 固定 rem 估算。 */
 .ssh-page {
   flex: 1 1 auto;
   min-height: 0;
@@ -1265,8 +1265,8 @@ input {
     height: auto;
     min-height: 180px;
     flex: 1 1 auto;
-    /* 兜底:即便容器高度算错,也不许高过「视口减去底部让位」,
-       保证终端底边永远在底部悬浮药丸上方。
+    /* 最后保障:即便容器高度算错,也不允许超过「视口减去底部让位」,
+       保证终端底边始终在底部悬浮导航上方。
        底部让位直接引用外壳的 --yg-content-bottom-inset(App.vue 在
        .yg-layout__content 上下发,随 DOM 继承),本页不再写第二份数值。
        视口基准跟外壳一致用 100vh,不混用 100dvh,免得两套基准打架。 */
@@ -1276,7 +1276,7 @@ input {
 
 /* 浮动「回到底部」按钮:贴终端右下角,
    右侧多留 8px 避开 xterm 自己的滚动条。
-   底部让位由外壳的 --yg-content-bottom-inset 统一承担(整页已被抬离药丸),
+   底部让位由外壳的 --yg-content-bottom-inset 统一承担(整页已被抬离悬浮导航),
    这里的 env() 只是按钮自己的额外余量,不是第二份让位数值。 */
 .back-to-bottom {
   right: calc(var(--yg-space-6) + 8px);

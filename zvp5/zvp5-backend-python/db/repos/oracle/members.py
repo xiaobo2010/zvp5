@@ -85,17 +85,8 @@ def _member_columns() -> tuple[Any, ...]:
     )
 
 
-_ORACLE_REGEX_METACHARS = "\\^$.*+?()[]{}|"
-
 # Oracle refuses more than 1000 elements in a single ``IN`` (ORA-01795).
 _OID_CHUNK = 1000
-
-
-def escape_oracle_regex(value: str) -> str:
-    """Escape the characters ``REGEXP_LIKE`` reads as operators."""
-    return "".join(
-        "\\" + char if char in _ORACLE_REGEX_METACHARS else char for char in value
-    )
 
 
 def _chunked_in(column: Any, values: list[str]) -> Any:
@@ -213,7 +204,7 @@ def _list_for_user_activities_stmt(
     ``sort="_id"`` 是**活动**的 ``_id``（端点对外返回的活动倒序），映射到
     ``ACTIVITIES.OID``；映射到成员行 oid 时，``WHERE member_oid = ...`` 下该列
     与插入序同向，等于把「按活动倒序」退化成 rowid 序。未知的 ``sort`` 仍按
-    成员行 oid 兜底。
+    成员行 oid 作为后备。
 
     Ties follow ``ACTIVITY_MEMBERS.ROWID`` — the physical order the original
     unpaginated ``WHERE member_oid = ...`` scan returned, which the handler's
@@ -366,7 +357,7 @@ def _cas_status_stmt(oid: str, expected: str, status: str):
     """状态迁移的 CAS 写：``WHERE oid = :id AND status = :expected``。
 
     审核是「先读再判再写」，两个管理员同时点会都通过读后的判断，后写的
-    悄悄覆盖先写的（并各自触发一次重算/审计）。把期望状态写进 ``WHERE``
+    静默覆盖先写入的（并各自触发一次重算/审计）。把期望状态写进 ``WHERE``
     后，只有一个事务能改到行，另一个 ``rowcount == 0``，由调用方回 409。
     """
     return (
@@ -460,7 +451,7 @@ def _count_for_activity_stmt(
 def _count_distinct_members_stmt(activity_oid: str):
     """一个活动里**不同的人**有几个（同一个人可有多条 mode 行）。
 
-    即时重算的闸门必须按人为单位：按行数判断会把「1 个人 3 条记录」当成
+    即时重算的限制必须按人数为单位：按行数判断会把「1 个人 3 条记录」当成
     3 个成员，也会让 501 行但其实只有 200 人的活动被无谓地推给每日全量。
     """
     return (

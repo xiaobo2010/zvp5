@@ -6,10 +6,10 @@
   统一持有；不做「每个键一次查询」，那会让每次 AI 请求都多几条往返。
 * ``upsert_many()`` 在一个事务里按键逐条 UPDATE → 缺失则 INSERT。不用 Oracle
   ``MERGE`` 的原因与 :mod:`db.repos.oracle.ai_quota` 的 ``set_limit`` 一致：UPDATE
-  的 ``rowcount`` 就是「行在不在」的权威答案，INSERT 撞唯一键是小概率并发，吞掉
+  的 ``rowcount`` 就是「行是否存在」的权威答案，INSERT 触发唯一键冲突是小概率并发，捕获
   后重试一次 UPDATE 即可，不需要把 500 抛给管理员。
 * ``value_json`` 的 JSON 编解码只在这里做（列是裸 CLOB，见 V036 的说明）：写入
-  ``json.dumps``、读取 ``json.loads``，脏数据按「这一行不存在」处理而不是让整个
+  ``json.dumps``、读取 ``json.loads``，非法数据按「这一行不存在」处理而不是让整个
   设置中心 500。
 
 Session ownership mirrors :mod:`db.repos.oracle.ai_api_keys`: with no injected
@@ -134,7 +134,7 @@ class OracleSystemSettingsRepo:
                     )
                     # ``NO_PARALLEL`` 是正确性不是调优：ADB 会话带
                     # ``pdml_enabled=YES``，UPDATE 可能被自动并行，紧接着
-                    # （rowcount=0 时）对同一张表的 INSERT 就撞 ``ORA-12838``。
+                    # （rowcount=0 时）对同一张表的 INSERT 就触发 ``ORA-12838``。
                     # 同款修法见 :mod:`db.repos.oracle.temp_passwords`。
                     .prefix_with("/*+ NO_PARALLEL */", dialect="oracle")
                 )
@@ -257,7 +257,7 @@ class OracleUserQuotaOverridesRepo:
             now = _now()
             # ``NO_PARALLEL`` 是正确性不是调优：ADB 会话带 ``pdml_enabled=YES``，
             # 这条 UPDATE 会被自动并行，紧接着（rowcount=0 时）对同一张表的
-            # INSERT 就撞 ``ORA-12838``。同款修法见
+            # INSERT 就触发 ``ORA-12838``。同款修法见
             # :mod:`db.repos.oracle.temp_passwords`。
             result = await session.execute(
                 update(quotas_tbl)

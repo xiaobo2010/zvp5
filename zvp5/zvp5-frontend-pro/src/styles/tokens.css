@@ -214,7 +214,7 @@
   --shadow-lg: 0 4px 12px rgb(0 0 0 / 0.06), 0 1px 3px rgb(0 0 0 / 0.04);
   --shadow-xl: 0 8px 24px rgb(0 0 0 / 0.08), 0 2px 6px rgb(0 0 0 / 0.04);
 
-  /* Motion — q弹 spring easing */
+  /* Motion — spring easing with overshoot */
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease-settle: cubic-bezier(0.22, 0.8, 0.24, 1);
   --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
@@ -329,8 +329,8 @@
     --duration-slow: 10ms;
   }
 
-  /* 减少动效压的是位移；配色切换是颜色/透明度变化，保留短过渡，不能变成
-     瞬间跳变或干脆看不见。 */
+  /* 减少动效抑制的是位移；配色切换属于颜色/透明度变化，保留短过渡，避免
+     瞬间跳变或完全不可见。 */
   .pro-app {
     transition-duration: 320ms;
   }

@@ -7,11 +7,11 @@ SQLAlchemy 2.0 async Core over ``AI_SCHEDULED_TASKS`` (用户自建的周期性�
 
 * **领取是 CAS，不是锁**。:meth:`claim` 的 WHERE 带上 ``next_run_at <= :now`` 与
   ``last_run_at = :expected``（``expected`` 来自 :meth:`claim_due` 读到的快照）。
-  两个 tick 并发时只有一个 UPDATE 命中；而「领取后进程崩溃」也不会把任务永久
-  卡死——下一次 tick 重新读快照，``expected`` 就是崩溃时写下的那个时间戳，
+  两个 tick 并发时只有一个 UPDATE 生效；而「领取后进程崩溃」也不会使任务永久
+  卡住——下一次 tick 重新读快照，``expected`` 就是崩溃时写下的那个时间戳，
   CAS 自然通过。这是不用悲观锁也能自愈的写法。
 * **:meth:`mark_result` 必须推进 ``next_run_at``**。执行、跳过、失败三条分支都要
-  写它；漏写的后果是一条坏任务被每个 tick 反复重试，把日志和额度一起打爆。
+  写它；漏写的后果是一条坏任务被每个 tick 反复重试，使日志与额度快速耗尽。
 * **``last_run_at`` 有两个含义**：最近一次「领取」的时间（不是完成时间），以及
   claim 的 CAS 期望值。它由 :meth:`claim` 写，:meth:`mark_result` 不再改它——
   改它会让并发的第二个 tick 拿着旧快照命中。
@@ -44,7 +44,7 @@ Row = dict[str, Any]
 REVIEW_STATUSES = ("draft", "pending", "approved", "rejected")
 SCHEDULE_KINDS = ("interval", "cron")
 
-# 单用户任务上限的硬顶（防止 ``?limit=`` 被拿来一次拉全表）。
+# 单用户任务上限的硬顶（防止 ``?limit=`` 被用来一次查询全表）。
 DEFAULT_LIST_LIMIT = 200
 MAX_LIST_LIMIT = 500
 # 单次 tick 领取上限：库里的到期任务再多，也不该在一个 tick 里排完整张表。
@@ -192,7 +192,7 @@ def _claim_stmt(oid: str, now: datetime, expected: datetime | None):
     """领取一条任务：``rowcount = 0`` 说明别人先领了（并发或快照过期）。
 
     ``expected`` 为 ``None`` 时要写 ``IS NULL``：Oracle 里 ``= NULL`` 恒为假，
-    直接绑参数会让「从未跑过」的任务永远领不到。
+    直接绑定参数会使「从未运行过」的任务永远无法领取。
     """
     conditions = [
         tasks_tbl.c.oid == oid,

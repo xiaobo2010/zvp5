@@ -2,16 +2,16 @@
 V001，离线不连库。
 
 ``db.ddl_check`` 只比对 models 与 V001（``python -m db.ddl_check``），所以「V024、
-V025、V026、V027、V028 是否真的与 models 一致」这条事实没有任何东西守着——它一
-漂，存量实例（走 V024..V028）与全新实例（走 V001）就会长出不同的 AI 表。这里用
+V025、V026、V027、V028 是否真的与 models 一致」这条事实没有任何测试覆盖——它们不一致时
+不一致，存量实例（走 V024..V028）与全新实例（走 V001）就会产生不同的 AI 表。这里用
 ddl_check 的解析器把这些迁移文件也拉进同一次比较。
 
 迁移是历史事实：V024/V025/V026/V027 描述的是当时的形状，后续迁移只做增量。所以
 下面的断言写成「V0xx == models **减去** 后续迁移的增量」，而不是让历史文件去追新
 目标态——那样每次改 schema 都得回头改历史迁移。
 
-版本号是写死的：迁移被改名/重编号本身就是运维要立刻知道的事，测试宁可红一次，
-也不要在「文件找不到」时悄悄跳过整组断言。
+版本号是固定的：迁移被改名/重编号本身就是运维需要立即知道的事，测试宁可失败一次，
+也不要在「文件找不到」时静默跳过整组断言。
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ CACHE_TRACE_CHECK_EXPRS = {
 
 # V037 把 ``ai_call_logs.status`` 的 CHECK 扩展到 ``'warning'``（无限制模式跳过
 # 审核的留痕）。V024 建表时还没有这个值，所以比较 OLD 形状时既要摘掉新表达式，
-# 也要断言迁移侧仍是旧五值——否则「扩枚举」这件事就没有任何东西守着。
+# 也要断言迁移侧仍是旧五值——否则「扩枚举」这件事就没有任何测试覆盖。
 LEGACY_STATUS_CK = "status in ('success','error','timeout','rejected','busy')"
 MODERATION_STATUS_CK = (
     "status in ('success','error','timeout','rejected','busy','warning')"
@@ -84,7 +84,7 @@ MODERATION_STATUS_CK = (
 
 # ``ai_call_logs.key_scope`` 的 CHECK 规范化后的形态（ddl_check 会把大小写与空白
 # 折叠掉）。V024 建表时还没有这一列，它由 V025 的幂等 ALTER 补上——所以下面既断言
-# 「models/V001 里有它」，也断言「V024 里没有它」，把这次拆分本身钉住。
+# 「models/V001 里有它」，也断言「V024 里没有它」，以此固定这次拆分。
 KEY_SCOPE_CK = "key_scope is null or key_scope in ('personal','shared','server')"
 
 # V031 给 ai_call_logs 补的 8 个 trace 列（全部 nullable、无默认值）与两个 CHECK。
@@ -118,7 +118,7 @@ CREDENTIAL_INDEXES = {
     ("ai_credentials", False, ("scope", "enabled")),
 }
 
-# ai_quota.kind 的 CHECK 有三代，全部写死在这里（迁移是历史事实）：
+# ai_quota.kind 的 CHECK 有三代，全部固定在这里（迁移是历史事实）：
 #   V024 枚举（ocr / chat） → V026 放宽成前缀式（+ ocr_*）→ V051 收敛成
 #   「af 或 ocr_*」（用户侧只剩统一 AF 池，站点级按引擎分开记）。
 LEGACY_QUOTA_KIND_CK = "kind in ('ocr','chat')"
@@ -138,7 +138,7 @@ HEADERS_JSON_CK = "headers_json is json"
 EXPIRY_COLUMN = "expires_at"
 
 # ai_ocr_engines.kind 的三代集合：V026 建表时三值，V027 扩到五值（+baidu/groq），
-# V029 再扩到六值（+zhipu）。三代都写死：迁移是历史事实，不能让旧迁移去追新态。
+# V029 再扩到六值（+zhipu）。三代都固定：迁移是历史事实，不能让旧迁移追新状态。
 LEGACY_OCR_KIND_CK = "kind in ('tencent','aliyun','rapidocr')"
 V027_OCR_KIND_CK = "kind in ('tencent','aliyun','rapidocr','baidu','groq')"
 OCR_KIND_CK = "kind in ('tencent','aliyun','rapidocr','baidu','groq','zhipu')"
@@ -335,7 +335,7 @@ def test_trace_migration_adds_the_columns_the_models_declare() -> None:
     for frag in added:
         name, type_, notnull, default = ddl_check._parse_column(frag)
         assert (type_, notnull, default) == expected_columns[name]
-    # 全部 nullable 且没有默认值：存量行留 NULL，「未知」不该被 0 顶替。
+    # 全部 nullable 且没有默认值：存量行留 NULL，「未知」不应被 0 替代。
     assert {frag.split()[0].lower() for frag in added} == set(TRACE_COLUMNS)
     for frag in added:
         _name, _type, notnull, default = ddl_check._parse_column(frag)
@@ -470,8 +470,8 @@ def test_proposal_migration_adds_the_columns_and_widens_the_status_check() -> No
         assert notnull is False
         assert default is None
 
-    # 先 DROP 再 ADD：只 ADD 会在约束名已被占用时被 -2264 吞掉，于是执行仍然
-    # 缺 executing——这一条把顺序钉住。
+    # 先 DROP 再 ADD：只 ADD 会在约束名已被占用时捕获 -2264，于是执行仍然
+    # 缺少 executing——这一条固定执行顺序。
     assert re.search(
         r"ALTER TABLE ai_agent_events DROP CONSTRAINT ck_ai_agent_events_status",
         extracted,
@@ -486,7 +486,7 @@ def test_proposal_migration_adds_the_columns_and_widens_the_status_check() -> No
               for name, expr in constraints]
     assert parsed == [("ck", AGENT_STATUS_CK)]
 
-    # 幂等性：DROP 要吞 -2443（约束不存在），ADD 要吞 -2264（重跑）。
+    # 幂等性：DROP 要忽略 -2443（约束不存在），ADD 要忽略 -2264（重跑）。
     assert "IF SQLCODE NOT IN (-2443, -2264, -955) THEN RAISE; END IF;" in text
     assert "IF SQLCODE NOT IN (-2264, -955) THEN RAISE; END IF;" in text
     # 历史迁移不得回头改：V034 之外的两份仍然描述各自的年代。
@@ -496,7 +496,7 @@ def test_proposal_migration_adds_the_columns_and_widens_the_status_check() -> No
 
 
 def test_seed_ai_chat_burst_is_mirrored_in_both_files() -> None:
-    """``ai_chat_burst`` 只建种子：两份文件必须一致，且 mode 为 alert（不封人）。"""
+    """``ai_chat_burst`` 只建种子数据：两份文件必须一致，且 mode 为 alert（不封人）。"""
     for path in (_migration(AGENT_FILE), DDL_DIR / "V001__initial_schema.sql"):
         text = ddl_check.extract_execute_immediate(path.read_text(encoding="utf-8"))
         assert "'ai_chat_burst'" in text, path.name
@@ -612,7 +612,7 @@ def test_ocr_migration_matches_models_and_v001() -> None:
 def test_v027_extends_kind_to_the_modeled_set() -> None:
     """V027 只做一件事：把 kind 的 CHECK 扩到 models/V001 的五值集合。
 
-    三件事都必须钉住：约束名与表达式逐字一致、幂等是先读后改（重复执行 no-op）、
+    三件事都必须固定：约束名与表达式逐字一致、幂等是先读后改（重复执行 no-op）、
     以及历史迁移 V026 保持冻结（不得提前出现 baidu/groq）。
     """
     text = _ocr_kind_text()
@@ -631,7 +631,7 @@ def test_v027_extends_kind_to_the_modeled_set() -> None:
     assert parsed == ("ck", V027_OCR_KIND_CK)
 
     # V027 是**历史态**：models/V001 现在已是六值（V029 加了 zhipu），所以这里不
-    # 要求与当前集合逐字相等，而是钉住「五值该有的都有、六值里的 zhipu 还没有」。
+    # 要求与当前集合逐字相等，而是断言「五值该有的都有、六值里的 zhipu 还没有」。
     for literal in ("'tencent'", "'aliyun'", "'rapidocr'", "'baidu'", "'groq'"):
         assert literal in parsed[1]
     assert "'zhipu'" not in parsed[1]
@@ -755,7 +755,7 @@ def test_credentials_migration_is_idempotent_on_existing_objects() -> None:
     text = _credentials_text()
     assert "-955" in text
     assert "-1408" in text
-    # ALTER TABLE ADD 列已存在 -> ORA-01430：存量库重复执行不能炸在加列上。
+    # ALTER TABLE ADD 列已存在 -> ORA-01430：存量库重复执行不能在加列时失败。
     assert "-1430" in text
     assert "EXECUTE IMMEDIATE" in text
 
@@ -772,8 +772,8 @@ def test_ocr_migration_is_idempotent_on_existing_objects() -> None:
 def test_v028_adds_exactly_the_modeled_expiry_column() -> None:
     """V028 只做一件事：给 ai_credentials 补 ``expires_at``（与 models/V001 同型）。
 
-    三件事都必须钉住：列定义逐字段一致（类型 / NOT NULL / 默认值）、幂等是
-    「吞 ORA-01430/-955」、以及历史迁移 V025/V026 保持冻结（不得提前出现该列）。
+    三件事都必须固定：列定义逐字段一致（类型 / NOT NULL / 默认值）、幂等是
+    「忽略 ORA-01430/-955」、以及历史迁移 V025/V026 保持冻结（不得提前出现该列）。
     """
     extracted = ddl_check.extract_execute_immediate(_expiry_text())
     modeled = ddl_check.parse_models()
@@ -859,7 +859,7 @@ def test_api_keys_migration_matches_models_and_v001() -> None:
 
 
 def test_api_keys_columns_carry_the_documented_shape() -> None:
-    """列的「形状」是这次迁移的实质内容：NOT NULL / 默认值 / 可空都在这里钉住。"""
+    """列的「形状」是这次迁移的实质内容：NOT NULL / 默认值 / 可空都在这里固定。"""
     columns = ddl_check.parse_models()["tables"]["ai_api_keys"]["columns"]
 
     assert columns["user_oid"] == ("varchar2(24)", True, None)
@@ -875,7 +875,7 @@ def test_api_keys_columns_carry_the_documented_shape() -> None:
 
 
 def test_api_keys_migration_is_idempotent_on_existing_objects() -> None:
-    """重跑不能炸：表已存在 → -955，索引已存在 → -1408。"""
+    """重跑不能失败：表已存在 → -955，索引已存在 → -1408。"""
     text = _api_keys_text()
 
     assert "EXECUTE IMMEDIATE" in text
@@ -941,7 +941,7 @@ def test_conversations_migration_matches_models_and_v001() -> None:
     modeled = ddl_check.parse_models()
     v001 = ddl_check.parse_v001()
 
-    # 这份迁移只建这三张表：多出一张说明夹带了别的车道的东西。
+    # 这份迁移只建这三张表：多出一张说明夹带了其他并行任务的改动。
     assert set(migration["tables"]) == CONVERSATION_TABLES
 
     for table in sorted(CONVERSATION_TABLES):
@@ -965,7 +965,7 @@ def test_conversations_migration_matches_models_and_v001() -> None:
 
 
 def test_active_run_uniqueness_is_a_function_unique_index() -> None:
-    """两个 CASE 索引是唯一性的第二道闸，三处（V035 / models / V001）逐字一致。"""
+    """两个 CASE 索引是唯一性的第二层保证，三处（V035 / models / V001）逐字一致。"""
     migration = _conversations()
     v001 = ddl_check.parse_v001()
     modeled = ddl_check.parse_models()
@@ -1006,7 +1006,7 @@ def test_conversation_and_run_columns_carry_the_documented_shape() -> None:
     conversations = modeled["tables"]["ai_conversations"]["columns"]
     assert conversations["oid"] == ("varchar2(32)", True, None)
     assert conversations["owner_oid"] == ("varchar2(24)", True, None)
-    # mode 是 Oracle 保留字：物理名带引号（ddl_check 会把引号吃掉，名字仍是 mode）。
+    # mode 是 Oracle 保留字：物理名带引号（ddl_check 会去掉引号，名字仍是 mode）。
     assert conversations["mode"] == ("varchar2(8)", True, None)
     # 标题/模型可空：首条消息还没生成标题、model=NULL 表示用服务端默认。
     assert conversations["title"] == ("varchar2(120)", False, None)
@@ -1034,7 +1034,7 @@ def test_conversation_and_run_columns_carry_the_documented_shape() -> None:
     assert runs["cancel_requested"] == ("number(1)", True, "0")
     assert runs["heartbeat_at"] == ("timestamp", False, None)
     assert runs["started_at"] == ("timestamp", False, None)
-    # token 与 rounds 可空：NULL = 未知，不拿 0 顶替。
+    # token 与 rounds 可空：NULL = 未知，不用 0 替代。
     for column in (
         "rounds",
         "prompt_tokens",
@@ -1097,7 +1097,7 @@ def test_conversation_oids_are_32_hex_without_the_object_id_check() -> None:
 
 
 def test_conversations_migration_is_idempotent_on_existing_objects() -> None:
-    """重跑不能炸：表已存在 → -955，索引已存在 → -1408。"""
+    """重跑不能失败：表已存在 → -955，索引已存在 → -1408。"""
     text = _conversations_text()
 
     assert "EXECUTE IMMEDIATE" in text
@@ -1172,7 +1172,7 @@ def test_scene_migration_is_idempotent_on_existing_columns() -> None:
 
 
 def test_control_migration_is_idempotent_on_existing_columns() -> None:
-    """重跑不能炸：列已存在 → -1430，表不存在 → -942。"""
+    """重跑不能失败：列已存在 → -1430，表不存在 → -942。"""
     text = _control_text()
 
     for code in ("-1430", "-942"):
@@ -1242,7 +1242,7 @@ def test_ai_models_columns_carry_the_documented_shape() -> None:
 
 
 def test_ai_models_migration_is_idempotent_on_existing_objects() -> None:
-    """重跑不能炸：表已存在 → -955，索引已存在 → -1408。"""
+    """重跑不能失败：表已存在 → -955，索引已存在 → -1408。"""
     text = _models_text()
 
     assert "EXECUTE IMMEDIATE" in text
@@ -1299,7 +1299,7 @@ def test_v051_converges_the_quota_kind_checks() -> None:
 
 
 def test_v051_merges_the_source_rows_into_one_af_row() -> None:
-    """归并口径要能一眼核对：used 相加、上限优先 chat、删源行、24 位 oid。"""
+    """归并口径要便于核对：used 相加、上限优先 chat、删源行、24 位 oid。"""
     text = _unify_text()
 
     # 备份段先落：没有它，「归并算错了」就是不可回滚的数据损坏。
@@ -1311,8 +1311,8 @@ def test_v051_merges_the_source_rows_into_one_af_row() -> None:
         < text.index("ADD CONSTRAINT ck_ai_quota_kind")
     )
 
-    # 上限：chat 行优先，没有 chat 行才用 ocr 行，都没有则 0（NVL 只吃两参，
-    # 三参兜底必须用 COALESCE——写成 NVL 会 ORA-00909）。
+    # 上限：chat 行优先，没有 chat 行才用 ocr 行，都没有则 0（NVL 只接受两参，
+    # 三参情形必须用 COALESCE——写成 NVL 会 ORA-00909）。
     assert "COALESCE(MAX(CASE WHEN kind = 'chat' THEN limit_count END)," in text
     assert "MAX(CASE WHEN kind = 'ocr' THEN limit_count END)," in text
     # 已用量：chat + ocr × AI_OCR_AF_COST(=1)，set-based 归并直接收 SUM。
@@ -1323,7 +1323,7 @@ def test_v051_merges_the_source_rows_into_one_af_row() -> None:
     assert "ALTER SESSION DISABLE PARALLEL DML" in text
     # oid 必须满足 ck_ai_quota_oid（24 位小写 hex）。
     assert "SUBSTR(LOWER(RAWTOHEX(SYS_GUID())), 1, 24)" in text
-    # 源行在归并后删除：这既是「只留一个池」的落点，也是重跑 no-op 的前提。
+    # 源行在归并后删除：这既是「只留一个池」的目标状态，也是重跑 no-op 的前提。
     assert "DELETE FROM ai_quota" in text
     assert "kind IN ('chat','ocr')" in text
 
@@ -1345,14 +1345,14 @@ def test_v051_converges_role_quotas_before_tightening_the_check() -> None:
 
 
 def test_v051_is_idempotent() -> None:
-    """重跑不能炸，也不能把备份表覆盖成「迁移后的样子」。"""
+    """重跑不能失败，也不能把备份表覆盖成「迁移后的样子」。"""
     text = _unify_text()
 
     assert "EXECUTE IMMEDIATE" in text
     # 表已存在 → -955；约束名已占用 → -2264；约束不存在 → -2443；表不存在 → -942。
     for code in ("-955", "-2264", "-2443", "-942"):
         assert code in text
-    # 备份段只吞 -955（重跑时保留第一次的原始快照）。
+    # 备份段只忽略 -955（重跑时保留第一次的原始快照）。
     backup_block = text[text.index("CREATE TABLE ai_quota_bak_v051") - 200 :]
     assert "IF SQLCODE != -955 THEN RAISE; END IF;" in backup_block[:600]
 
@@ -1365,7 +1365,7 @@ def test_v051_is_idempotent() -> None:
 def test_v054_ai_agent_acks_matches_models_and_v001() -> None:
     """V054 只建这一张表，形状必须与 models / V001 完全一致。
 
-    ``ddl_check`` 只比 models ↔ V001，V054 是存量实例的补丁：它一漂，
+    ``ddl_check`` 只比 models ↔ V001，V054 是存量实例的补丁：它与模型不一致时，
     存量与新实例就会长出两种表形状。
     """
     ack = _parsed(_migration("V054__ai_agent_acks.sql"))

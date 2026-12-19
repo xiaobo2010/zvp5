@@ -18,30 +18,3 @@ export type AiChatScene = 'chat' | 'markdown-assistant'
 export async function listModels(): Promise<AiModelList> {
   return aiFetchJson<AiModelList>('/ai/v1/models', { method: 'GET' })
 }
-
-/** 从上游原始 JSON 里取回文本；形状不认识就回空串。 */
-export function readCompletionText(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') {
-    return ''
-  }
-  const choices = (payload as { choices?: unknown }).choices
-  if (!Array.isArray(choices) || choices.length === 0) {
-    return ''
-  }
-  const first = choices[0]
-  if (!first || typeof first !== 'object') {
-    return ''
-  }
-  const message = (first as Record<string, unknown>).message
-  if (message && typeof message === 'object') {
-    const content = (message as Record<string, unknown>).content
-    if (typeof content === 'string') {
-      return content
-    }
-  }
-  const text = (first as Record<string, unknown>).text
-  if (typeof text === 'string') {
-    return text
-  }
-  return ''
-}

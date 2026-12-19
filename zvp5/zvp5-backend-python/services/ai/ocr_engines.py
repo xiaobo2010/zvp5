@@ -5,7 +5,7 @@
     result = await ENGINES[kind]().recognize(image, mime, secret, config)
 
 ``secret`` 是 ``ai_ocr_engines.secret_cipher`` 解密后的凭证 **dict**，``config``
-是 ``config_json`` 解析后的 dict。凭证的加解密不在这里做：本模块只吃明文
+是 ``config_json`` 解析后的 dict。凭证的加解密不在这里做：本模块只接收明文
 （进程内），写库口径由 :mod:`services.ai.crypto` 决定。
 
 统一结果形状（上层只依赖 ``text`` / ``lines`` / ``engine`` / ``raw``）::
@@ -19,15 +19,15 @@
 
 * ``confidence`` 统一到 ``0..1``。腾讯是 0-100，阿里 ``prob`` 本来就是 0-1
   —— 如果在适配器外再除一次 100，腾讯的分数就会被压成 0.0099，展示层看不出错，
-  只有排序会悄悄坏掉。
+  只有排序会静默失效。
 * ``box`` **保留厂商原始结构**（腾讯是 ``{"X","Y","Width","Height"}``，阿里是
-  四个点的列表）。上层不依赖它，所以不做格式统一：强行转成同一个形状只会丢掉
+  四个点的列表）。上层不依赖它，所以不做格式统一：强行转成同一个形状只会丢失
   这里用不上的信息。
 * 空结果也是成功：识别不出字时返回 ``text=""`` 和空 ``lines``，而不是抛异常。
   「图上没字」和「引擎坏了」是两件事，混成同一个异常会让重试逻辑白跑。
 
 依赖全部**延迟导入**：`tencentcloud-sdk-python-ocr` / `alibabacloud-ocr-api20210707`
-都是重包，装不上或没装的部署不该在 import 阶段把整个网关带崩；缺依赖时抛
+都是重量级依赖，未安装的部署不该在 import 阶段导致整个网关崩溃；缺依赖时抛
 :class:`OcrEngineError`，消息可直接进审计日志（不含任何凭证）。
 
 百度与 Groq 走项目自带的 ``httpx`` **手写 HTTP**，不引 SDK：百度 ``baidu-aip``
@@ -90,12 +90,12 @@ ALIYUN_DEFAULT_ENDPOINT = "ocr-api.cn-hangzhou.aliyuncs.com"
 # 比 ``general_basic`` 慢一点但中英混排准得多）。
 BAIDU_DEFAULT_ENDPOINT = "https://aip.baidubce.com"
 BAIDU_DEFAULT_OCR_API = "accurate_basic"
-# 换 token 的提前量（秒）。上游 ``expires_in`` 是 30 天，掐点复用 token 会偶发
+# 换 token 的提前量（秒）。上游 ``expires_in`` 是 30 天，到点复用 token 会偶发
 # ``error_code 110``；留 5 分钟缓冲，代价是每 30 天多一次换 token 请求。
 BAIDU_TOKEN_REFRESH_MARGIN = 300.0
 
-# Groq：OpenAI 兼容端点。``model`` 一律从 ``config`` 读，**不写死**——Groq 的
-# 可用视觉模型换得比 SDK 版本还快，写死等于给自己埋一个定时 404。
+# Groq：OpenAI 兼容端点。``model`` 一律从 ``config`` 读，**不固定**——Groq 的
+# 可用视觉模型变化比 SDK 版本还快，固定会导致后续必然出现 404。
 GROQ_DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_DEFAULT_MODEL = "qwen/qwen3.8-27b"
 GROQ_DEFAULT_REASONING_EFFORT = "none"
@@ -104,7 +104,7 @@ GROQ_DEFAULT_REASONING_EFFORT = "none"
 # 1000 是免费层的硬上限；Dev Tier 可用 ``config["max_tokens"]`` 调大。
 GROQ_DEFAULT_MAX_TOKENS = 1000
 
-# 智谱 BigModel（OpenAI 兼容 v4）。定位是**境内免费兜底**：免费视觉模型没有公开
+# 智谱 BigModel（OpenAI 兼容 v4）。定位是**境内免费后备**：免费视觉模型没有公开
 # 的日/月 token 上限，只按「并发数」限流（具体值在控制台），比腾讯/百度的
 # 1000 次/月宽松得多。
 #
@@ -205,7 +205,7 @@ def _plain(value: Any) -> Any:
     """把 numpy 数组/元组等转成纯 Python 结构，保证结果可 JSON 序列化。
 
     ``raw`` 会被写进 ``file_ocr.raw_json``（CLOB），带 numpy 标量的 dict 在
-    ``json.dumps`` 那一步才会炸——在适配器出口处收敛比在写库处补救便宜。
+    ``json.dumps`` 那一步才会抛异常——在适配器出口处收敛比在写库处补救成本更低。
     """
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -229,7 +229,7 @@ def _base64_payload(image: bytes | bytearray | str) -> str:
     """出站 base64：**不带** ``data:image/png;base64,`` 前缀。
 
     腾讯要求裸 base64。调用方如果直接传了 data URL（前端常见形态），在这里剥掉
-    前缀而不是让请求带着 ``data:`` 去撞上游的 400——那种报错看不出真正原因。
+    前缀而不是让请求带着 ``data:`` 触发上游 400——那种报错看不出真正原因。
     """
     if isinstance(image, (bytes, bytearray)):
         return base64.b64encode(bytes(image)).decode("ascii")
@@ -264,7 +264,7 @@ def _async_http_client(timeout: float) -> Any:
     """建一个 ``httpx.AsyncClient``；httpx 缺失时给可照装的提示。
 
     单独成函数是为了可测：用例 monkeypatch 这个工厂，把
-    ``httpx.MockTransport`` 塞进去，就能在不碰网络、不用真凭证的前提下断言
+    ``httpx.MockTransport`` 传进去，就能在不访问网络、不用真实凭证的前提下断言
     出站 URL / 头 / body（比 mock 掉整个适配器方法有信息量得多）。
     """
     try:
@@ -289,7 +289,7 @@ def _shared_http_client() -> Any:
 
     绑定的局限与 ``providers`` 一致：``httpx.AsyncClient`` 属于创建它的事件循环。
     生产是一个进程一个循环；万一被换到别的循环里调用（脚本、用例的
-    ``asyncio.run``），这里检测到循环变了就重建，而不是拿旧 client 去炸。
+    ``asyncio.run``），这里检测到循环变化就重建，而不是复用旧 client 导致异常。
     生命周期由 :func:`aclose` 收尾（``scheduler.shutdown_event`` 调用）。
     """
     global _http_client, _http_client_loop
@@ -320,10 +320,10 @@ async def aclose() -> None:
 
 
 def _reset_http_client() -> None:
-    """丢掉缓存的 client，不 close——用例隔离专用。
+    """丢弃缓存的 client，不 close——用例隔离专用。
 
     用例通常各自 ``asyncio.run`` 一个新事件循环，跨循环 close 旧 client 反而会
-    炸；这里只断引用，MockTransport 没有真实的 socket 需要收尾。
+    异常；这里只断开引用，MockTransport 没有真实的 socket 需要收尾。
     """
     global _http_client, _http_client_loop
     _http_client = None
@@ -331,7 +331,7 @@ def _reset_http_client() -> None:
 
 
 def _truncate(value: Any, limit: int = 200) -> str:
-    """错误信息截断：上游 500 的 HTML 整页塞进异常会把日志冲爆。"""
+    """错误信息截断：上游 500 的 HTML 整页放入异常会使日志暴增。"""
     text = "" if value is None else str(value)
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit] + "…"
@@ -516,13 +516,13 @@ class AliyunOcrEngine:
         client_config.endpoint = endpoint
         client = sdk.Client(client_config)
 
-        # body 与 Url 二选一：走 body 是为了不吃「上游还得能公网抓到图」的隐性前提。
+        # body 与 Url 二选一：走 body 是为了避免「上游需要能从公网抓取图片」这一隐性前提。
         request = sdk.models.RecognizeGeneralRequest(body=bytes(image))
         runtime = sdk.util_models.RuntimeOptions()
         runtime.read_timeout = int(config.get("timeout") or DEFAULT_TIMEOUT)
         runtime.connect_timeout = int(config.get("timeout") or DEFAULT_TIMEOUT)
 
-        # Tea 客户端是阻塞的 requests 调用：直接在事件循环里跑会卡住整个 worker。
+        # Tea 客户端是阻塞的 requests 调用：直接在事件循环中执行会阻塞整个 worker。
         response = await anyio.to_thread.run_sync(
             lambda: client.recognize_general_with_options(request, runtime)
         )
@@ -696,7 +696,7 @@ class BaiduOcrEngine:
     2. ``/rest/2.0/ocr/v1/{ocr_api}`` 送纯 base64 图片。
 
     ``confidence`` 一律为 ``None``：该接口不返回逐行置信度（``probability=true``
-    才有 ``probability.average``，但那是整包均值，塞进每一行就是编数据）。
+    才有 ``probability.average``，但那是整包均值，放入每一行就是编造数据）。
     """
 
     kind = KIND_BAIDU
@@ -744,7 +744,7 @@ class BaiduOcrEngine:
         data = _ok_json(response, self.kind)
         error_code = data.get("error_code")
         if error_code is not None:
-            # 110/111 是 token 失效/过期：把缓存条目丢掉，下次调用自动换新的。
+            # 110/111 是 token 失效/过期：把缓存条目丢弃，下次调用自动换新的。
             if str(error_code) in {"110", "111"}:
                 _baidu_drop_token(endpoint, api_key, secret_key)
             raise OcrEngineError(
@@ -788,7 +788,7 @@ GROQ_PROMPT = (
 # 智谱的提示词与 Groq 有一处刻意的不同：**不要坐标**。
 # 智谱官方文档里没有 grounding / 行级 bbox 契约（全文检索零命中），向模型要坐标
 # 只会得到一组看起来合理、实际对不上的数字，前端按它画高亮会画到错位置。
-# 所以这里只要 text，box 一律 None —— 「没有」比「猜的」诚实。
+# 所以这里只要 text，box 一律 None —— 不提供坐标优于提供推测坐标。
 ZHIPU_PROMPT = (
     "你是 OCR 引擎，请把图片里的文字逐行提取出来。要求：\n"
     "1. 只输出一个 JSON 对象，形如 {\"lines\":[{\"text\":\"第一行\"}]}，"
@@ -829,7 +829,7 @@ GROQ_RESPONSE_SCHEMA: dict = {
 
 
 def _json_object_from_text(text: str) -> dict | None:
-    """模型输出 → dict；顺手剥掉 ```` ```json ```` 围栏。
+    """模型输出 → dict；同时去除 ```` ```json ```` 围栏。
 
     ``strict`` 模式下理论上只有裸 JSON，但上游换模型/降级时偶尔会带上围栏
     或前导空白，剥一层比在这里报「解析失败」有用。
@@ -879,7 +879,7 @@ def _error_code(response: Any) -> str | None:
     """取上游错误体里的业务码（智谱 ``{"error":{"code":"1302"}}``）。
 
     只用于把「账户并发超限(1302)」和「平台过载(1305)」区分到日志里——处置动作
-    不同，混成一条 message 之后运维只能靠猜。
+    不同，混成一条 message 之后运维只能自行推断。
     """
     try:
         payload = response.json()
@@ -911,7 +911,7 @@ def _openai_vision_choice(data: dict, kind: str, max_tokens: int) -> tuple[Any, 
     """取 ``choices[0]``，并把「输出触顶」变成硬失败。
 
     OpenAI 兼容系（Groq / 智谱）在输出触顶时都返回 **HTTP 200 +**
-    ``finish_reason="length"``：内容被砍掉一截，调用方却看不出任何错误。实测
+    ``finish_reason="length"``：内容被截断一截，调用方却看不出任何错误。实测
     一张 38 行的正文页在 Groq 上只回 25 行且伴随改写——这种「成功但残缺」必须
     在归一化之前拦住，绝不放行到上层。
     """
@@ -934,7 +934,7 @@ def _openai_vision_lines(
 ) -> list[dict]:
     """把模型输出的 JSON 正文归一化成行列表。
 
-    ``allow_box=False`` 用于**没有坐标契约**的上游（智谱）：即使模型自己塞了一组
+    ``allow_box=False`` 用于**没有坐标契约**的上游（智谱）：即使模型自己填入了一组
     box，也一律丢弃。编出来的坐标比没有坐标更危险——前端会按它画高亮，画到错的
     位置比不画更误导。
     """
@@ -1079,7 +1079,7 @@ class GroqOcrEngine:
 
 
 class ZhipuOcrEngine:
-    """智谱 BigModel（OpenAI 兼容 v4）视觉模型，定位**境内免费兜底**。
+    """智谱 BigModel（OpenAI 兼容 v4）视觉模型，定位为**境内免费后备**。
 
     选它的理由是额度形态：免费视觉模型没有公开的日/月 token 上限，只按「并发数」
     限流（具体值在控制台），比腾讯/百度的 1000 次/月宽松得多。代价是下面四条，
@@ -1087,7 +1087,7 @@ class ZhipuOcrEngine:
 
     * **没有 json_schema/strict**：官方只支持 ``response_format={"type":
       "json_object"}``，且明说「不能保证返回数据始终合法」。所以 schema 写进
-      prompt，解析后再校验 ``lines`` 形状，不合格直接失败——不猜、不补。
+      prompt，解析后再校验 ``lines`` 形状，不合格直接失败——不推断、不补全。
     * **没有 bbox 契约**：``box`` 恒 ``None``（见 ``ZHIPU_PROMPT`` 的注释）。
     * **限流按并发**：429 的业务码 1302（账户并发超限）/ 1305（平台过载），官方
       错误体没有 ``Retry-After``。
@@ -1149,7 +1149,7 @@ class ZhipuOcrEngine:
         except (TypeError, ValueError):
             raise OcrEngineError("zhipu engine temperature must be a number") from None
         if not 0 < temperature < 1:
-            # 官方区间 (0,1)：0 和 1 都不合法。本地先拦，别让上游用 400 告诉我们。
+            # 官方区间 (0,1)：0 和 1 都不合法。本地先拦截，避免等上游返回 400。
             raise OcrEngineError(
                 "zhipu engine temperature must be between 0 and 1 (exclusive)"
             )
@@ -1177,7 +1177,7 @@ class ZhipuOcrEngine:
             "stream": False,
         }
         # json_object 是软约束；万一某个型号不收这个字段，把 config["json_mode"]
-        # 设成 false 就退回纯 prompt 约束，而不是让整条链路吃 400。
+        # 设成 false 就退回纯 prompt 约束，而不是导致整条链路收到 400 响应。
         if config.get("json_mode", True):
             body["response_format"] = {"type": "json_object"}
         # 4.6V 可开关；换到强制思考的型号时把 config 里设成 "" 来省略该字段。
@@ -1212,7 +1212,7 @@ class ZhipuOcrEngine:
                     f"{_truncate(getattr(response, 'text', ''))}",
                     retry_after=retry_after,
                 )
-            # 上游给了 Retry-After 就听它的；否则走固定退避表（末项兜底）。
+            # 上游提供 Retry-After 时优先使用；否则使用固定退避表（取最后一项）。
             delay = (
                 retry_after
                 if retry_after is not None

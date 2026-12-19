@@ -2,11 +2,11 @@
 
 三条契约：
 
-* 同 key 的 N 个并发未命中只跑一次 ``loader``，结果/异常对所有等待者一致；
+* 同 key 的 N 个并发未命中只执行一次 ``loader``，结果/异常对所有等待者一致；
   失败后登记表必须干净，下一个请求能重新回源；
 * 不同 key 之间不互相串行；
 * ``bump_epoch`` 把 ``INCR`` + ``EXPIRE`` 放进同一个 ``MULTI/EXEC``（不允许
-  先 INCR 再断连，留下没有 TTL 的永久 epoch key），Redis 不可用时照旧静默降级；
+  先 INCR 再断连，留下没有 TTL 的永久 epoch key），Redis 不可用时仍然静默降级；
 * DB 控制台改行后 ``conversations`` 也必须失效（``conv`` / ``convlatest``）。
 """
 
@@ -217,7 +217,7 @@ def test_different_keys_are_not_serialized(client: FakeClient) -> None:
 
 
 def test_foreign_loop_entry_is_not_awaited() -> None:
-    """登记项属于别的循环时，调用方直接回源，不去等一个挂不上的 Future。"""
+    """登记项属于别的循环时，调用方直接回源，不去等一个无法绑定的 Future。"""
     cache._reset_for_tests()
     other_loop = asyncio.new_event_loop()
     calls = {"n": 0}
@@ -309,7 +309,7 @@ def test_content_console_invalidates_conversations(monkeypatch) -> None:
     assert "conversations" in bumped
     assert "notifications" in bumped
     assert "changelog" in bumped
-    # 与 db.cache 的键空间对齐，且顺序固定（新增域不许悄悄漏掉）。
+    # 与 db.cache 的键空间对齐，且顺序固定（新增域不得被遗漏）。
     assert set(bumped) == set(cache.SCOPE_PREFIXES)
     assert bumped == [
         "users",

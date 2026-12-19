@@ -7,7 +7,6 @@ import type {
   AiAgentUsage
 } from '@/../types/ai'
 import { reactive } from 'vue'
-import type { ChatTurn } from './chatSession'
 
 /**
  * 智能体模式的展示模型。
@@ -161,7 +160,7 @@ export function isAgentUnlocked(now: number = Date.now()): boolean {
 /**
  * 记下服务端给的到期时间。
  *
- * 解析不了（空串、垃圾值）就落成未解锁，不拿硬编码的 30 分钟兜底：
+ * 解析不了（空串、无效值）就落成未解锁，不拿硬编码的 30 分钟作为默认值：
  * 窗口长度只认服务端这一个来源。
  */
 export function setAgentUnlockedUntil(iso: string): number | null {
@@ -256,22 +255,6 @@ export interface AgentProposalCard {
   errorTitle?: string
   errorHint?: string
   requestId?: string | null
-}
-
-/** 对话页的一轮：对话模式只用到基类字段，智能体模式多挂事件与提案。 */
-export type PageTurn = ChatTurn & {
-  mode?: 'chat' | 'agent'
-  events?: AgentEventView[]
-  proposals?: AgentProposalCard[]
-  /** run 的终止原因（触顶/超时），用于顶部提示而非报错。 */
-  stopReason?: AiAgentStopReason | null
-  /** run 的轮数与 token 用量。 */
-  rounds?: number
-  usage?: AiAgentUsage | null
-  /** 回看一次历史 run 的事件。 */
-  replay?: AgentEventView[] | null
-  replayLoading?: boolean
-  replayFailed?: boolean
 }
 
 /** 标签键覆盖：名字翻译不走 `tools.<snake_case>` 通配的那几条。 */
@@ -395,7 +378,7 @@ function readNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-/** 事件数组的防御性收敛：形状不认识的行直接丢弃，不让一条脏数据打挂整页。 */
+/** 事件数组的防御性收敛：形状不认识的行直接丢弃，避免单条异常数据导致整页崩溃。 */
 export function normalizeEventViews(raw: unknown): AgentEventView[] {
   if (!Array.isArray(raw)) {
     return []
@@ -527,7 +510,7 @@ export function normalizePreview(raw: unknown): AiAgentPreview | null {
   }
 }
 
-/** 提案数组 → 卡片（初始都是待确认）；缺 oid 的行丢掉，否则按钮没有句柄可调。 */
+/** 提案数组 → 卡片（初始都是待确认）；缺 oid 的行丢弃，否则按钮没有句柄可调。 */
 export function normalizeProposals(raw: unknown): AgentProposalCard[] {
   if (!Array.isArray(raw)) {
     return []
@@ -603,32 +586,6 @@ export function previewTitleKey(preview: AiAgentPreview | null): string {
     return 'ai.agent.preview.none'
   }
   return `ai.agent.preview.${preview.kind}`
-}
-
-/** 预览作用对象（路径 / 表名 / 主机）：给标题旁的一行摘要用。 */
-export function previewTarget(preview: AiAgentPreview | null): string {
-  if (!preview) {
-    return ''
-  }
-  switch (preview.kind) {
-    case 'diff':
-    case 'new_file':
-    case 'mkdir':
-    case 'delete':
-    case 'chmod':
-      return preview.path
-    case 'rename':
-      return preview.from
-    case 'row_insert':
-    case 'row_update':
-    case 'row_delete':
-      return preview.table
-    case 'sql':
-    case 'command':
-      return preview.target
-    default:
-      return ''
-  }
 }
 
 /** diff 的行分类：新增 / 删除 / 上下文 / 块头。 */

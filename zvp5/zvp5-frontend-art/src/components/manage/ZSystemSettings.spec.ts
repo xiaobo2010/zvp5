@@ -452,7 +452,7 @@ describe('设置页', () => {
     expect(wrapper.findAll('.flat-dict__row')).toHaveLength(2)
     // i18n 在测试里被 mock 成「原文返回」，kindLabel 认不出翻译就退回原键名
     expect(wrapper.findAll('.flat-dict__key').map((node) => node.text())).toEqual(['ocr', 'chat'])
-    // 嵌套 dict（角色额度）仍然走表格，没有被扁平分支吃掉
+    // 嵌套 dict（角色额度）仍然走表格分支，未被扁平分支截获
     expect(wrapper.findAll('.role-quota__table tbody tr')).toHaveLength(1)
 
     await wrapper.findAll('.flat-dict__row .el-input-number-stub')[1]!.setValue('50')

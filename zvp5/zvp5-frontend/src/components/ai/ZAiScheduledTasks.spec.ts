@@ -242,7 +242,7 @@ vi.mock('element-plus', async () => {
     }
   })
 
-  // 表单桩会真的跑一遍 rules：校验逻辑本身就是被测对象之一。
+  // 表单桩会实际执行一次 rules：校验逻辑本身就是被测对象之一。
   const ElForm = defineComponent({
     name: 'ElForm',
     props: { model: Object, rules: Object },
@@ -713,7 +713,7 @@ describe('定时任务列表', () => {
     await flushPromises()
 
     expect(elMessageErrorSpy).toHaveBeenCalled()
-    // 人话文案（标题 + 建议动作），不是裸错误码
+    // 可读文案（标题 + 建议动作），不是原始错误码
     expect(elMessageErrorSpy.mock.calls[0]![0]).toBe(
       'ai.errors.AI_SCHEDULE_FORBIDDEN.title：ai.errors.AI_SCHEDULE_FORBIDDEN.hint'
     )

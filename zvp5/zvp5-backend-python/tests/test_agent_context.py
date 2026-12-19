@@ -1,7 +1,7 @@
 """``services.agent.context``：上下文组装、水位判定、压缩切点与降级截断。
 
-这个模块的坑都在「错得很安静」那一侧：切点切在工具链中间会让上游 400；摘要放错
-位置会让前缀缓存全站同 key；水位判晚一点就是一次 400 或半截回答。所以这里断言的
+这个模块的问题都集中在「静默出错」这一类：切点切在工具链中间会让上游 400；摘要放错
+位置会让前缀缓存全站同 key；阈值判晚一点就是一次 400 或不完整回答。所以这里断言的
 是那些不变量本身——顺序、成对、单调、有界——而不是某段文案。
 """
 
@@ -149,7 +149,7 @@ def test_prefix_fingerprint_changes_only_at_compaction_point():
     base = prompt_cache.prefix_fingerprint(payload_plain)
     after = prompt_cache.prefix_fingerprint(payload_summary)
     assert after and after != base
-    # 摘要在两条 system 里，所以它必然进指纹；摘要不变时指纹也不变。
+    # 摘要包含在两条 system 中，所以必然参与前缀哈希；摘要不变时哈希也不变。
     assert prompt_cache.prefix_fingerprint(payload_summary_same) == after
 
 
@@ -190,7 +190,7 @@ def test_context_limit_prefers_the_model_level_context(monkeypatch):
     monkeypatch.setattr(settings, "AI_MODEL_CONTEXT_LIMITS", {"gpt-x": 128000}, raising=False)
     monkeypatch.setattr(settings, "AI_DEFAULT_CONTEXT_LIMIT", 4096, raising=False)
 
-    # 合格 ID 与裸名都要命中：窗口是模型的属性，不是渠道的。
+    # 合格 ID 与无前缀模型名都要命中：窗口是模型的属性，不是渠道的。
     assert context.context_limit("lab/gpt-x") == 64000
     assert context.context_limit("gpt-x") == 64000
     # 没配的模型继续走配置表 / 默认值。
@@ -407,7 +407,7 @@ def test_hard_truncate_never_drops_system_even_over_budget():
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + _turn(1) + _turn(2)
     trimmed = context.hard_truncate(messages, limit_tokens=10)
 
-    # system 是行为护栏 + 缓存前缀：超预算也留着，只丢历史。
+    # system 是行为护栏 + 缓存前缀：超预算也留着，只丢弃历史。
     assert trimmed[0] == messages[0]
     assert len(trimmed) == 2
     assert trimmed[-1] == messages[-1]
@@ -460,7 +460,7 @@ def test_hard_truncate_matches_the_quadratic_reference_on_random_inputs():
     """线性实现必须与旧实现**逐字节**等价（随机 300 组：角色混排 + 各种水位）。
 
     旧写法每轮都对「剩下的整段」``json.dumps`` 两次，长上下文里一次降级就是上万
-    次整段编码；这次换成一次预算 + 区间和。但「更快」不能换来切点漂移：少留一条
+    次整段编码；这次换成一次预算 + 区间和。但「更快」不能换来切点偏差：少留一条
     就少了一段工具结果，多留一条就可能又超限（下一次调用直接 400）。所以这里用
     旧实现当 oracle。
     """
@@ -496,7 +496,7 @@ def test_hard_truncate_matches_the_quadratic_reference_on_random_inputs():
 
 
 def test_hard_truncate_serializes_each_message_once(monkeypatch):
-    """序列化次数必须是 O(n)：旧实现是 O(n²)（每条丢一次、整段重算两次）。"""
+    """序列化次数必须是 O(n)：旧实现是 O(n²)（每条丢弃一次、整段重算两次）。"""
     calls = {"n": 0}
     real = context.json.dumps
 
@@ -512,7 +512,7 @@ def test_hard_truncate_serializes_each_message_once(monkeypatch):
     context.hard_truncate(messages, limit_tokens=400)
 
     # 上界 = 每条一次（+ head 的估算一次）再留一点余量；O(n²) 在这个规模上是
-    # 数百次，一眼能分开。故意用一个宽松的常数，避免钉死实现细节。
+    # 数百次，容易区分。故意使用宽松的常数，避免固定实现细节。
     assert calls["n"] <= len(messages) + 5
 
 
@@ -565,7 +565,7 @@ async def test_compact_propagates_upstream_failure():
     async def complete(messages: list[dict], max_tokens: int) -> str:
         raise RuntimeError("upstream down")
 
-    # 降级（换候选 / 硬截断）是调用方的决定，这里不许吞。
+    # 降级（换候选 / 硬截断）是调用方的决定，这里不得忽略异常。
     with pytest.raises(RuntimeError, match="upstream down"):
         await context.compact(_turn(1), [], complete=complete)
 

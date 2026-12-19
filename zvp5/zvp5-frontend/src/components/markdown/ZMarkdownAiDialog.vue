@@ -48,7 +48,7 @@ const AI_SCENE_MARKDOWN = 'markdown-assistant'
  * 流式期间预览的刷新节奏。
  *
  * markdown 解析 + 净化不便宜，逐字重渲染会把主线程占满；每 300ms 最多一次，
- * 结束后再完整渲染一次收尾。
+ * 结束后再完整渲染一次以完成收尾。
  */
 const STREAM_PREVIEW_THROTTLE_MS = 300
 
@@ -138,7 +138,7 @@ function syncPreview(force = false): void {
   commitPreview()
 }
 
-// 手工改了原文：预览跟着走（流式期间不打扰，流的增量自己会刷）。
+// 手工修改原文：预览随之更新（流式期间不打断，流的增量会自动刷新）。
 watch(result, () => {
   if (!loading.value) {
     syncPreview(true)
@@ -200,7 +200,7 @@ async function run(): Promise<void> {
   error.value = null
   interrupted.value = false
   loading.value = true
-  // 流式期间直接看渲染结果：边生成边看排版，比盯纯文本舒服。
+  // 流式期间直接查看渲染结果：边生成边看排版，比查看纯文本更直观。
   resultView.value = 'preview'
   controller = new AbortController()
   try {
@@ -223,7 +223,7 @@ async function run(): Promise<void> {
     })
     const final = stripWrappingFence(out.text || result.value).trim()
     result.value = final
-    // 收尾：完整渲染一次，最终文本一字不差。
+    // 结束处理：完整渲染一次，确保最终文本完全一致。
     syncPreview(true)
     if (out.error) {
       // 流内错误帧是明确失败，不是截断：正文（若有）照旧展示，警告换成错误。
@@ -431,7 +431,7 @@ function apply(): void {
   overflow-y: auto;
 }
 
-/* 思考过程：弱化的旁注，不与正文抢注意力 */
+/* 思考过程：弱化的旁注，不与正文争夺注意力 */
 .yg-markdown-ai__reasoning {
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--el-border-color-lighter);

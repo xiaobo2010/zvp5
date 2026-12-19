@@ -180,23 +180,36 @@ async function onSortChange(data: {
   refresh()
 }
 
+let lastSwipeAt = 0
+
+/** touch / pointer 两套滑动监听会同时收到同一次手势，只放行先到的那一次。 */
+function claimSwipe() {
+  const now = Date.now()
+  if (now - lastSwipeAt < 300) {
+    return false
+  }
+  lastSwipeAt = now
+  return true
+}
+
 const el = useTemplateRef('card')
 // @ts-ignore
 const { isSwiping, direction } = useSwipe(el)
 
 watch(isSwiping, (swiping) => {
-  if (loading.value) {
+  if (!swiping || loading.value) {
     return
   }
-  if (swiping && direction.value === 'right') {
+  if (!claimSwipe()) {
+    return
+  }
+  if (direction.value === 'right') {
     if (activePage.value > 1) {
       activePage.value -= 1
-      refresh()
     }
-  } else if (swiping && direction.value === 'left') {
+  } else if (direction.value === 'left') {
     if (activePage.value < Math.ceil(size.value / pageSize.value)) {
       activePage.value += 1
-      refresh()
     }
   }
 })
@@ -205,18 +218,19 @@ watch(isSwiping, (swiping) => {
 const { isSwiping: isPointerSwiping, direction: pointerDirection } = usePointerSwipe(el)
 
 watch(isPointerSwiping, (swiping) => {
-  if (loading.value) {
+  if (!swiping || loading.value) {
     return
   }
-  if (swiping && pointerDirection.value === 'left') {
+  if (!claimSwipe()) {
+    return
+  }
+  if (pointerDirection.value === 'left') {
     if (activePage.value > 1) {
       activePage.value -= 1
-      refresh()
     }
-  } else if (swiping && pointerDirection.value === 'right') {
+  } else if (pointerDirection.value === 'right') {
     if (activePage.value < Math.ceil(size.value / pageSize.value)) {
       activePage.value += 1
-      refresh()
     }
   }
 })

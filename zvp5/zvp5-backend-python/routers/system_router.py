@@ -94,9 +94,9 @@ async def enable_maintenance(
 
     state = set_state(True, payload.reason, payload.announcement, user["id"])
 
-    # 状态已落库 ⇒ 新连接由 realtime.MaintenanceSocketGuard 在握手阶段挡掉；
+    # 状态已落库 ⇒ 新连接由 realtime.MaintenanceSocketGuard 在握手阶段拒绝；
     # 已建立的连接必须在这里立刻断开（前端不会自己掉线）。断开失败不能影响
-    # enable 的返回，所以逐个 try/except 由 disconnect_all_clients 内部兜住。
+    # enable 的返回，所以逐个 try/except 由 disconnect_all_clients 内部捕获处理。
     disconnected = await disconnect_all_clients()
     logger.info(
         "Maintenance enabled: disconnected %s socket.io client(s)", disconnected

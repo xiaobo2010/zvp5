@@ -2,7 +2,7 @@
 
 V051 起用户侧只有一个统一 AF 池（``af``）：OCR 与对话共用同一条额度行，所以
 这里所有断言都按 ``af`` 写。``chat`` / ``ocr`` 两个历史 kind 由
-``test_retired_kinds_no_longer_have_a_default`` 钉住「不再复活」。
+``test_retired_kinds_no_longer_have_a_default`` 固定「不再恢复」。
 
 三条不变量：
 
@@ -126,8 +126,8 @@ def test_non_string_roles_are_ignored():
 def test_site_kinds_use_the_site_quota():
     """站点额度没有角色维度，走站点口径，**不**回落到用户的 ``DEFAULT_QUOTA["af"]``。
 
-    回落到用户额度会让站点额度一建就是个「单人份」（几十个用户一天打满、全站
-    OCR 503，2026-10-24 上线实测）。这条断言就是那个坑的回归守卫。
+    回落到用户额度会让站点额度一建就是个「单人份」（几十个用户一天就会耗尽额度、全站
+    OCR 503，2026-10-24 上线实测）。这条断言就是该类问题的回归检查。
     """
     site_limit = quota_service.default_limit_for(None, "ocr_tencent")
 
@@ -170,7 +170,7 @@ def test_settings_only_govern_roles_the_policy_table_leaves_alone(monkeypatch, r
     """``ai.role_quota`` 仍是 admin 的配置入口；三个可编辑角色归 V043 管。
 
     角色策略表（``ROLE_QUOTAS``）排在 ``ai.role_quota`` 之前：管理员在「角色策略」
-    页改的是它，让一张整表 JSON 把它悄悄覆盖掉会出现「页面显示 A、实际扣 B」。
+    页改的是它，若被整表 JSON 静默覆盖会出现「页面显示 A、实际扣 B」。
     """
     monkeypatch.setattr(
         settings,

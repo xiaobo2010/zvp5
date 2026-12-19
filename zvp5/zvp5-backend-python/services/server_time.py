@@ -1,6 +1,6 @@
 """服务器权威时间。
 
-一份实现同时喂给 ZVAgent 的 ``server_time`` 工具和面向前端的公开时间端点：
+一份实现同时提供给 ZVAgent 的 ``server_time`` 工具和面向前端的公开时间端点：
 前端「Pro 配色跟随时间」必须按服务器墙钟选色，不能拿平板本地时区/被改过的
 系统时间当基准。``local_naive`` 与封禁落库的 ``BAN_UNTIL`` 保持同一口径。
 """
@@ -50,7 +50,7 @@ def _zone_name(aware: datetime) -> str:
 
 def server_time_payload() -> dict[str, Any]:
     """权威时间基准。**naive 侧走 ``device_guard._to_local_naive`` 同一口径**：
-    封禁落库的 ``USERS.BAN_UNTIL`` 是本地墙钟 naive，直接喂 aware UTC 会差出一个
+    封禁落库的 ``USERS.BAN_UNTIL`` 是本地墙钟 naive，直接传入 aware UTC 会差出一个
     时区偏移（东八区「封 24 小时」实际只封 16 小时）。
     """
     from services.device_guard import _to_local_naive

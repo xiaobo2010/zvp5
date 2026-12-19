@@ -16,7 +16,7 @@ worker 部署时它们恰好等于全局状态；一旦多进程/多机，各算
 
 为什么不做「Redis 不可用时自动落本地」：每个调用方的本地实现语义不同（登录按
 账号+IP 两档、熔断要区分成功/失败、解锁门还有失败锁定），在公共层重写一遍只会
-制造第二份真相。原语失败就返回 ``None``，调用方用自己那套。
+产生第二份独立状态。原语失败就返回 ``None``，调用方使用自己的实现。
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ async def kv_get(key: str) -> Any | None:
         return None
     try:
         return cache._decode(json.loads(raw))
-    except Exception:  # noqa: BLE001 - 脏值按未命中处理
+    except Exception:  # noqa: BLE001 - 非法值按未命中处理
         return None
 
 

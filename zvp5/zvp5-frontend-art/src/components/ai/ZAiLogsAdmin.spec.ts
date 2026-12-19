@@ -563,7 +563,7 @@ describe('调用日志页', () => {
     const tag = wrapper.find('[data-status="warning"]')
     expect(tag.exists()).toBe(true)
     expect(tag.text()).toBe('ai.logs.statusAdminBypass')
-    // 管理员标识与历史状态可以同时出现：旁路就是管理员做的。
+    // 管理员标识与历史状态可以同时出现：跳过审核的记录就是管理员执行的操作。
     expect(wrapper.find('.ai-log-user__admin').exists()).toBe(true)
 
     wrapper.unmount()

@@ -472,10 +472,6 @@ async function submitUnbind() {
   }
 }
 
-function openThemePicker() {
-  window.location.assign('/?choose-theme')
-}
-
 async function handleLogout() {
   await logoutSession()
   window.location.assign('/#/login')
@@ -877,7 +873,7 @@ function onDragMove(event: PointerEvent) {
     if (Math.abs(dx) > Math.abs(dy)) event.preventDefault()
   }
 
-  // Keep a generous viewport bound instead of a 40%-of-screen cage. The old
+  // Keep a generous viewport bound instead of a 40%-of-screen limit. The old
   // clamp made cards stop at an invisible line near the centre of the stage.
   const maxX = Math.max(320, window.innerWidth * 0.8)
   const maxY = Math.max(220, window.innerHeight * 0.55)
@@ -1601,9 +1597,9 @@ function extraTone(item: StageExtraItem) {
                   <span class="profile-card__label">外观</span>
                   <strong class="profile-card__value">切换主题</strong>
                   <span class="profile-card__meta">前往站点主题选择器</span>
-                  <button class="profile-card__action" type="button" @click.stop="openThemePicker">
+                  <a class="profile-card__action" href="/?choose-theme" data-zvms-theme-picker>
                     打开主题选择
-                  </button>
+                  </a>
                 </div>
 
                 <div

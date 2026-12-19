@@ -1,6 +1,6 @@
 """在线设置中心（``services.settings_runtime`` + ``/api/system/settings``）。
 
-钉死五件事：
+固定五件事：
 
 * 注册表覆盖 v1 白名单的全部键，且默认值**就是**现有代码常量（不是另抄一份）；
 * ``set_many`` 先校验后落库，并立刻改写进程内快照（同步读取点马上看到新值）；
@@ -252,7 +252,7 @@ def test_every_spec_has_group_label_and_description() -> None:
     for spec in settings_runtime.registry().values():
         assert spec.group in {"ai", "ops", "security"}, spec.key
         assert spec.label and spec.description, spec.key
-        # ``float`` 只有压缩阈值一个：值本身是 0~1 的小数，用 int 表达会丢掉精度。
+        # ``float`` 只有压缩阈值一个：值本身是 0~1 的小数，用 int 表达会丢失精度。
         # ``text`` 是给扫描器诱饵正文用的多行纯文本控件。
         assert spec.type in {"int", "bool", "str", "text", "list", "dict", "float"}, spec.key
 
@@ -513,7 +513,7 @@ def test_check_quota_uses_the_effective_limit(repos) -> None:
     with pytest.raises(attachment.QuotaExceeded):
         attachment.check_quota(TARGET_OID)
 
-    # 没有覆盖的另一个用户照旧能传。
+    # 未覆盖的另一个用户仍能通过。
     attachment.check_quota(ADMIN_OID)
 
 

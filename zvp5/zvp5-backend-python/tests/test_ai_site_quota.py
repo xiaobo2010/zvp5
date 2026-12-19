@@ -2,7 +2,7 @@
 
 背景（2026-10-24 上线实测）：站点额度曾经回落到用户级的 OCR 默认额度（当时
 ``DEFAULT_QUOTA["ocr"]`` = 100），于是 tencent 的月额度一建就是 100 ——
-几十个用户一天就能打满，之后全站 OCR 一起 503。站点额度是「平台愿意为全站垫多少
+几十个用户一天就会耗尽额度，之后全站 OCR 一起 503。站点额度是「平台愿意为全站垫多少
 上游调用」，与「单个用户能用多少」不是一个口径，必须分开。
 
 V051 起用户侧只有统一 AF 池（``DEFAULT_QUOTA["af"]``）：站点 kind 更不能回落到
@@ -41,7 +41,7 @@ def test_site_quota_can_be_overridden_per_kind(monkeypatch) -> None:
 
     assert quota.default_limit_for(None, "ocr_groq") == 1500
     assert quota.default_limit_for(None, "ocr_zhipu") == 1_000_000
-    # 没被覆盖的站点 kind 仍走兜底值。
+    # 未被覆盖的站点 kind 仍使用默认值。
     assert quota.default_limit_for(None, "ocr_tencent") == 1000
 
 
@@ -54,7 +54,7 @@ def test_site_default_can_be_configured(monkeypatch) -> None:
 
 
 def test_invalid_override_falls_back_to_the_default(monkeypatch) -> None:
-    """写错一个条目不该把额度变成 0，把整条链路掐死。"""
+    """写错一个条目不应把额度变成 0 或阻塞整条链路。"""
     monkeypatch.setattr(
         settings,
         "AI_SITE_QUOTA",

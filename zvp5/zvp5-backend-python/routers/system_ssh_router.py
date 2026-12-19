@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 # 终端尺寸上限：只防明显异常的数值把 PTY 撑坏，正常 xterm 在几百以内。
 MAX_TERM_DIMENSION = 1000
 
-# 一次粘贴 N 行会派生 N 个审计写任务；限并发只是为了不把连接池打满，
+# 一次粘贴 N 行会派生 N 个审计写任务；限制并发只是为了避免占满连接池，
 # 超出上限的命令排队，不丢弃。
 AUDIT_CONCURRENCY_DEFAULT = 8
 
@@ -83,7 +83,7 @@ class SessionRequest(BaseModel):
 
 
 async def _require_system_admin(user: dict) -> dict:
-    """严格 admin + 即时查库复核（与 ``routers/system_router.py`` 同一条闸）。"""
+    """严格 admin + 即时查库复核（与 ``routers/system_router.py`` 同一条校验规则）。"""
     if "admin" not in (user.get("per") or []):
         raise HTTPException(status_code=403, detail="权限不足")
 
@@ -211,7 +211,7 @@ async def _write_suggest_audit(
     """落一条「AI 生成过一次命令建议」。
 
     与 ``system_ssh_command``（真的被执行过的命令）分开存：生成不等于执行，混在
-    一起会让「谁执行过什么」失真。写失败只打印——审计是旁路。
+    一起会让「谁执行过什么」失真。写失败只打印——审计是独立辅助路径。
     """
     try:
         await ZVMSLog(
@@ -327,7 +327,7 @@ async def _write_command_audit(
     命令原文会进库，可能包含用户在终端里敲的密码等敏感值：这是运维审计的
     既定要求（目标机侧的 shell 历史同样保存明文），这里**不做脱敏**，否则
     ``mysql -p***`` 这种记录既不能复核也不能重现。写失败只打印，绝不影响
-    会话本身——审计是旁路，不能成为终端的单点故障。
+    会话本身——审计是独立辅助路径，不能成为终端的单点故障。
     """
     try:
         async with _audit_semaphore:
@@ -358,7 +358,7 @@ def _spawn_command_audit(
     """异步写审计。
 
     不能 ``await``：一次粘贴几十行会把写库延迟叠加到终端输入上，交互感立刻
-    崩掉。任务放进 ``pending`` 集合防止被 GC 回收（``asyncio`` 只持弱引用），
+    崩溃。任务放进 ``pending`` 集合防止被 GC 回收（``asyncio`` 只持弱引用），
     会话结束时由调用方 ``gather`` 收尾，保证「断开前敲的命令」不会丢。
     """
     task = asyncio.create_task(
@@ -523,7 +523,7 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
         try:
             session = await ssh_bridge.SshSession.open(target=target)
         except Exception as exc:  # noqa: BLE001 - 连接失败只回笼统提示
-            # 只打异常类型：异常消息里可能带私钥路径或主机指纹。
+            # 只记录异常类型：异常消息里可能带私钥路径或主机指纹。
             logger.error("web ssh connect failed: %s", type(exc).__name__)
             await _send_quietly(
                 websocket, {"type": "error", "detail": "终端连接失败"}
@@ -550,17 +550,17 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
         reason = "client"
     finally:
         try:
-            # 先关 SSH 再取消泵：让阻塞在 read 上的协程尽快拿到 EOF 退出。
+            # 先关闭 SSH 再取消队列泵：让阻塞在 read 上的协程尽快拿到 EOF 退出。
             if session is not None:
                 session.close()
             if output_task is not None:
                 output_task.cancel()
                 # gather 收掉异常；外层被取消时 CancelledError 会继续向上传，
-                # 不会被这里吞掉（registry 释放放在内层 finally）。
+                # 不会被这里捕获忽略（registry 释放放在内层 finally）。
                 await asyncio.gather(output_task, return_exceptions=True)
             if audit_tasks:
                 # 等命令审计落库：断开瞬间还在排队的几条不能丢。审计自身
-                # 吞掉所有异常，return_exceptions 只兜调度层的意外。
+                # 捕获所有异常，return_exceptions 只处理调度层的意外。
                 await asyncio.gather(*audit_tasks, return_exceptions=True)
         finally:
             registry.release(operator_oid)

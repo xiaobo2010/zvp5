@@ -1,14 +1,14 @@
 """P0-2：认证链路上的数据库故障必须是 503，不是 500，也不是 401。
 
 ``util.object_id._authenticate`` 的认证路径要读两次库（用户 + 当前 roles）。
-数据库抖动时这两个调用会抛 SQLAlchemy / 驱动异常，改动前它们直接冒泡成 500；
-若误翻成 401，前端会把一次短暂的 DB 故障当成「登录过期」并立刻清会话。
+数据库故障时这两个调用会抛 SQLAlchemy / 驱动异常，改动前直接返回 500；
+若误映射为 401，前端会把一次短暂的 DB 故障当成「登录过期」并立刻清会话。
 
 契约：
 
 1. ``OperationalError`` / ``DatabaseError`` / ``InterfaceError`` / ``oracledb.Error``
    → **503** + 固定中文 detail，且 ``WWW-Authenticate`` 语义不变（401 仍是 401）；
-2. 其他编程错误（如 ``KeyError``）**不吞**，照旧 500（否则真 bug 会被伪装成故障）；
+2. 其他编程错误（如 ``KeyError``）**不忽略**，仍然返回 500（否则真实 bug 会被误判为故障）；
 3. ``is_admin_token`` 保持 total（维护准入层依赖它，「不是 admin」而非异常）。
 
 离线：用户库整个换成替身，不连 Oracle。

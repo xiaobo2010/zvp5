@@ -58,7 +58,7 @@ const remainingPct = computed(() => {
   return Math.min(100, (ms / (OTP_STEP_SECONDS * 1000)) * 100)
 })
 
-/** 徽章语气跟着倒计时走:剩余越少越刺眼,过期直接转危险色。 */
+/** 徽章颜色随倒计时变化:剩余越少越接近危险色,过期直接转为危险色。 */
 const countdownTone = computed<'accent' | 'warn' | 'danger' | 'idle'>(() => {
   if (loading.value) return 'idle'
   if (!otp.value) return 'idle'
@@ -113,7 +113,7 @@ function tick() {
   }
 }
 
-// 过期自动续期:仅在页面可见、无请求在飞、且该 exp 窗口还没自动刷过时触发。
+// 过期自动续期:仅在页面可见、无请求进行中、且该 exp 窗口还没自动刷过时触发。
 // 后台标签页不发起请求；失败由 refresh 内部落 loadError,这里不重试。
 function autoRefreshOnce() {
   if (loading.value) return
@@ -145,7 +145,7 @@ async function refresh() {
     startTimer()
   } catch (err) {
     // 403:封禁时后端返回 403 + detail='USER_BANNED'(机器可读协议,不直接展示),
-    // 由全局遮罩接管,页面级不跳转、不落错误态;其余 403 = 非本人,兜底跳 404 页
+    // 由全局遮罩接管,页面级不跳转、不落错误态;其余 403 = 非本人,回退跳 404 页
     if (isAxiosError(err) && err.response?.status === 403) {
       if (errorDetailOf(err) === 'USER_BANNED') {
         stopTimer()
@@ -241,7 +241,7 @@ onUnmounted(() => {
             </ElButton>
           </div>
         </template>
-        <!-- 骨架屏占位:读取期间不再是一句干巴巴的「加载中…」 -->
+        <!-- 加载占位:读取期间不再只显示一句「加载中…」 -->
         <div v-else-if="loading" class="phi-srv-skel">
           <div class="phi-srv-skel__line phi-srv-skel__line--tall"></div>
           <div class="phi-srv-skel__line"></div>

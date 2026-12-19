@@ -16,7 +16,6 @@ Oracle Autonomous Database。
 | `configure_runtime.py` | 运行时配置生成（写 `settings.py` 所需项） |
 | `adb-backup/` | 数据库备份：安装脚本 + systemd timer + `sync_adb.py`，见 [`adb-backup/README.md`](./adb-backup/README.md) |
 | `github-actions/` | 服务端部署侧：免密账号引导、部署/回滚主脚本、Actions 配置说明，见 [`github-actions/README.md`](./github-actions/README.md) |
-| `preview-worker/` | canary 分支的前端预览站（Cloudflare Worker），见 [`preview-worker/README.md`](./preview-worker/README.md) |
 | `build-theme-apps.mjs` | 主题子应用构建：读 `zvp5/themes/manifest.json`（唯一主题清单），按每条主题的 `source`（git ref/path 或仓库内 local path）取 worktree，应用 `patch`、执行 `install`/`command`（自动追加 `--base=<base>`），产物并入 `zvp5/zvp5-frontend/dist/themes/<id>/` 并生成运行清单 `dist/themes.json`（CI 在根构建后调用；`--validate` 只校验清单） |
 
 ## 两种发布通道
@@ -32,11 +31,10 @@ Oracle Autonomous Database。
 
 **数据库 DDL 永不自动执行**——脚本只在检测到 DDL 变更时告警，需要人工执行。
 
-### 预览（canary 分支）
+### 预览（canary 分支，已下线）
 
-推送到 `v5-canary` 会跑同一套门禁，然后由 `preview` job 把前端构建发布到
-Cloudflare Worker 预览站，跨域直连正式 API。预览站的放行由 canary environment
-的 reviewer 控制。
+原 `v5-canary` 的 Cloudflare Worker 预览链路（`canary.yml` / `preview-worker/`）已于
+2026-12 下线，不再构建预览站；推送到 `main` 仍只跑 CI，发布走生产 release 通道。
 
 ### 主题构建（同源多构建）
 
@@ -48,9 +46,9 @@ Cloudflare Worker 预览站，跨域直连正式 API。预览站的放行由 can
   产物并入 `dist/themes/<id>/`；
 - 构建完生成运行清单 `dist/themes.json`（含 `id/label/description/status/base`），
   各主题个人页入口和首次引导共用注入的 `theme-switcher.js`；
-- Worker 只认通用前缀 `/themes/<slug>/`，不维护主题列表。
+- 主题静态产物随主站一起由 nginx 直接提供，不维护主题列表。
 
-源码要求、清单示例、后端注册和预览验收见 [新主题接入指南](../themes/README.md)。
+源码要求、清单示例、后端注册和上线验收见 [新主题接入指南](../themes/README.md)。
 
 
 ## 首次部署

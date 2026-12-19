@@ -3,9 +3,9 @@
 ``StreamingResponse`` 的 200 + ``text/event-stream`` 头一旦发出就改不了状态码，
 所以**首帧之后**的失败只能写进流里。首帧**之前**的失败不在此列：路由层会先探首帧
 （见 ``_stream_completion``），那时还能回退非流式，或者给一个干净的 4xx/5xx——
-那一半的行为由 ``tests/test_ai_stream_fallback.py`` 钉住。
+那一半的行为由 ``tests/test_ai_stream_fallback.py`` 覆盖。
 
-这里钉四件事（都是首帧之后的语义）：
+这里固定四件事（都是首帧之后的语义）：
 
 * 中途失败 → 已发出的正文保留，后面补 error + [DONE]；
 * 码不认识 → 回落到 ``AI_UPSTREAM_ERROR``（前端码表里有文案）；
@@ -84,7 +84,7 @@ def _entry(name: str = "team") -> dict:
 
 
 def _client() -> TestClient:
-    """只挂 ai_router 的迷你 app（与 test_ai_router_contract 同一手法）。"""
+    """只注册 ai_router 的最小 app（与 test_ai_router_contract 同一手法）。"""
     app = FastAPI()
     app.include_router(ai_router.router, prefix="/api/ai")
     identity = lambda: {"id": ADMIN, "per": ["admin"]}  # noqa: E731
@@ -195,7 +195,7 @@ def test_non_retryable_failure_before_first_chunk_is_a_clean_error(
 def test_failure_after_partial_output_keeps_the_text_and_appends_the_error(
     upstream, audit_repo
 ):
-    """已经吐了一部分：正文保留，error 帧跟在后面收尾。"""
+    """已经输出了一部分：正文保留，error 帧随后收尾。"""
     first, second = DELTA_JSON.format("你"), DELTA_JSON.format("好")
     upstream(
         first.encode(),

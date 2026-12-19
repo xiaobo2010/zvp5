@@ -1,10 +1,10 @@
-"""FastAPI 实例与中间件装配（CORS / 盾牌 / 安全头 / 维护模式 / 耗时统计）。
+"""FastAPI 实例与中间件装配（CORS / 安全过滤中间件（shield_middleware） / 安全头 / 维护模式 / 耗时统计）。
 
 本模块只负责两件事：构造 ``app``、按**固定顺序**装中间件。路由注册留在
 ``main``（那张 ``ROUTERS`` 表），因为「先注册先匹配」本身是业务契约。
 
 顺序即契约：``add_middleware`` / ``@app.middleware("http")`` 都是「后注册的更靠
-外层」，所以 :func:`create_app` 里六次注册的先后决定了 418（盾牌）/ 503（维护）/
+外层」，所以 :func:`create_app` 里六次注册的先后决定了 418（安全过滤中间件）/ 503（维护）/
 CORS 补头 / 耗时统计的组合行为。动之前先读那一大段注释。
 """
 
@@ -98,8 +98,8 @@ SEC_PATTERN = re.compile(
 
 allowed_methods = ["GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS"]
 
-# OpenAI SDK 的 UA 是 ``OpenAI/Python x.y``，不含 Mozilla。AI 兼容面如果照旧吃
-# 418，SDK 客户端一个请求都发不出去。只放开这一条前缀，且只放开 UA 判断：
+# OpenAI SDK 的 UA 是 ``OpenAI/Python x.y``，不含 Mozilla。AI 兼容面如果仍返回
+# 418，SDK 客户端将无法发出任何请求。只放开这一条前缀，且只放开 UA 判断：
 # SEC_PATTERN 与 method 检查原样保留，鉴权仍走 Authorization: Bearer。
 AI_OPENAI_PREFIX = "/api/ai/v1/"
 
@@ -142,13 +142,13 @@ def _spawn_security_audit(log: ZVMSLog) -> None:
 
 
 async def maintenance_middleware(request: Request, call_next):
-    """维护模式闸门：/api/ 下除白名单外一律 503（admin token 放行）。
+    """维护模式检查：/api/ 下除白名单外一律 503（admin token 放行）。
 
     维护开启期间 admin 全域放行：从 ``Authorization: Bearer`` 取 token，走
     ``util.object_id.is_admin_token``（与 get_current_user 同一条认证路径，含
     banned / session 校验，``per`` 取库里的当前 roles）。
-    门控是「缓存 + fresh」两级：缓存快路径（2s）挡住绝大多数请求，fresh 再复核一次
-    兜「缓存陈旧」的窗口。fresh 自己带 1s 短缓存（db.system_state.FRESH_CACHE_TTL），
+    门控是「缓存 + fresh」两级：缓存快路径（2s）拦截绝大多数请求，fresh 再复核一次
+    弥补「缓存陈旧」的窗口。fresh 自己带 1s 短缓存（db.system_state.FRESH_CACHE_TTL），
     所以准入路径最多每秒一次 SQLite 读，而不是每请求一次；本进程 enable/disable 经
     set_state → invalidate_cache() 两级缓存即刻失效。跨进程 enable 最多 2s 陈旧放行
     （与纯缓存的既有行为一致），跨进程 disable 最多 1s 内被 fresh 纠正。
@@ -256,8 +256,8 @@ async def shield_middleware(request: Request, call_next):
     """非浏览器 UA / 可疑路径 / 非法方法 → 418，并异步落后台审计。
 
     最外层先看「未登录目录扫描诱饵」：命中字典的匿名 GET/HEAD 直接回 200，
-    不进入 418 分支。旧盾牌的 ``SEC_PATTERN`` 触发条件也并入诱饵：匿名 GET/HEAD
-    命中可疑路径时同样回 200 并记安全日志；UA / 方法检查仍保留 418 兜底。
+    不进入 418 分支。旧版安全过滤中间件的 ``SEC_PATTERN`` 触发条件也并入诱饵：匿名 GET/HEAD
+    命中可疑路径时同样回 200 并记安全日志；UA / 方法检查仍保留 418 处理。
     诱饵只作用于 canary 根站，Pro 的 ``/themes/`` 请求放过。
 
     审计用的日志类走 :mod:`bindings` 取（测试在 ``main.ZVMSLog`` 上打桩）。
@@ -340,7 +340,7 @@ def create_app(
     # 所以单独加一层纯 ASGI 中间件在握手阶段拒绝新连接。
     # 注册顺序：本行在 CORSMiddleware 之前注册 ⇒ 中间件栈里它在 CORS 内侧（503 会
     # 被 CORS 补上响应头）；shield_middleware 最后注册，仍在最外层（非 Mozilla UA
-    # 先吃 418）。
+    # 会先返回 418）。
     app.add_middleware(realtime.MaintenanceSocketGuard)
 
     app.add_middleware(

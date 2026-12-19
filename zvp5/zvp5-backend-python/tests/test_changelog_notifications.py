@@ -1,13 +1,13 @@
 """CHANGELOG → SYSTEM 版本公告的离线契约（不连 Oracle）。
 
-钉住四类容易写错且错了会静默伤到用户/审计的事：
+固定四类容易写错且写错会静默影响用户/审计的行为：
 
 * 渲染：标题/正文的形状，超长时**按条目边界**截断（不切半个汉字、不留半条）；
 * 同步：一条 CHANGELOG 恰好一条公告，重复执行不重复建，编辑走 version +1；
 * 回填：历史一律 inactive（不打扰用户），``--activate`` 只点亮指定版本；
-* 挂接：CHANGELOG 的 POST / PUT / DELETE 各触发一次同步，且响应形状不变。
+* 接入：CHANGELOG 的 POST / PUT / DELETE 各触发一次同步，且响应形状不变。
 
-仓储全部打桩；路由用 ``dependency_overrides`` 替换登录与审计日志。
+仓储全部使用测试桩；路由用 ``dependency_overrides`` 替换登录与审计日志。
 """
 
 from __future__ import annotations
@@ -408,7 +408,7 @@ async def test_backfill_is_idempotent_and_keeps_activation(
 
 
 # ---------------------------------------------------------------------------
-# 路由挂接
+# 路由接入
 # ---------------------------------------------------------------------------
 
 

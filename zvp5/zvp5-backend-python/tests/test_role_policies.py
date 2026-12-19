@@ -11,7 +11,7 @@
 * ``GET /me`` 只回本人，不泄露其他角色的策略；``services.ai.quota`` 优先读角色
   策略表，表里没有意见时才回落到 ``ai.role_quota`` / 全局默认。
 
-全部离线：仓储是内存桩，端点走真实 router + 真实守卫（只替掉「查库」与
+全部离线：仓储是内存桩，端点走真实 router + 真实权限校验（只替掉「查库」与
 「双人码」两处外部依赖）。
 """
 
@@ -192,7 +192,7 @@ def audits() -> list[dict]:
 
 @pytest.fixture
 def app(repo, audits, monkeypatch) -> FastAPI:
-    """真实 router + 真实 admin 守卫，只替掉查库与双人码。"""
+    """真实 router + 真实 admin 权限校验，只替掉查库与双人码。"""
 
     async def _no_dual_auth(operator, code, *, action):
         return APPROVER_OID
@@ -312,7 +312,7 @@ def test_snapshot_falls_back_to_defaults_when_the_table_is_empty(repo) -> None:
 
 
 def test_rows_for_unknown_roles_or_keys_are_ignored(repo) -> None:
-    """手工改库能塞进代码不认识的组合：忽略而不是崩。"""
+    """手工改库能写入代码不认识的组合：忽略而不是抛出异常。"""
     repo.features[("teacher", "ai.chat")] = True
     repo.features[("student", "no.such.key")] = True
     repo.quotas[("student", "image")] = 10
@@ -390,10 +390,10 @@ def test_upsert_role_with_empty_maps_wipes_the_role(monkeypatch) -> None:
 
 def test_upsert_role_serialises_every_statement_with_no_parallel(monkeypatch) -> None:
     """生产 ADB 的 ``pdml_enabled=YES`` 会把 DELETE 自动并行 → 同事务里对同一
-    张表的 INSERT 撞 ``ORA-12838``（2026-10-29 双人闸后的 500）。
+    张表的 INSERT 触发 ``ORA-12838``（2026-10-29 双人授权校验后的 500）。
 
     四条语句都必须带 ``NO_PARALLEL``，且 hint 必须在语句头（不是注释里的字符串）：
-    这是回归钉，删掉任意一条都会让生产重新冒 500。
+    这是回归检查，删掉任意一条都会让生产重新出现 500。
     """
     from sqlalchemy.dialects import oracle
 
@@ -442,7 +442,7 @@ def test_get_returns_matrix_and_catalog(app, repo) -> None:
     assert data["feature_keys"] == list(policy.FEATURE_KEYS)
     student = next(row for row in data["roles"] if row["role"] == "student")
     assert student["features"]["ai.ocr"] is True
-    # 稀疏覆盖：没覆盖的键照旧是默认值。
+    # 稀疏覆盖：未覆盖的键仍为默认值。
     assert student["features"]["ai.chat"] is False
     assert student["updated_by"] == ADMIN_OID
 
@@ -630,7 +630,7 @@ def _driver_db_error() -> BaseException:
 def test_put_turns_a_database_failure_into_503(
     error_factory, app, repo, audits, monkeypatch, caplog
 ) -> None:
-    """双人闸通过后落库失败 = 可重试的 503，不是 500，也不写审计。
+    """双人授权校验通过后落库失败 = 可重试的 503，不是 500，也不写审计。
 
     生产那次是 ADB 上的 ``ORA-12838``：请求本身没错，错的是库。冒成 500 只会
     让管理员以为「提交的数据有问题」而反复重试；503 + 中文提示才是事实。
@@ -656,7 +656,7 @@ def test_put_turns_a_database_failure_into_503(
     # 没写成功就不写审计：审计记的是「谁改了什么」，不是「谁试过」。
     assert audits == []
     assert repo.upserts == []
-    # 日志要能回答「谁改哪个角色时库挂了」，且不吞栈。
+    # 日志要能回答「谁修改哪个角色时数据库出错」，且不丢掉堆栈。
     assert "role=student" in caplog.text
     assert any(record.exc_info for record in caplog.records)
 

@@ -4,7 +4,7 @@
 
 * **读**（``platform_logs`` / ``db_diagnostics`` / ``backup_status`` /
   ``scheduler_status`` / ``device_ban_list``）全部只读、有界、不发任意 SQL。
-  它们是「巡检 agent 的眼睛」——没有这些，模型只能靠猜或让管理员贴截图。
+  它们是「巡检 agent 的观测手段」——没有这些，模型只能推断或让管理员贴截图。
 * **写**（``user_ban`` / ``user_unban`` / ``device_unban``）是 ``direct=True``：
   过完 ``permission`` + ``guard`` + 参数收敛就直接执行，不建提案、不要 TOTP。
   这是唯一被允许绕过人工确认的一类副作用，理由与护栏：
@@ -145,7 +145,7 @@ async def _display_name(oid: str) -> str:
 async def _audit(user: dict, text: str, *, log_type: str) -> None:
     """封禁/解封审计：``app_logs`` + ``warning``。
 
-    审计是旁路：业务结论（封禁已落库）已经定了，写日志失败只该留一条进程内
+    审计是独立辅助路径：业务结论（封禁已落库）已经确定，写日志失败只应留一条进程内
     warning，而不是把一次成功的封禁变成 500（``util.dual_auth.audit_system_op``
     同一口径）。
     """
@@ -157,7 +157,7 @@ async def _audit(user: dict, text: str, *, log_type: str) -> None:
             type=log_type,
             level=AUDIT_LEVEL,
         ).insert_log()
-    except Exception:  # noqa: BLE001 - 审计旁路
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径
         logger.warning("agent %s audit write failed", log_type, exc_info=True)
 
 
@@ -429,7 +429,7 @@ async def _impl_scheduler_status(user: dict) -> dict:
 
     ``import main`` 放在函数体里：``main`` 会 import 全部 router，而 router 的
     依赖链又会回到 ``services.agent``——模块级导入就是一条环。失败一律转成结构化
-    ``error`` 而不是抛：读工具挂掉时巡检应当继续，而不是整轮 run 崩。
+    ``error`` 而不是抛：读工具失败时巡检应当继续，而不是整轮 run 失败。
     """
     try:
         import main
@@ -666,7 +666,7 @@ async def _impl_user_ban(
 
     before = _ban_state(target)
     now = datetime.now()
-    # 顺序：流水 → 状态 → 审计日志。流水在前是为了让「数据库不认 agent 来源」
+    # 顺序：流水 → 状态 → 审计日志。流水在前是为了让「数据库不接受 agent 来源」
     # 这类拒绝发生在**任何状态被改之前**（见 _insert_record 的说明）。
     await _insert_record(
         oid, user=user, reason=reason_text, started_at=now, expires_at=until
@@ -719,7 +719,7 @@ async def _impl_user_unban(
 
     before = _ban_state(target)
     if not before.get("active"):
-        # 幂等：本来就没封就不该写流水，否则反复巡检会把 BAN_RECORDS 灌满垃圾行。
+        # 幂等：本来就没封就不该写流水，否则反复巡检会向 BAN_RECORDS 写入大量无效行。
         return _cap(
             {
                 "kind": "user_unban",
@@ -792,7 +792,7 @@ async def _impl_device_unban(
     removed = await repo.delete(xid)
     counters_removed = 0
     if removed:
-        # 处罚梯度计数一并清掉：留着会让这台机器下一次违规直接跳到更重的档位。
+        # 处罚梯度计数一并清掉：保留会让这台机器下一次违规直接进入更重处罚档位。
         try:
             counters_removed = await backends.get_device_ban_counters_repo().delete(
                 xid

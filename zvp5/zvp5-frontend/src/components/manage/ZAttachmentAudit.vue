@@ -7,7 +7,7 @@
  * 一律二次确认 + 明确反馈；任何失败走统一的 ElMessage 出口。
  *
  * 缩略图走 blob + IntersectionObserver 懒加载：图片端点要 Bearer，直接把
- * URL 塞进 <img> 会 401；一次性把整页缩略图拉完又太重，滚到哪张取哪张。
+ * URL 直接放入 <img> 会 401；一次性拉取整页缩略图开销过大，改为滚动到哪张取哪张。
  *
  * 进页即验：附件审计是查看学生证件与身份材料的高危动作，进页面先换一张
  * 5 分钟的 verify 短令牌（``withTemporaryToken``）。读接口本身不带令牌，
@@ -824,7 +824,7 @@ const ownerStudentId = computed(() => {
   return value.owner_id || value.owner?.student_id || ''
 })
 
-/** 坐标按原图尺寸换算成百分比：图片缩放后框仍然贴在字上。 */
+/** 坐标按原图尺寸换算成百分比：图片缩放后框仍然对齐文字。 */
 function boxStyle(box: OcrBoxRect): Record<string, string> {
   const { width: boxWidth, height: boxHeight } = imageSize
   if (!boxWidth || !boxHeight) {
@@ -1530,7 +1530,7 @@ onBeforeUnmount(() => {
   font-size: var(--yg-font-size-xs);
 }
 
-/* 缩略图：固定比例 + 骨架占位，图片没到之前不跳版 */
+/* 缩略图：固定比例 + 占位块，图片加载前不跳动布局 */
 .attachment-audit__thumb {
   display: flex;
   align-items: center;
@@ -1612,7 +1612,7 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-/* 缩放作用在这一层：图与坐标框一起缩放，框不会跑偏 */
+/* 缩放作用在这一层：图与坐标框一起缩放，框不会错位 */
 .attachment-audit__zoom {
   position: relative;
   display: inline-block;

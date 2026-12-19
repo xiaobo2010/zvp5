@@ -639,8 +639,8 @@ async def test_bulk_import_overwrite_sets_duration_instead_of_accumulating(
 async def test_bulk_import_reject_existing_blocks_the_whole_batch(monkeypatch) -> None:
     """``reject_existing=True``：命中既有三元组就整批 409，一行都不写。
 
-    登记表改成「只新增」后，前端靠这个参数兜住「没搜索就直接提交」的情况，
-    否则 v3 的累加语义会把同一个人同一模式的时长悄悄翻倍。
+    登记表改成「只新增」后，前端依赖这个参数处理「未搜索就直接提交」的情况，
+    否则 v3 的累加语义会把同一个人的同一模式时长静默倍增。
     """
     existing = {(MEMBER_OIDS[0], "on-campus"): 3.0}
     state = _bulk(

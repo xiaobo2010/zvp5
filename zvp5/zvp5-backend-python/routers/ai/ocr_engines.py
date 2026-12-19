@@ -104,7 +104,7 @@ async def update_ocr_engine(
     _require_admin(user)
     target = validate_object_id(oid)
     # 只校验**这次提交**的 config/secret：没传的字段不会被改动，存量行在写入时
-    # 已经过了同一道闸（否则「改个优先级」都要重新做一次 DNS）。
+    # 已经过同一道校验（否则「改个优先级」都要重新做一次 DNS）。
     if await ocr_engines.blocked_endpoint(payload.config, payload.secret):
         raise HTTPException(status_code=400, detail="AI_OCR_ENDPOINT_BLOCKED")
     try:

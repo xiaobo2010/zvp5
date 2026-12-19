@@ -13,7 +13,7 @@
 「看起来在冒用」的机器，管理员的平板被规则误伤时必须能自己走回来，但不能
 由代码替管理员推翻他刚下的封禁。
 
-全部离线（backends 打桩），不连 Oracle。
+全部离线（backends 使用测试桩），不连 Oracle。
 """
 
 from __future__ import annotations

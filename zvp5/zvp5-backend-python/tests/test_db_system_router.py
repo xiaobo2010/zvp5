@@ -94,7 +94,7 @@ def test_database_failure_in_dependencies_is_also_503(client, dependency):
 
 
 def test_status_contract_is_unchanged_by_the_progress_endpoint(client, monkeypatch):
-    """既有 /status 的字段/形状/语义必须逐字保留（清理车道只加不改）。"""
+    """既有 /status 的字段/形状/语义必须逐字保留（本次清理只加不改）。"""
     http, _ = client
     observation = {
         "status": "ok",
@@ -126,7 +126,7 @@ def test_status_contract_is_unchanged_by_the_progress_endpoint(client, monkeypat
 
 
 def test_preview_contract_keeps_its_keys(client, monkeypatch):
-    """preview 每张表只有 ``{cutoff, deletable}``：加了新端点也不能往里塞字段。"""
+    """preview 每张表只有 ``{cutoff, deletable}``：加了新端点也不能往里添加字段。"""
     http, _ = client
 
     async def count(cutoff):

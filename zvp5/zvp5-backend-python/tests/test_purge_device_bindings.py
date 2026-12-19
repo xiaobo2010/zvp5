@@ -1,11 +1,11 @@
 """``scripts/purge_legacy_device_bindings.py`` 的离线契约。
 
-钉住四件一旦写错就会**不可逆**的事：
+固定四件一旦写错就会**不可逆**的行为：
 
 * 删除必须带时间下界：``--apply`` 缺 ``--before`` 直接拒绝执行（不再全表清空）；
 * count / preview / 备份导出 / delete 共用同一个谓词，不能各算各的；
 * ``--apply`` 先导出备份，导出失败即中止，绝不带着没有备份的 DELETE 继续；
-* 表不存在时友好退出，不让 ORA-00942 直接冒泡。
+* 表不存在时友好退出，不让 ORA-00942 直接向上抛出。
 
 表用同名列的 SQLite ``Table`` 替身（Oracle 的 ``VARCHAR2``/``TIMESTAMP`` 在
 SQLite 上编译不了），会话用同步连接包一层最小 async 外壳；不连 Oracle。

@@ -169,14 +169,14 @@ def _local_now(now: datetime | None) -> datetime:
 def _banned_filter(
     query: str, include_expired: bool = False, now: datetime | None = None
 ) -> list[Any]:
-    """「当前封禁」的谓词：闸门列 + 未到期 + 可选的姓名/学号包含匹配。
+    """「当前封禁」的谓词：封禁状态列 + 未到期 + 可选的姓名/学号包含匹配。
 
     复用 :func:`_user_filter` 的 ``query`` 语义（转义后的 ``LIKE`` 字面量
     包含匹配），只额外钉住 ``banned = 1``——两条列表的搜索行为必须一致，管理员
     才会觉得是同一个框。
 
-    ``banned = 1`` 本身**不等于**「此刻还在封」：到期封禁没有后台任务把闸门
-    翻回 0（见 ``util.ban.ban_is_active``），只钉闸门就会把刑满的人一直挂在
+    ``banned = 1`` 本身**不等于**「此刻还在封」：到期封禁没有后台任务把状态
+    改回 0（见 ``util.ban.ban_is_active``），只更新状态列会让已到期用户一直留在
     「当前封禁」列表上。默认因此再要求 ``ban_until IS NULL``（永久）或
     ``ban_until > now``；``include_expired=True`` 是给管理端的查询口子。
     """
@@ -412,7 +412,7 @@ def _set_ban_stmt(
     source: str,
     rule_code: str | None,
 ):
-    """封禁一条 UPDATE：``banned`` 闸门 + 四列元数据 + 会话轮换。
+    """封禁一条 UPDATE：``banned`` 状态列 + 四列元数据 + 会话轮换。
 
     元数据必须和 ``banned=1`` 同一条语句落下：分两步写会让「已封禁但无原因」
     的中间态被并发的审核页面读到。``until=None`` 就是永久（列留 NULL），
@@ -461,7 +461,7 @@ def _set_ban_if_stronger_stmt(
 
 
 def _clear_ban_stmt(oid: str):
-    """解封：闸门归零 + 四列清空。
+    """解封：封禁状态归零 + 四列清空。
 
     元数据不保留在 users 行上：解封后的账号不该看起来还带着原因/到期时间，
     历史事实由 ``BAN_RECORDS`` 流水承担。
@@ -485,7 +485,7 @@ def _set_primary_xuehai_stmt(oid: str, xuehai_id: str):
 
     与 ``_set_business_id_stmt`` / ``_set_ban_stmt`` 刻意不同：主设备不是身份
     凭证，改它不该把账号在所有设备上踢下线（那会让「换台平板」变成一次全端
-    重新登录）。真正的登录闸门在登录路径上按 ``primary_xuehai_id`` 判定，旧
+    重新登录）。真正的登录校验在登录路径上按 ``primary_xuehai_id`` 判定，旧
     token 依然有效，只是下一次登录会要求从新设备发起。
     """
     return (
@@ -555,7 +555,7 @@ def _primary_owners_stmt(xuehai_ids: list[str]):
 def _is_admin_primary_device_stmt(xuehai_id: str):
     """该设备号是否挂在任一 admin 名下（``EXISTS`` 语义，取一行即止）。
 
-    设备闸豁免只关心「有没有」：设备号本身是外部标识，不唯一归属某个人，
+    设备校验豁免只关心「有没有」：设备号本身是外部标识，不唯一归属某个人，
     所以这里不按 oid 收敛，任意一个 admin 认领过就算管理员主设备。
     """
     return (
@@ -734,7 +734,7 @@ def _search_page_stmt(
 
 
 def _search_count_stmt(query: str, logged_in: bool):
-    """越界页补总数用：窗口计数在空页上不可观测（同 ``list_page`` 的兜底）。"""
+    """越界页补总数用：窗口计数在空页上不可观测（同 ``list_page`` 的后备查询）。"""
     stmt = select(func.count()).select_from(users_tbl)
     conds = _search_filter(query, logged_in)
     if conds:
@@ -787,7 +787,7 @@ def _group_by_id_prefix_stmt():
 #
 # DDL 在 ``db/oracle/ddl/V011__add_user_trash.sql``（**不自动执行**）。
 # 这里刻意挂在**独立的 MetaData** 上：``db/ddl_check.py`` 比对
-# ``db.models.metadata`` ↔ ``V001``，把回收站表塞进共享 metadata 会被它判成
+# ``db.models.metadata`` ↔ ``V001``，把回收站表加入共享 metadata 会被它判成
 # 「模型比 DDL 多一张表」的漂移。独立 metadata 让本表完全不影响那次比对。
 #
 # ``user_oid`` **故意没有外键**指向 ``users``：回收站的意义就是在 users 行被删掉
@@ -807,7 +807,7 @@ user_trash_tbl = Table(
 )
 
 # ``files`` 的 BLOB（``content``）绝不进回收站 payload：CLOB 装不下附件字节，
-# 而且字节本身没有「身份」语义。只抄元数据。
+# 而且字节本身没有「身份」语义。只复制元数据。
 _FILES_METADATA_COLUMNS = (
     files_tbl.c.oid,
     files_tbl.c.owner_oid,
@@ -1197,7 +1197,7 @@ class OracleUsersRepo:
         会把已解封的人和重复封禁的次数一起显示出来。
 
         ``include_expired=True`` 时连已刑满（``ban_until`` 在过去）的存量行
-        一起列出——管理端排查「为什么闸门还是 1」时才需要这个视角。
+        一起列出——管理端排查「为什么封禁状态仍为 1」时才需要这个视角。
         """
         page_stmt = _banned_page_stmt(query, page, size, include_expired, now)
         count_stmt = _banned_count_stmt(query, include_expired, now)
@@ -1291,7 +1291,7 @@ class OracleUsersRepo:
 
         默认（``self._session is None``）自己开一个 :func:`session_scope`：所有
         语句共用一次连接，最后一次 :meth:`commit`。任何一步抛异常都不会走到
-        commit，``session_scope`` 关闭时会话自动回滚——因此**不存在半删状态**。
+        commit，``session_scope`` 关闭时会话自动回滚——因此**不存在部分删除状态**。
         注入了 session 时事务边界归调用方（同样只在调用方 commit 时才落库）。
 
         返回回收站行的 oid，供审计/回溯。目标行不存在（并发删除）时抛
@@ -1357,8 +1357,8 @@ class OracleUsersRepo:
 
         调用方在 ``yield`` 出来的 session 上完成「数档位 / 写状态 / 写流水」，
         退出时只 commit 一次；中途抛异常则在 ``session_scope`` 关闭时整体回滚。
-        ``SELECT ... FOR UPDATE`` 是这里的并发闸：同一用户的两批封禁串行化，
-        后到者读到前一笔已提交的流水数，梯度不会跳档。
+        ``SELECT ... FOR UPDATE`` 是这里的并发控制：同一用户的两批封禁串行化，
+        后到者读到前一笔已提交的流水数，梯度不会越级。
         """
         async with _session_for(self._session) as (session, owns):
             await session.execute(_lock_user_row_stmt(normalize_oid(oid)))
@@ -1466,7 +1466,7 @@ class OracleUsersRepo:
         }
 
     async def is_admin_primary_device(self, xuehai_id: str) -> bool:
-        """``xuehai_id`` 是否是**任一 admin** 的主设备（设备闸豁免用）。
+        """``xuehai_id`` 是否是**任一 admin** 的主设备（设备校验豁免用）。
 
         只回答「有没有 admin 认领这台机器」，不读封禁状态、不返回 owner 信息：
         调用方只需要一个是否豁免的布尔值，少搬一列就少一份泄露面。

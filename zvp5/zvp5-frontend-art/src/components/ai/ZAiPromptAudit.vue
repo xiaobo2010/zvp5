@@ -203,7 +203,7 @@ function toToolCall(item: unknown): ToolCallEntry {
   }
 }
 
-/** tool_calls 是 JSON 数组文本；解析失败就按原文展示，不吞内容。 */
+/** tool_calls 是 JSON 数组文本；解析失败就按原文展示，不丢失内容。 */
 const parsedToolCalls = computed<{ entries: ToolCallEntry[]; raw: string }>(() => {
   const raw = detail.value?.tool_calls?.trim() ?? ''
   if (!raw) {
@@ -267,7 +267,7 @@ async function copyBody() {
     await navigator.clipboard.writeText(text)
     ElMessage.success(t('ai.common.copied'))
   } catch {
-    // 失败时不把正文塞进 toast：那是一段学生对话，不该在通知条里再露一次。
+    // 失败时不在 toast 中展示正文：正文是一段学生对话，不应在通知条里再次显示。
     ElMessage.warning(t('ai.prompts.copyBlocked'))
   }
 }

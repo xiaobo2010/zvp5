@@ -211,7 +211,7 @@ function onAction(): void {
   overscroll-behavior: contain;
 }
 
-/* 琥珀（警示）变体：与红色高危同属一套语义，只是语气降一档 */
+/* 琥珀（警示）变体：与红色高危同属一套语义，只是警示级别低一档 */
 .z-alert--warning {
   --z-alert-solid: var(--yg-color-warning-strong);
   --z-alert-accent-text: var(--yg-text-warning);
@@ -243,7 +243,7 @@ function onAction(): void {
   background-size: 48px 48px;
 }
 
-/* 光带横扫：一次性，跨过卡片（z-index 高于卡片）但压得足够低，不抢正文 */
+/* 光带横扫：一次性，跨过卡片（z-index 高于卡片）但层级足够低，不与正文争夺注意力 */
 .z-alert__sweep {
   position: absolute;
   z-index: 2;

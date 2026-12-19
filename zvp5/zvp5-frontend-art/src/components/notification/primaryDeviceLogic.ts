@@ -14,7 +14,7 @@ export function isPrivilegedRoles(roles: readonly string[]): boolean {
   return PRIVILEGED_ROLES.some((role) => roles.includes(role))
 }
 
-/** 强制门的三种形态：不弹、本机可绑定、只能退出登录。 */
+/** 强制绑定弹窗的三种形态：不弹出、本机可绑定、只能退出登录。 */
 export type PrimaryDeviceGateMode = 'hidden' | 'bindOnDevice' | 'logoutOnly'
 
 export interface PrimaryDeviceGateInput {
@@ -96,7 +96,7 @@ export function isValidXuehaiId(raw: string): boolean {
   return /^[0-9]{1,32}$/.test(normalizeXuehaiId(raw))
 }
 
-/** 内部代号（AI_HTTP_400 之类）不是人话，展示时换成兜底文案。 */
+/** 内部代号（AI_HTTP_400 之类）不可直接展示，展示时替换为默认文案。 */
 function isInternalCode(value: string): boolean {
   return /^AI_[A-Z0-9_]+$/.test(value)
 }
@@ -105,7 +105,7 @@ function isInternalCode(value: string): boolean {
  * 从异常里取出能直接展示的中文提示。
  *
  * 后端 400/403 的 detail 是整句中文，aiRequest 会把它放进 code（此时 message 为空）；
- * 结构化 detail 则把 message 填好。两者都优先透出，只有内部代号才回落兜底文案。
+ * 结构化 detail 则把 message 填好。两者都优先透出，只有内部代号才回退到默认文案。
  */
 export function primaryDeviceErrorMessage(error: unknown, fallback: string): string {
   const message = resolveErrorMessageOr(error, '').trim()

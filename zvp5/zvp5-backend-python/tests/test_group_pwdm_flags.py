@@ -7,7 +7,7 @@
 2. ``pwdm`` 缺省（``false``）时 ``password`` 恒为 ``None``，不泄露密码状态。
 
 v1（``/api/groups/{id}/user``）仍是「自定义密码」语义（哈希内容不等于学号），
-单独固化，避免两条端点口径被顺手改成一样。
+单独固化，避免两条端点口径被同时改成一样。
 """
 
 from __future__ import annotations

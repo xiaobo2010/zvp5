@@ -14,7 +14,7 @@ docstring 写明了这是合规决定）。这张表是**唯一**的例外，理
   号码」是这张表不能承受的失误。口径见 :data:`ID_CARD_MASK_RULE` /
   :data:`MOBILE_MASK_RULE`。
 * **必须有上限**：``AI_PROMPT_MAX_CHARS``（默认 8000）之后截断，CLOB 不是垃圾桶。
-* **只能做旁路**：任何失败变成一条 **不含正文** 的 warning，绝不影响主请求
+* **只能作为独立辅助路径**：任何失败变成一条 **不含正文** 的 warning，绝不影响主请求
   （与 :mod:`services.ai.audit` 同一条原则）。
 
 保留期由 :mod:`tasks.retention` 按 ``AI_PROMPT_RETENTION_DAYS``（默认 30 天）
@@ -35,7 +35,7 @@ from services.ai import config as ai_config
 _logger = logging.getLogger(__name__)
 
 #: 身份证掩码口径：前 3 位 + 11 个 ``*`` + 后 4 位（即只留省级前缀与出生日期尾 +
-#: 顺序码尾）。``(?<!\d)`` / ``(?!\d)`` 是边界：更长的数字串不是身份证，不猜。
+#: 顺序码尾）。``(?<!\d)`` / ``(?!\d)`` 是边界：更长的数字串不是身份证，不推断。
 #: 17 位数字 + ``X``/``x`` 校验位同样是 18 位身份证，一并覆盖。
 ID_CARD_MASK_RULE = "18 位身份证：前 3 位与后 4 位明文，中间 11 位替换为 *"
 #: 手机号掩码口径：前 3 位（号段）+ 6 个 ``*`` + 后 2 位。
@@ -156,7 +156,7 @@ async def capture(
     ``reference`` 是只读场景（终端 / 文件编辑）的参考内容。它**不落**
     ``AI_MESSAGES``——那段内容不是用户说的话，写进消息表会让历史回放把它当对话；
     但它必须留档（合规要能还原「模型看到了什么」），所以拼在 ``prompt_text`` 的
-    尾部：提问在前，被截断时先丢参考内容，不会丢掉「他问了什么」。
+    尾部：提问在前，被截断时先丢弃参考内容，不会丢失「用户问了什么」。
     """
     try:
         if not should_capture(user):
@@ -219,7 +219,7 @@ async def record_outcome(
     refused: bool | None = None,
     warned: bool | None = None,
 ) -> None:
-    """补写一行留存的回答侧字段（``None`` = 不改）；旁路，任何失败只记 warning。
+    """补写一行留存的回答侧字段（``None`` = 不改）；独立辅助路径，任何失败只记 warning。
 
     ``answer_text`` 与提问走同一套脱敏与截断：回答里常常复述手机号/身份证
     （「已为 138**** 的账号解封」），不遮蔽等于把掩码做在错的地方。

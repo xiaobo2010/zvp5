@@ -53,7 +53,7 @@ export function clearPlatformGuardData(): void {
   devtoolsWeakStreak = 0
 }
 
-// localStorage 在隐私模式/配额满时会抛异常;巡检是旁路能力,不能因此影响主流程。
+// localStorage 在隐私模式/配额满时会抛异常;巡检是辅助能力,不能因此影响主流程。
 function readKey(key: string): string | null {
   try {
     return localStorage.getItem(keyName(key))
@@ -205,10 +205,10 @@ function detectBridge(): PlatformSignal | null {
 }
 
 /**
- * devtools 命中分两级,不同证据用不同连击阈值:
+ * devtools 命中分两级,不同证据使用不同的连续命中阈值:
  * - strong(强证据):debugger 真实挂起 > 300ms。开着开发者工具时注入的
  *   debugger 会真的挂起主线程,低端设备上连续 3 个采样周期都出现几乎
- *   不可能是巧合 —— 未停靠的独立工具窗口(不压缩窗口)只能靠这条兜住。
+ *   不可能是巧合 —— 未停靠的独立工具窗口(不压缩窗口)只能靠这条规则覆盖。
  * - weak(弱证据):窗口宽高双向压缩都 > 240px(停靠式面板的典型形态),
  *   连续 5 个采样周期才成立,避免误伤分屏/缩放。
  *
@@ -291,7 +291,7 @@ function detectTamper(now: number): PlatformSignal | null {
 
 /**
  * 采集当前命中的信号。iframe / bridge / tamper 自带会话级状态机,
- * devtools 分 strong / weak 两级连击:debugger 挂起连续 3 个采样周期即报,
+ * devtools 分 strong / weak 两级连续命中:debugger 挂起连续 3 个采样周期即报,
  * 窗口双向压缩连续 5 个采样周期才报,高频调用也不会放大开销。
  */
 export function detectSignals(now: number = Date.now()): PlatformSignal[] {
@@ -352,8 +352,8 @@ export async function checkPlatform(): Promise<void> {
   if (!readKeyRaw('token')) {
     return
   }
-  // 页面不可见(切到别的标签页/最小化)时不采样:连击计数也不推进,
-  // 否则后台挂机时长会被算成「持续命中」。
+  // 页面不可见(切到别的标签页/最小化)时不采样:连续命中计数也不推进,
+  // 否则页面在后台的时长会被算成「持续命中」。
   if (document.hidden || document.visibilityState !== 'visible') {
     return
   }

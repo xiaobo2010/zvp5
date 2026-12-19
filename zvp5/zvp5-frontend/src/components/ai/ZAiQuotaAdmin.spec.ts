@@ -11,7 +11,7 @@ import type {
 /**
  * 额度管理页。
  *
- * 请求层不 mock：`@/plugins/axios` 才是替身，quota API 按真实路径跑一遍，
+ * 请求层不 mock：`@/plugins/axios` 才是替身，quota API 按真实路径执行一次，
  * envelope 拆包与 AiRequestError 映射都在链路里 —— 页面拿到的错误形状与线上一致。
  */
 

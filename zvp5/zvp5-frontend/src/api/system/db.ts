@@ -164,15 +164,6 @@ export function isRetentionJobStart(
   return 'job_id' in data
 }
 
-// 清理阶段(逐字对齐 §5.5,未知值以原文回显)
-export type RetentionPhase =
-  | 'entering_maintenance'
-  | 'purging_app_logs'
-  | 'purging_export_tasks'
-  | 'leaving_maintenance'
-  | 'done'
-  | 'failed'
-
 export interface RetentionMaintenanceInfo {
   enabled: boolean
   since: string | null

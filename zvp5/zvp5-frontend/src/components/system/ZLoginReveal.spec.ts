@@ -141,7 +141,7 @@ describe('ZLoginReveal', () => {
     expect(container).not.toBeNull()
     expect(container?.classList.contains('is-waiting')).toBe(true)
 
-    // 幕布面板应该存在
+    // 揭示覆盖层面板应该存在
     const panels = document.body.querySelectorAll('.login-reveal__panel')
     expect(panels.length).toBe(2)
 

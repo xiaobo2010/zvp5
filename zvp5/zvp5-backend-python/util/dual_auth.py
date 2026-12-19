@@ -8,7 +8,7 @@ Stage 2 的三块能力（Web SSH 终端 / 全盘文件管理 / 数据库内容�
 * 校验对象是「另一位 admin」：绝不接受操作者自己的码，也绝不会因为系统里只有
   一个 admin 就放行——否则双人授权退化成单人确认。
 * 拒绝提示统一为「动态码无效或已过期」：不透露命中的是谁，也不透露候选管理员
-  有几个；这两条信息都能用来缩小爆破空间。
+  有多少个；这些信息可用于缩小暴力破解空间。
 * 防重放由 ``dual_auth_uses`` 的唯一约束 ``(approver_oid, otp_counter)`` 做
   原子裁决，**不做「先查后插」**：并发两个请求在同一窗口用同一个码时，先查后插
   会双双读到「未使用」。
@@ -33,7 +33,7 @@ from util.cert import match_totp_counter
 logger = logging.getLogger(__name__)
 
 # 6 位数字是 TOTP 的唯一合法形态；其它形态一律 422，不消耗限流额度（那属于
-# 客户端 bug，不是猜码）。
+# 客户端 bug，不是猜测验证码）。
 _CODE_RE = re.compile(r"^[0-9]{6}$")
 
 _FAIL_WINDOW_SECONDS = 60.0
@@ -60,10 +60,10 @@ _failures: dict[str, list[float]] = {}
 #   跳变不会把窗口拉长；
 # * ``DUAL_AUTH_CACHE_TTL_SECONDS=0`` 可整体关闭（回到「每次都验」）；
 # * 每次命中缓存都写一条 ``system_dual_auth`` 审计并标 ``cached``：事后必须能
-#   区分「这次真的输了码」与「这次吃的是 30 分钟内的授权」。
+#   区分「这次确实输入了验证码」与「这次使用的是 30 分钟内的授权」。
 #
 # 键是 ``dual:grant:<operator_oid>:<action>``，值是审批人 oid。Redis 可用时它是
-# 唯一真相（读不到就要求重新输码，方向保守）；未配置/不可用时用进程内字典。
+# 唯一可信来源（读不到就要求重新输入验证码，方向保守）；未配置/不可用时使用进程内字典。
 # ---------------------------------------------------------------------------
 _GRANT_TTL_DEFAULT_SECONDS = 1800  # 30 分钟
 _GRANT_TTL_MAX_SECONDS = 86_400  # 配置写大了也不超过一天
@@ -162,7 +162,7 @@ async def cached_approval(operator: dict, *, action: str) -> str | None:
     operator_oid = _operator_oid(operator)
     action = str(action)
     if state.redis_configured():
-        # 共享键是唯一真相：读不到（含过期的 TTL）就要求重新输码。
+        # 共享键是唯一可信来源：读不到（含过期的 TTL）就要求重新输入验证码。
         approver = await state.kv_get(f"{_GRANT_KEY}{operator_oid}:{action}")
         return None if approver is None else str(approver)
     key = (operator_oid, action)
@@ -206,7 +206,7 @@ async def require_dual_auth_cached(
     窗口内**不再要求**动态码（``code`` 可以是空串）；窗口外与
     :func:`require_dual_auth` 完全一致（空串 → 422 格式错误，由调用方翻译成
     「需要二次验证」）。缓存命中也会写一条审计并标 ``cached=true``，否则事后
-    无法区分「真输了码」与「吃缓存」。
+    无法区分「确实输入了验证码」与「使用缓存」。
     """
     approver_oid = await cached_approval(operator, action=action)
     if approver_oid is not None:

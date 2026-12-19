@@ -4,7 +4,7 @@ import { API_BASE } from '@/api/http'
 const THEME_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 const THEME_PREFIX = '/themes/'
 const PRO_THEME_ID = 'canary-pro'
-const CANARY_ORIGIN = 'https://canary.xiaobopisces.top'
+const PRIMARY_SITE_ORIGIN = 'https://zvp.xiaobopisces.top'
 export const SITE_THEME_STORAGE_KEY = 'zvms.theme'
 
 export interface SiteTheme {
@@ -134,13 +134,13 @@ export function currentSiteTheme(themes: SiteTheme[]): string {
 }
 
 export function siteThemeDestination(theme: SiteTheme): string {
-  const origin = switchesSiteOrigin() ? CANARY_ORIGIN : window.location.origin
+  const origin = switchesSiteOrigin() ? PRIMARY_SITE_ORIGIN : window.location.origin
   const destination = new URL(theme.base, origin)
   return destination.href
 }
 
 export function switchesSiteOrigin(): boolean {
-  return themePageBase === '/' && window.location.origin !== CANARY_ORIGIN
+  return themePageBase === '/' && window.location.origin !== PRIMARY_SITE_ORIGIN
 }
 
 export function readSiteTheme(): string | null {

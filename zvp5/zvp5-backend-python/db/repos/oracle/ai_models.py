@@ -35,8 +35,8 @@ from db.oracle.session import session_scope
 Row = dict[str, Any]
 
 #: ``upsert`` 允许调用方改的列。白名单而不是 ``values.update(fields)``：拼错的键
-#: 会让 INSERT 直接炸在列名上，白名单则把它变成「这层不认的字段被忽略」——
-#: 更好的做法是让路由层只传这几个键，这里的集合是第二道闸。
+#: 会让 INSERT 直接因列名失败，白名单则把它变成「这层不接受的字段被忽略」——
+#: 更好的做法是让路由层只传这几个键，这里的集合是第二道校验。
 MUTABLE_FIELDS = frozenset(
     {"display_name", "provider", "context_length", "rate", "enabled", "notes"}
 )
@@ -95,7 +95,7 @@ def _row(mapping: Any) -> Row:
     """NUMBER/CHAR 的读取口径统一在这里：倍率给 float，开关给 bool。
 
     ``rate`` 是 ``NUMBER(10,4)``，Oracle 驱动一般回 ``Decimal``；调用方（倍率换算、
-    JSON 响应）只处理 float。``enabled`` 是 ``NUMBER(1)``，0/1 在这里翻成布尔。
+    JSON 响应）只处理 float。``enabled`` 是 ``NUMBER(1)``，0/1 在这里转换为布尔值。
     """
     rate = mapping["rate"]
     return {
@@ -122,7 +122,7 @@ class OracleAIModelsRepo:
         self._session = session
 
     async def list_all(self) -> list[Row]:
-        """全部覆盖行，按模型名升序（管理表格直接吃这个顺序）。"""
+        """全部覆盖行，按模型名升序（管理表格直接使用该顺序）。"""
         async with _session_for(self._session) as (session, _owns):
             rows = (await session.execute(_list_stmt())).all()
         return [_row(row._mapping) for row in rows]
@@ -184,7 +184,7 @@ class OracleAIModelsRepo:
                 )
             if owns:
                 await session.commit()
-        # 重新读一次：INSERT 的默认值 / UPDATE 的列默认口径都经由库落地。
+        # 重新读一次：INSERT 的默认值 / UPDATE 的列默认口径都经由数据库生效。
         return await self.get(model)
 
     async def delete(self, model: str) -> bool:

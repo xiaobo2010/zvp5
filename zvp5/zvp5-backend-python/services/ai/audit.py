@@ -1,6 +1,6 @@
 """AI 调用审计落 ``AI_CALL_LOGS``。
 
-审计是旁路：任何失败都只能变成一条 warning，绝不能改变调用方的返回。写入的字段
+审计是独立辅助路径：任何失败都只能变成一条 warning，绝不能改变调用方的返回。写入的字段
 只有结构化元数据（谁、哪个能力、哪个供应商、状态、耗时、单位数、token 计数），
 密钥、上游原始报文、OCR 文本一律不进来——审计表是给运营看的，不是抓包。
 
@@ -48,20 +48,20 @@ def roles_snapshot(roles: object) -> str | None:
     text = ",".join(cleaned)
     if len(text) <= ROLES_SNAPSHOT_MAX:
         return text
-    # 超长只可能是有人塞了奇怪的 per：截断比让 INSERT 以 ORA-12899 失败好，
-    # 而审计失败会被吞掉 —— 那样这次调用就完全没有流水了。
+    # 超长只可能是 roles 中包含异常值：截断优于让 INSERT 以 ORA-12899 失败，
+    # 而审计失败会被捕获忽略 —— 那样这次调用就完全没有流水了。
     return text[:ROLES_SNAPSHOT_MAX]
 
 
 #: ``AI_CALL_LOGS.MODEL`` 的列宽。合格 ID（``provider/model``）比裸模型名长，
-#: 超长 INSERT 会是 ORA-12899，而审计失败被吞掉 —— 那次调用就完全没有流水了。
+#: 超长 INSERT 会是 ORA-12899，而审计失败被捕获忽略 —— 那次调用就完全没有流水了。
 MODEL_MAX = 80
 PROVIDER_MAX = 40
 
 
 def _model_value(model: str | None) -> str | None:
     """模型列：只按列宽截断。截断只可能发生在「provider 名 + 模型名」都很长时；
-    调用方已经拿到的结论不受影响（审计是旁路）。"""
+    调用方已经拿到的结论不受影响（审计是独立辅助路径）。"""
     if not model:
         return None
     text = str(model)
@@ -69,7 +69,7 @@ def _model_value(model: str | None) -> str | None:
 
 
 def _provider_value(provider: str | None) -> str | None:
-    """服务商列：按 ``AI_CALL_LOGS.PROVIDER`` 列宽截断，避免拒绝流水被 ORA-12899 吞掉。"""
+    """服务商列：按 ``AI_CALL_LOGS.PROVIDER`` 列宽截断，避免拒绝流水因 ORA-12899 写入失败。"""
     if not provider:
         return None
     text = str(provider)
@@ -118,7 +118,7 @@ async def record(
 
     ``cache_read_tokens`` / ``cache_write_tokens``：NULL = 上游没报缓存用量（或
     这个上游没有缓存计费），**不是** 0（0 是一个真实的「完全没命中」）。``cache_key``
-    是我们自己算的前缀指纹（model + tools + 开头 system 段的哈希，见
+    是我们自己算的前缀哈希（model + tools + 开头 system 段的哈希，见
     ``services.ai.prompt_cache``），**不含**任何用户正文；NULL = 这次没参与缓存路由。
     """
     try:

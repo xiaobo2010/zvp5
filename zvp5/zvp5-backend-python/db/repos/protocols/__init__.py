@@ -24,7 +24,7 @@ the adapters' responsibility to normalise; this package only pins the *interface
 from __future__ import annotations
 
 # 历史遗留的「附带」名字：单文件时代它们只是 typing/datetime 的导入，却同样
-# 出现在 ``dir(db.repos.protocols)`` 里，可能被调用方顺手 import 过。拆分后
+# 出现在 ``dir(db.repos.protocols)`` 里，可能被调用方一并 import 过。拆分后
 # 原样保留，不改变任何人的导入路径。
 from typing import Any, Mapping, Protocol, Sequence  # noqa: F401
 

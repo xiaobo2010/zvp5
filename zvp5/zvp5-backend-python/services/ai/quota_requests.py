@@ -8,11 +8,11 @@
    ``services.ai.quota.reset_used`` / ``set_user_limit``，本模块**不碰**
    ``AI_QUOTA`` 的读写——第二套计费逻辑就是第二套 bug。
 3. **状态迁移由仓储的条件更新裁决**。服务层的「非 pending → 409」是给用户看的
-   快路径，真正的并发闸门是 ``WHERE status = 'pending'``（两个审批人同时点通过
+   快速路径，真正的并发控制是 ``WHERE status = 'pending'``（两个审批人同时点击通过
    时只有一个能改到，另一个拿 409）。
 
 审计走 ``util.dual_auth.audit_system_op``：一次额度审批要能事后回答「谁、什么时候、
-批了谁的什么」。审计写失败不影响业务结论（该函数内部已吞异常）。
+批了谁的什么」。审计写失败不影响业务结论（该函数内部已捕获并忽略异常）。
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ MINE_LIMIT = 10
 
 
 class QuotaRequestError(Exception):
-    """申请域的业务错误；``code`` 直接回给客户端（路由层翻成 HTTP）。"""
+    """申请域的业务错误；``code`` 直接回给客户端（路由层转换为 HTTP）。"""
 
     def __init__(self, code: str, message: str, status_code: int = 400) -> None:
         super().__init__(message)
@@ -230,7 +230,7 @@ async def decide(
     * 反过来（先落终态再改额度）会把「额度没改成」变成一条已批准的申请——那才是
       无法自证的失败。
 
-    ``approve=False`` 时**不动额度**：拒绝就是拒绝，不该顺手清零用量。
+    ``approve=False`` 时**不动额度**：拒绝就是拒绝，不应一并清零用量。
     """
     repo = _repo()
     row = await repo.get(oid)
@@ -323,7 +323,7 @@ async def _user_labels(
         return {}
     try:
         rows = await backends.get_users_repo().get_many_by_oids(targets)
-    except Exception as exc:  # noqa: BLE001 - 展示用信息，失败不该拖垮队列
+    except Exception as exc:  # noqa: BLE001 - 展示用信息，失败不应影响队列
         logger.warning("读取申请人的用户信息失败: %s", type(exc).__name__)
         return {}
     return {
@@ -339,7 +339,7 @@ async def list_users_with_quota(
 
     ``chat`` / ``ocr`` 两列在 V051 之后读的是同一个 AF 池（形状不变）。
 
-    口径与真实扣费一致：``quota.snapshot`` 必须吃**目标用户**的 ``roles``（admin
+    口径与真实扣费一致：``quota.snapshot`` 必须使用**目标用户**的 ``roles``（admin
     的 chat 默认是 1_000_000，按全局默认算会少一个数量级），所以这里再取一次完整
     用户行拿角色——``search`` 的投影里没有 ``roles``。
 

@@ -10,7 +10,7 @@ import ZSystemAuthDialog from './ZSystemAuthDialog.vue'
  * 失败由父级 fail() 回填错误并保留弹层、取消 resolve(null)。视觉上的输入规格
  * （只留数字、满 6 位自动提交、回车提交、loading 期间禁用）一并锁在这里。
  *
- * 另外三条兜底契约：父级一直不回话时超时必须放开 loading、弹层还开着时二次
+ * 另外三条超时契约：父级一直不回调时超时必须放开 loading、弹层还开着时二次
  * open 不能留下悬空 Promise、关掉再打开必须是干净的初始态。
  *
  * 只假 setTimeout/clearTimeout：flushPromises 依赖 setImmediate，假掉会卡死。
@@ -321,14 +321,14 @@ describe('ZSystemAuthDialog', () => {
     await codeInput(wrapper).setValue('123456')
     await flushPromises()
 
-    // 已经交给父级，等它回话：按钮转圈
+    // 已经交给父级，等待回调：按钮转圈
     expect(buttonByText(wrapper, 'server.auth.verifying').attributes('data-loading')).toBe('true')
 
-    // 父级一直不回话 → 兜底到点
+    // 父级一直不回调 → 超时触发
     await vi.advanceTimersByTimeAsync(30_000)
     await flushPromises()
 
-    // 不再假死：弹层收起，用户可以重新发起
+    // 不再永久停在加载态：弹层收起，用户可以重新发起
     expect(wrapper.find('.el-dialog-stub').exists()).toBe(false)
 
     const again = api(wrapper).open('删除 /srv/app')

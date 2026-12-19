@@ -1,7 +1,7 @@
 """个人首页的「最近 run」：``GET /api/ai/runs?active=0&limit=N``。
 
 这个端点只做一件容易做错的事：把**本人的**最近 run 按时间倒序给一条横幅。
-容易错的地方有三个，用例按这三点钉：
+容易错的地方有三个，用例按这三点固定：
 
 * ``active=0`` 以前回空表（「本期没有历史 run 列表」），现在改为最近 run；
   老语义 ``active=1``（重连横幅、``created_at`` 升序、只看在飞）必须原样保留。
@@ -150,7 +150,7 @@ def test_list_recent_sql_is_owner_scoped_newest_first_and_capped() -> None:
 
 
 def test_list_active_sql_stays_oldest_first_for_the_reconnect_banner() -> None:
-    """``active=1`` 的语义不能被新查询顺手改掉：横幅按时间升序恢复。"""
+    """``active=1`` 的语义不能被新查询连带改掉：横幅按时间升序恢复。"""
 
     sql = _sql(runs_repo._list_active_stmt(OWNER))
 

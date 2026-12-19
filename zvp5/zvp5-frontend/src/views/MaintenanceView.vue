@@ -74,7 +74,7 @@ function goHome() {
 
 onMounted(() => {
   void check()
-  // 首查期间保持轮询兜底:若首查成功进入终态(ended/normal),check 内会立即停掉
+  // 首查期间保持轮询作为保障:若首查成功进入终态(ended/normal),check 内会立即停掉
   startPolling()
 })
 

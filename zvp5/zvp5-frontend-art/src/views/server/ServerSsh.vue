@@ -194,7 +194,7 @@ function confirmRootRisk(): Promise<boolean> {
 
 // 这里只决定结论并让框离场,不 resolve:
 // 真正的结算必须等 @closed(离场动画结束、DOM 已移除)。
-// 否则风险框与紧随其后的授权框会同批渲染,ElDialog 的 overlay 刚建好就被拆掉,
+// 否则风险框与紧随其后的授权框会同批渲染,ElDialog 的 overlay 刚创建就被销毁,
 // 表现为"点了我已知悉却什么也没发生",服务端根本收不到授权请求。
 function closeRisk(ok: boolean) {
   riskVerdict = ok
@@ -563,7 +563,7 @@ function disconnect() {
 
 async function openTerminal() {
   // 连接中 / 授权码待确认时忽略二次点击：
-  // 双击会同时开出两个授权框、拿到两张票据,后建立的会话会把前一个顶掉。
+  // 双击会同时弹出两个授权框、拿到两张票据,后建立的会话会覆盖前一个。
   if (status.value === 'connecting' || authPending.value) return
   banner.value = ''
   const targetId = selectedTarget.value
@@ -572,7 +572,7 @@ async function openTerminal() {
     ElMessage.warning(t('server.ssh.targetRequired'))
     return
   }
-  // 从点下到 ticket 落地全程锁目标：双人码批的是这里展示的那台，
+  // 从点击到 ticket 获取完成全程锁定目标：双人码批的是这里展示的那台，
   // 不能在授权框关闭后、POST 返回前被切走。
   authPending.value = true
   try {
@@ -655,7 +655,7 @@ function suggestErrorText(error: unknown): string {
   return t(key ?? 'server.ssh.suggest.error.unknown')
 }
 
-// 模型列表只是加分项:取不到就隐藏下拉,生成仍走后端默认模型
+// 模型列表为可选项:取不到就隐藏下拉,生成仍走后端默认模型
 async function loadAiModels() {
   if (aiModelsLoaded.value) return
   aiModelsLoaded.value = true
@@ -1123,7 +1123,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 全局 flat.css 已收口样式,本页只保留等宽字体继承 */
+/* 全局 flat.css 已统一处理样式,本页只保留等宽字体继承 */
 textarea,
 input {
   font-family: inherit;
@@ -1265,7 +1265,7 @@ input {
     height: auto;
     min-height: 180px;
     flex: 1 1 auto;
-    /* 兜底:即便容器高度算错,也不许高过「视口减去底部让位」,
+    /* 保底:即便容器高度算错,也不允许超过「视口减去底部让位」,
        保证终端底边永远在底部悬浮药丸上方。
        底部让位直接引用外壳的 --yg-content-bottom-inset(App.vue 在
        .yg-layout__content 上下发,随 DOM 继承),本页不再写第二份数值。

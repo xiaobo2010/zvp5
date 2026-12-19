@@ -1,6 +1,6 @@
 """run 详情轮询缓存（``services/agent/run_cache.py`` + ``run_detail``）。
 
-守三件事：
+覆盖三件事：
 
 * **1 秒内重复轮询不回源**：run 行与事件各只查一次，``after_round`` 在内存里切；
 * **消息增量不缓存**：``since_msg_seq`` 每拍都查（它是唯一必须实时的部分）；

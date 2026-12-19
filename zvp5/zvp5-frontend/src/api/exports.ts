@@ -10,7 +10,7 @@ function extensionOf(format: ExportFormat) {
 }
 
 /**
- * 下载文件名：name 为空（users/activities 型导出没有名称输入框）时兜底成
+ * 下载文件名：name 为空（users/activities 型导出没有名称输入框）时回退成
  * `export-YYYYMMDD-HHmmss`，避免浏览器只拿到一个扩展名。
  */
 export function exportFileName(name: string | undefined | null, format: ExportFormat) {

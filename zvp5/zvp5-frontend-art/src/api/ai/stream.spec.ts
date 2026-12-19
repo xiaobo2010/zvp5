@@ -413,7 +413,7 @@ describe('流内 USER_BANNED 帧', () => {
     storeMock.banReason = ''
     storeMock.banUntil = 0
 
-    // 额外登记一个中止点：证明封禁扇出真的喊了 abortAllAiRuns('banned')。
+    // 额外登记一个中止点：证明封禁扇出确实调用了 abortAllAiRuns('banned')。
     const onAbort = vi.fn()
     const release = registerAiAbort(onAbort)
 

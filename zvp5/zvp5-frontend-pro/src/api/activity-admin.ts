@@ -105,7 +105,7 @@ export async function updateActivityMember(
 ): Promise<void> {
   // 第二个参数必须是活动成员**记录**的 `_id`（v3 成员列表里的 `_id`），不是成员
   // 的用户 oid：v2 的 `PUT /{activity_id}/members/{document_id}/record` 先校验
-  // 记录归属再改时长，传用户 oid 会稳定 404。
+  // 记录归属再修改时长，传入用户 oid 会固定返回 404。
   await apiVoid(`/v1/activities/${activityId}/members/${memberDocumentId}/record`, {
     method: 'PUT',
     body: JSON.stringify({ duration, mode })
@@ -124,8 +124,8 @@ export async function lookupStudent(value: string): Promise<StudentLookupResult>
   const text = value.trim()
   if (!text) return { status: 'not-found' }
   // `GET /api/v1/users` 按 `name`/`business_id` 做包含匹配，排序键是学号，
-  // 所以「张伟」的精确行可能排在一堆「张伟X」之后。默认每页 10 条会让精确匹配
-  // 落在页外、被误判成查无此人；这里一次拿满一页（上限 100）再在本地挑精确项。
+  // 所以「张伟」的精确匹配项可能排在多个以「张伟」开头的记录之后。默认每页 10 条
+  // 会让精确匹配项落在页外、被误判为查无此人；这里一次取满一页（上限 100）再在本地筛选精确项。
   const rows = await searchStudents(text, 1, 100)
   const normalized = text.toLowerCase()
   const byId = rows.find((row) => String(row.id).toLowerCase() === normalized)
@@ -133,7 +133,7 @@ export async function lookupStudent(value: string): Promise<StudentLookupResult>
   const byName = rows.filter((row) => row.name.trim() === text)
   if (byName.length === 1 && byName[0]) return { status: 'matched', student: byName[0] }
   if (byName.length > 1) {
-    // 同名同姓不算错误输入，但不该让前端随便挑一个：把候选学号交给用户决定。
+    // 同名同姓不算错误输入，但前端不应任意选择其一：将候选学号交给用户决定。
     return { status: 'ambiguous', options: byName.map((row) => String(row.id)).slice(0, 3) }
   }
   return { status: 'not-found' }

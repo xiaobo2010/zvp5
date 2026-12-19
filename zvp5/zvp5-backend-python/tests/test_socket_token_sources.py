@@ -1,11 +1,11 @@
 """socket.io 只认 ``auth`` 载荷（与 ``Authorization`` 头），不再认 query。
 
 query 传 token 会被反代 access log 整行记下（``?token=...``），等于把会话凭据
-写进一份长期留存的明文日志。这里钉住三条：
+写进一份长期留存的明文日志。这里固定三条：
 
 * 握手层（Engine.IO）只从 header 取 token：维护模式的 admin 放行也走这条；
 * CONNECT 层（``main.connect``）优先 ``auth`` 载荷，其次 ``HTTP_AUTHORIZATION``；
-* query 里的任何 token 键都不再被识别——用真 ASGI 打一遍，确认它既不放行维护
+* query 里的任何 token 键都不再被识别——用真实 ASGI 请求测试，确认它既不放行维护
   模式，也不会触发一次用户查询。
 """
 

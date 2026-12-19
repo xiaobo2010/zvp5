@@ -2,9 +2,9 @@
 
 `activities` 表的列宽（``db/oracle/ddl/V001__initial_schema.sql:116-125``）：
 ``name``/``place`` 各 ``VARCHAR2(256 CHAR)``、``approver`` ``VARCHAR2(24 CHAR)``。
-超宽直写会撞 ORA-12899（500），所以几个入口（建活动、改活动信息、Excel 导入）
+超宽直写会触发 ORA-12899（500），所以几个入口（建活动、改活动信息、Excel 导入）
 共用一个校验器，越界统一 400、绝不静默截断；NUL 也拒绝（Oracle 会
-把它当字符串终止符吞掉，落库值就与提交值不一致）。
+把它当字符串终止符截断，落库值就与提交值不一致）。
 
 成员时长同理：``0``/负数/NaN/Infinity 会污染聚合（NaN 进缓存后所有求和都变
 NaN），入口按 ``Field(gt=0, allow_inf_nan=False)`` 拦成 422。
@@ -103,7 +103,7 @@ def test_approver_width_is_24_not_256() -> None:
 
 @pytest.fixture
 def no_db(monkeypatch):
-    """校验失败必须发生在任何仓库/事务之前：这里让它们一碰就炸。"""
+    """校验失败必须发生在任何仓库/事务之前：这里让它们一调用就抛错。"""
 
     def boom(*args, **kwargs):
         raise AssertionError("校验失败时不应触达仓库")

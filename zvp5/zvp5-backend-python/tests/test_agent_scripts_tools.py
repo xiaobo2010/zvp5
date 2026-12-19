@@ -1,11 +1,11 @@
 """白名单脚本工具（``tools_scripts``）：注册形状、目录、提案、argv 与输出处理。
 
-全离线：``asyncio.create_subprocess_exec`` 一律打桩，**测试里不真跑任何脚本**
-（脚本会连库、删数据，跑一次就不叫单测了）。守的是「模型能让 agent 跑什么」这
+全离线：``asyncio.create_subprocess_exec`` 一律使用桩，**测试里不实际运行任何脚本**
+（脚本会连库、删数据，执行一次就不算单元测试了）。保证的是「模型能让 agent 执行什么」这
 条边界：
 
 * 注册表形状：``script_catalog`` 是纯读，``script_run`` 是提案 + TOTP 写工具；
-* 白名单是写死的（路径必须在仓库内、文件真的存在），不做目录扫描；
+* 白名单固定（路径必须在仓库内且文件存在），不做目录扫描；
 * ``prepare`` 只算 argv，不执行；``apply=false`` 的 argv 里不出现 ``--apply``；
 * 参数校验：日期格式、真实日期、备份目录越界一律 400；未知脚本名 400；
 * 输出：stdout/stderr 各截 8000 字符、按行脱敏，非 0 退出码原样回给模型。
@@ -120,7 +120,7 @@ def test_tool_specs_stay_sorted_with_the_new_tools() -> None:
 
 @pytest.mark.asyncio
 async def test_missing_backup_dir_still_passes_the_persistent_root(monkeypatch) -> None:
-    """``backup_dir`` 缺省也必须显式传：脚本自己的默认值在 PrivateTmp 里会丢。"""
+    """``backup_dir`` 缺省也必须显式传：脚本自己的默认值在 PrivateTmp 里会丢失。"""
     calls = patch_exec(monkeypatch, FakeProcess(stdout=b"ok\n"))
 
     await tools_scripts._impl_script_run(
@@ -185,7 +185,7 @@ async def test_prepare_does_not_spawn_and_lists_the_argv(monkeypatch) -> None:
 
 
 def test_backup_root_is_a_persistent_directory_under_the_backend() -> None:
-    """回归：``/tmp`` 在 ``PrivateTmp=true`` 的服务里是私有 tmp，重启即丢。"""
+    """回归：``/tmp`` 在 ``PrivateTmp=true`` 的服务里是私有 tmp，重启即丢失。"""
     root = tools_scripts.BACKUP_ROOT
     assert root.is_absolute()
     assert root.is_relative_to(tools_scripts.REPO_ROOT)
@@ -276,7 +276,7 @@ async def test_bad_before_is_a_400(before: str) -> None:
 async def test_backup_dir_must_stay_under_the_allowed_root(backup_dir: str) -> None:
     if backup_dir == "":
         # 空串 = 没给：落到后端持久目录，**不能**回落到脚本的 /tmp 默认值
-        # （PrivateTmp 的服务里那是私有 tmp，重启即丢）。
+        # （PrivateTmp 的服务里那是私有 tmp，重启即丢失）。
         draft = await tools_scripts._prepare_script_run(
             ADMIN, name="clear_device_bans", before="2026-10-01", backup_dir=backup_dir
         )

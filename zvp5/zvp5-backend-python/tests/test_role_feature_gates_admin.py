@@ -1,24 +1,24 @@
-"""管理域「角色功能开关」（V043）闸门。
+"""管理域「角色功能开关」（V043）校验。
 
 两批端点，两种口径：
 
-* 开关真的能咬到的端点（``activity.stats`` / ``attachment.manage``）：关掉 →
+* 开关实际生效的端点（``activity.stats`` / ``attachment.manage``）：关掉 →
   403 且**没有任何副作用**（不写库、不落审计），开着（``department`` 默认）
   → 与改造前一致。
 * 下放型端点（``export.time`` / ``import.activity`` / ``logs.read`` /
   ``notify.publish`` / ``ban.read`` / ``quota.manage``）：基判原先是「仅
   admin」，现在改成「admin **或**该角色开关已开」。``ADMIN_ONLY_FEATURE_KEYS``
   的默认值全关，所以线上行为没变；管理员勾上之后非 admin 才真的能进。每个 key
-  钉三件事：
+  固定三件事：
   1. 开关关 → 非 admin 仍是**原来的**文案（``权限不足`` / ``Permission
-     denied``），且不碰任何仓储（闸门在业务之前）；
-  2. 开关开 → 同一个请求能过闸门，走到业务逻辑；
-  3. ``admin`` 在全部开关关掉时照旧可用（admin 是策略层的代码短路）。
+     denied``），且不碰任何仓储（校验在业务之前）；
+  2. 开关开 → 同一个请求能通过校验，走到业务逻辑；
+  3. ``admin`` 在全部开关关闭时仍然可用（admin 是策略层的代码短路）。
 
 ``quota.manage`` 还有一条数据边界：非 admin 只能管**本班**用户（任一方班级为空
 即拒绝，fail-closed）。
 
-离线：所有仓储逐方法打桩，``inject_log`` 换假日志；不连 ADB。
+离线：所有仓储逐方法使用测试桩，``inject_log`` 换假日志；不连 ADB。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_role_feature_gates_admin.py -q
 """
@@ -106,7 +106,7 @@ def _override(monkeypatch, role: str, key: str, enabled: bool) -> None:
 
 
 async def _noop(*_args, **_kwargs) -> None:
-    """后台任务/风控评估的替身：测的是闸门，不是导出流水线。"""
+    """后台任务/风控评估的替身：测的是校验逻辑，不是导出流水线。"""
     return None
 
 
@@ -347,7 +347,7 @@ def test_attachment_manage_off_leaves_the_list_acl_untouched(attachments, monkey
     listing_all = client.get("/api/attachments", params={"scope": "all"})
     listing_mine = client.get("/api/attachments", params={"scope": "mine"})
 
-    # 只收紧了写/审核口：读列表照旧按行级 ACL（scope=all 仍要 manager，mine 仍锁本人）。
+    # 只收紧了写/审核口：读列表仍按行级 ACL（scope=all 仍要 manager，mine 仍限本人）。
     assert listing_all.status_code == 200, listing_all.text
     assert listing_mine.status_code == 200, listing_mine.text
     assert attachments.files.list_calls[-2]["owner"] is None
@@ -428,7 +428,7 @@ _ADMIN_ONLY_CASES = [
 
 
 class _Forbidden:
-    """任何仓储访问都算「闸门没挡住」：拿到 getter 就记账，调方法直接失败。"""
+    """任何仓储访问都算「校验没有拦住」：拿到 getter 就记账，调方法直接失败。"""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -485,7 +485,7 @@ def test_switch_off_keeps_the_legacy_403_for_department(
 def test_switch_on_lets_department_read_admin_surfaces(
     key, repo_getter, payload, monkeypatch
 ):
-    """开关打开后，同一条请求能过闸门 —— 证明开关真的接管了旧的 admin-only。"""
+    """开关打开后，同一条请求能通过校验 —— 证明开关真的接管了旧的 admin-only。"""
     _override(monkeypatch, "department", key, True)
 
     class _EmptyRepo:
@@ -587,7 +587,7 @@ def test_other_exports_stay_admin_only(monkeypatch):
 
 
 def test_import_activity_switch_lets_department_past_the_gate(monkeypatch):
-    """开关打开 → 请求到达业务校验（坏文件 400），而不是 403。"""
+    """开关打开 → 请求到达业务校验（非法文件 400），而不是 403。"""
     _override(monkeypatch, "department", "import.activity", True)
 
     response = _app(imports_router.router, "/api/imports", USER_DEPT).post(

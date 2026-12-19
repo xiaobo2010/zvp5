@@ -571,7 +571,7 @@ def test_approve_with_limit_sets_the_new_ceiling(api) -> None:
         (STUDENT_OID, quota_service.period_now(), "af", 500)
     ]
     assert data["quota"]["af"]["limit"] == 500
-    # 默认 reset=true：设额不该把「重置」这件事吞掉。
+    # 默认 reset=true：设额不应忽略「重置」语义。
     assert data["quota"]["af"]["used"] == 0
 
 
@@ -857,5 +857,5 @@ def test_v044_matches_models_and_v001() -> None:
 
 
 def test_ddl_check_reports_no_drift() -> None:
-    """冒烟：``python -m db.ddl_check`` 的同一个入口必须回 0。"""
+    """冒烟测试：``python -m db.ddl_check`` 的同一个入口必须返回 0。"""
     assert ddl_check.main() == 0

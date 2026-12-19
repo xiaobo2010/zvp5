@@ -13,7 +13,7 @@ import { aiFetchJson } from './http'
  * 所以复用 `aiFetchJson`。
  *
  * run 的提交与轮询在 `conversations.ts`：智能体已任务化，提交拿 202 后按 run_id
- * 轮询，没有「一次请求跑完整个工具循环」这种调用形态了。
+ * 轮询，没有「一次请求完成整个工具循环」这种调用形态了。
  */
 
 /** 提案列表的条数上限：后端 limit ≤ 50，超了会 422。 */
@@ -26,7 +26,7 @@ const PROPOSAL_LIST_LIMIT_DEFAULT = 20
  * 风险警示确认状态（跟账号走）。
  *
  * `acked_at` 是服务端落库时间（ISO8601）；`acked` 只有严格为 true 才算确认，
- * 其余形状一律按未确认处理，避免后端回包漂移把门禁意外打开。
+ * 其余形状一律按未确认处理，避免后端响应格式变化意外通过校验。
  */
 export interface AiAgentRiskAck {
   acked: boolean
@@ -93,8 +93,8 @@ export async function rejectProposal(oid: string): Promise<AiAgentProposalResult
  * 之后提交 run、确认 / 驳回提案都靠它放行。密码错是 403
  * `AI_AGENT_UNLOCK_FAILED`，连错锁定是 429 `AI_AGENT_UNLOCK_LOCKED`。
  *
- * 返回值是这个到期时间；后端没给或不认识时返回空串，让调用方按「未解锁」处理，
- * 不在这里编一个假的窗口。
+ * 返回值是这个到期时间；后端未提供或无法识别时返回空串，让调用方按「未解锁」处理，
+ * 不在这里使用伪造的时间窗口。
  */
 export async function unlockAgent(password: string): Promise<string> {
   const body = await aiFetchJson<unknown>('/ai/agent/unlock', {
@@ -115,7 +115,7 @@ function readUnlockedUntil(body: unknown): string {
 /**
  * 拉本人待确认的提案。
  *
- * 后端按 `created_at` 倒序返回，并顺手把过期行落成 expired；只查本人
+ * 后端按 `created_at` 倒序返回，并同时把过期行标记为 expired；只查本人
  * （`actor_oid`）。页面刷新后靠它把「还没处理的提案」找回来。
  */
 export async function fetchPendingProposals(
@@ -140,7 +140,7 @@ function clampLimit(limit: number): number {
  * 列表响应的形状归一。
  *
  * 外壳已冻结为 `{"proposals": [...]}`：只认这一个键，不认识的形状给空数组，
- * 不让后端换个外壳前端就白屏。
+ * 不让后端返回结构变化时前端页面空白。
  */
 function readProposalList(body: unknown): AiAgentProposal[] {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

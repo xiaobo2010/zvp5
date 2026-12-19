@@ -98,7 +98,7 @@ async def read_logs(
     )
 
     # 显示名来自仓储 LIST 语句的 ``LEFT JOIN users``，这里只做 Python 回落：
-    # 再查一次 ``users`` 只是白付一次 ADB 往返（空串/已删号仍按原口径回落）。
+    # 再查一次 ``users`` 只会多执行一次 ADB 往返（空串/已删号仍按原口径回退）。
     for log in logs:
         log["_id"] = str(log["_id"])
         if log.get("user"):

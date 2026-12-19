@@ -1,7 +1,6 @@
-import type { AiChatMessage } from '@/../types/ai'
 
 /**
- * AI 网关错误码 → 人话文案的映射。
+ * AI 网关错误码 → 可读文案的映射。
  *
  * 后端两套协议面的错误体形状不同：zvp 面是 {"detail":"<code>"}（结构化
  * 错误为 {"detail":{"code","message"}}，设备闸 403 用后者），OpenAI 面是
@@ -179,14 +178,6 @@ export function aiErrorOf(error: unknown): AiRequestError | null {
   return error instanceof AiRequestError ? error : null
 }
 
-/** 对话请求体：网关只读 model / messages / stream / provider，其余原样透传上游。 */
-export interface AiChatRequest {
-  model: string
-  messages: AiChatMessage[]
-  stream: boolean
-  provider?: string
-}
-
 /**
  * 从错误体里取出错误码。
  * zvp 面是 {"detail":"<code>"} 或结构化 {"detail":{"code","message"}}（设备
@@ -228,7 +219,7 @@ export function parseAiCode(body: unknown): string {
   return ''
 }
 
-/** 从错误体里取出后端给的人话 message（结构化 detail.message 或 OpenAI 面）。 */
+/** 从错误体里取出后端提供的可读 message（结构化 detail.message 或 OpenAI 面）。 */
 export function parseAiMessage(body: unknown): string {
   if (!body || typeof body !== 'object') {
     return ''

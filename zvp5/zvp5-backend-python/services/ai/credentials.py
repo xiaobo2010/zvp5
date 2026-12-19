@@ -1,17 +1,17 @@
-"""AI 供应商目录：个人 key / 共享 key / 服务端兜底三层的合并与可见性。
+"""AI 供应商目录：个人 key / 共享 key / 服务端默认配置三层的合并与可见性。
 
 三层为什么是这三层：
 
 * ``personal`` —— 管理员自己的 key，**只有本人**能用。这是「用自己额度试新模型」
   的通道，所以调用它时不占平台的月度配额（钱本来就不是平台出的）；
 * ``shared`` —— 平台出资的 key，所有登录用户都能调，按 ``AI_QUOTA`` 计费；
-* ``server`` —— ``settings.AI_PROVIDERS`` 里的兜底项，只能由运维改，接口改不了。
+* ``server`` —— ``settings.AI_PROVIDERS`` 里的默认配置项，只能由运维修改，接口改不了。
 
 遮蔽规则（同名只留第一个）：个人 > 共享 > 服务端。理由是排障方向单一——管理员
 建一个同名 personal 项就能在不影响别人的前提下覆盖平台配置，而不是「到底哪个
 生效」取决于某处的插入顺序。
 
-明文只活在一次请求里：``catalog`` 的缓存存的是密文行，解密发生在
+明文仅在单次请求内存在：``catalog`` 的缓存存的是密文行，解密发生在
 :func:`resolve_api_key`，也就是真正要发上游请求的那一刻。
 """
 
@@ -83,7 +83,7 @@ CONTEXT_KEYS = (
 _model_contexts: dict[str, int] = {}
 
 # 内网/环回：允许管理员把 base_url 指到内网，等于把网关变成一台可被任意 admin
-# 驱使的内网 SSRF 跳板（云上 169.254.169.254 尤其危险）。
+# 驱使的内网 SSRF 转发目标（云上 169.254.169.254 尤其危险）。
 _BLOCKED_NETWORKS = tuple(
     ipaddress.ip_network(net)
     for net in (
@@ -212,8 +212,8 @@ def model_context(model: object) -> int | None:
 
     合格 ID 先查，再退裸名：``provider/model`` 才是唯一键，裸名只是老数据的形状。
     反向也要能查（裸名 → 合格 ID）：同名多渠道且窗口不一致时返回 ``None``——
-    猜一个窗口比不给更危险（压缩水位会按错的数字算）。索引为空（还没构建过目录）
-    时同样返回 ``None``，调用方继续走配置表兜底。
+    推断一个窗口比不提供更危险（压缩水位会按错误数字计算）。索引为空（尚未构建过目录）
+    时同样返回 ``None``，调用方继续使用配置表作为后备。
     """
     name = str(model or "").strip()
     if not name:
@@ -311,7 +311,7 @@ async def _build(user_oid: str) -> list[dict]:
                 "headers": _stored_headers(row.get("headers_json")),
                 "api_path": _stored_api_path(row.get("api_path")),
                 "api_key_cipher": row.get("api_key_cipher"),
-                # 服务端兜底的 key 不落缓存（见 resolve_api_key），这里恒为 None。
+                # 服务端默认配置的 key 不写缓存（见 resolve_api_key），这里恒为 None。
                 "api_key": None,
                 "key_hint": row.get("key_hint"),
                 "enabled": True,
@@ -346,7 +346,7 @@ async def _build(user_oid: str) -> list[dict]:
                 "oid": None,
                 "created_at": None,
                 "updated_at": None,
-                # 服务端兜底项没有到期概念：env 里的 key 由运维直接换。
+                # 服务端默认配置项没有到期概念：env 里的 key 由运维直接更换。
                 "expires_at": None,
             }
         )
@@ -590,8 +590,8 @@ def resolve_model(
     1. 含 ``/`` 且第一段能（大小写不敏感地）匹配某个 entry 的 ``name`` —— 按
        ``provider/model`` 解释，命中该 provider；仅当 ``lock_qualified=True``
        （例如直接 ``/v1/chat/completions``）时锁定渠道，否则作为首选允许跨
-       provider 自动兜底。该 provider 没有这个模型时返回 ``None``：**不**退化成
-       裸名再去别的 provider 里猜，否则「我明确指定了渠道」会被静默改写成另一
+       provider 自动回退。该 provider 没有这个模型时返回 ``None``：**不**退化成
+       裸名并在其他 provider 中推断，否则「我明确指定了渠道」会被静默改写成另一
        个渠道。
     2. 否则按裸名在目录里精确匹配：唯一命中用它；多个命中抛
        :class:`ModelAmbiguous`；零命中返回 ``None``。
@@ -653,7 +653,7 @@ def route_candidates(
 
     ``lock_provider=True`` 或 ``resolved.locked=True``（合格 ID ``provider/model``
     或显式指定 ``provider``）时严格锁定命中的 provider，禁止跨 provider 回退；
-    仅非锁定的自动解析才允许同模型名多候选兜底。
+    仅非锁定的自动解析才允许同模型名多候选回退。
     """
     items = list(candidates or [])
     head = [entry for entry in items if entry is resolved.entry]
@@ -673,7 +673,7 @@ def upstream_model_name(entries: list[dict] | None, model: object) -> str:
 
     只给「手上已经有合格 ID、马上要拼请求体」的场景用（agent 的每轮 payload）。
     原样返回是刻意的：调用方在这之前已经做过一次 ``resolve_model`` 的校验，这里
-    再抛一次只会把一条已通过门禁的请求变成 500。
+    再抛一次只会把一条已通过校验的请求变成 500。
     """
     try:
         resolved = resolve_model(entries, model)
@@ -685,7 +685,7 @@ def upstream_model_name(entries: list[dict] | None, model: object) -> str:
 async def resolve_api_key(entry: dict) -> str:
     """真正发请求前才取明文。
 
-    服务端兜底项走 ``settings/env``，用户建的项才解密：把 env 里的 key 复制进
+    服务端默认配置项走 ``settings/env``，用户创建的项才解密：把 env 里的 key 复制进
     目录缓存等于让一把长期密钥在进程里多存活一份副本，没有任何收益。
     """
     if entry.get("scope") == SCOPE_SERVER:
@@ -718,7 +718,7 @@ async def resolve_api_key(entry: dict) -> str:
             await backends.get_ai_credentials_repo().update(
                 str(entry.get("oid") or ""), api_key_cipher=replacement
             )
-        except Exception:  # noqa: BLE001 - 迁移是旁路，不能把可用的 key 变成 502
+        except Exception:  # noqa: BLE001 - 迁移是独立辅助操作，不能把可用的 key 变成 502
             _logger.warning("ai credential re-encrypt write-back failed")
     return plaintext
 
@@ -1067,10 +1067,10 @@ def _assert_can_mutate(row: dict, actor: dict) -> None:
 
 
 def _is_duplicate(exc: BaseException) -> bool:
-    """仓储撞唯一键时抛 ``DuplicateCredential``（db/repos/oracle/ai_credentials）。
+    """仓储触发唯一键冲突时抛 ``DuplicateCredential``（db/repos/oracle/ai_credentials）。
 
     按类名判定而不是导入那个类：导入它会连带把 SQLAlchemy 的 Oracle 模型拉进
-    网关的导入路径，而 ``db.backends`` 刻意保持懒导入。撞键语义由仓储保证，
+    网关的导入路径，而 ``db.backends`` 刻意保持懒导入。键冲突语义由仓储保证，
     类名是两侧约定的接口名。
     """
     return type(exc).__name__ == "DuplicateCredential"
@@ -1101,7 +1101,7 @@ def _clean_api_key(value: object) -> str:
 def _clean_models(value: object) -> list[str | dict]:
     """``models`` 两种形态入库校验：``"model-id"`` 或 ``{"id", "context"}``。
 
-    原形态原样落库（字符串还是字符串）：把老行悄悄改写成对象没有收益，反而让
+    原形态原样落库（字符串还是字符串）：把旧行静默改写成对象没有收益，反而让
     「这条 context 是管理员填的还是上游报的」变得不可判。``context`` 只收正整数
     或 ``null``——``0`` 与负数不是「未知」，是错的输入，直接 400 比留个假窗口好。
 
@@ -1449,7 +1449,7 @@ async def host_is_private(host: str) -> bool:
     blocked = any(_is_blocked(address) for address in addresses)
     if not await state.kv_set(cache_key, blocked, _SSRF_CACHE_TTL):
         if len(_ssrf_cache) >= _SSRF_CACHE_MAX:
-            # 上界只是防「随机子域名轰炸」把 dict 撑爆；清空比 LRU 便宜。
+            # 上界只是防止「随机子域名大量请求」使 dict 无限膨胀；清空比 LRU 成本更低。
             _ssrf_cache.clear()
         _ssrf_cache[key] = (now + _SSRF_CACHE_TTL, blocked)
     return blocked

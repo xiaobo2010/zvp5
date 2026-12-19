@@ -87,7 +87,7 @@ function notifyMaintenanceBlocked() {
 }
 
 // 封禁信号:后端登录被拒时返回 403 + detail USER_BANNED,原因/期限在 X-Ban-* 头里。
-// 只提示、不清 token、不跳转 —— 与维护模式 503 各自独立,避免两套分支互相污染。
+// 只提示、不清 token、不跳转 —— 与维护模式 503 各自独立,避免两套分支互相干扰。
 function isUserBanned(error: unknown): boolean {
   const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })
     ?.response
@@ -318,7 +318,7 @@ watch(tempPassword, (value) => {
 })
 
 // 设备封禁:原因/期限同样在 X-Ban-* 头里(后端复用 util.ban 的头口径),
-// 沿用账号封禁的全屏封禁屏,只把标题/兜底原因/确认文案换成设备口径。
+// 沿用账号封禁的全屏封禁屏,只把标题/默认原因/确认文案换成设备口径。
 function notifyDeviceBanned(error: unknown) {
   const { reason, until } = readBanInfo(
     (error as { response?: { headers?: unknown } })?.response?.headers
@@ -337,7 +337,7 @@ function notifyDeviceBanned(error: unknown) {
 }
 
 function notifyDeviceRequired(detail: DeviceLoginDetail) {
-  // 后端 message 更贴近当前策略（平板绑定/临时密码），i18n 只做兜底。
+  // 后端 message 更贴近当前策略（平板绑定/临时密码），i18n 只作后备。
   showAuthAlert(
     {
       variant: 'warning',
@@ -433,13 +433,13 @@ function handleLoginFailure(error: unknown) {
   } else if (isUserBanned(error)) {
     notifyUserBanned(error)
   } else if (isPasswordRejected(error)) {
-    // 顺序不能反：USER_BANNED 也是 403 字符串 detail，先由封禁分支收口，
+    // 顺序不能反：USER_BANNED 也是 403 字符串 detail，先由封禁分支处理，
     // 剩下的 403 字符串才归到密码错误。
     notifyPasswordError()
   }
 }
 
-// 临时密码兑换失败:后端给结构化 detail(人话 message),挑战过期/一次性用掉
+// 临时密码兑换失败:后端给结构化 detail(可读 message),挑战过期/一次性用掉
 // 都没有第二次机会,只能返回重新登录拿新挑战,所以提示里必须写清退路。
 function tempErrorText(detail: DeviceLoginDetail | null): string {
   if (detail?.code === 'TEMP_PASSWORD_INVALID') {
@@ -1015,7 +1015,7 @@ watch(user, async () => {
   box-shadow: 0 0 7px var(--yg-color-primary);
 }
 
-/* 卡片后面的超大编号：Phigros 式的几何锚点，不参与命中 */
+/* 卡片后面的超大编号：几何装饰元素，不参与命中检测 */
 .yg-login-v2__ghost {
   position: absolute;
   z-index: 0;

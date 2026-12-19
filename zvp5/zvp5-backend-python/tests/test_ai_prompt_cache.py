@@ -2,10 +2,10 @@
 
 这个模块有两次「写错了也不报错」的机会：
 
-* **指纹把多轮尾部算进去**：每轮对话的 key 都变，上游路由亲和被打散，缓存永远
+* **哈希包含多轮尾部**：每轮对话的 key 都会变化，上游路由亲和被打散，缓存永远
   不命中——但请求本身完全正常，线上看不到任何异常。
 * **往不该加断点的上游加 ``cache_control``**：直连 OpenAI 官方端点时那是未知
-  字段，严格校验的实现直接 400，对话直接挂。
+  字段，严格校验的实现直接 400，对话直接失败。
 
 所以这里断言的是**形状**与**恒等**：哪些 host 会改、改的是哪一层、入参有没有被
 就地修改。全部离线（monkeypatch 配置，不出网、不连库）。
@@ -32,7 +32,7 @@ def _configure(
     breakpoint_hosts: list[str] | None = None,
     prefix: str = "zvp",
 ) -> None:
-    """把四项缓存配置钉成固定值；``None`` = 空列表（即不追加任何 host）。"""
+    """把四项缓存配置设为固定值；``None`` = 空列表（即不追加任何 host）。"""
     monkeypatch.setattr(settings, "AI_PROMPT_CACHE", mode, raising=False)
     monkeypatch.setattr(
         settings, "AI_PROMPT_CACHE_HOSTS", key_hosts or [], raising=False
@@ -64,7 +64,7 @@ def _payload(**overrides) -> dict:
 
 
 def test_defaults_are_the_safe_ones() -> None:
-    """默认只开「路由提示」这一层：不改请求形状，最坏被上游忽略。"""
+    """默认只开「路由提示」这一层：不改请求形状，最坏情况下被上游忽略。"""
     assert ai_config.prompt_cache_mode() == "auto"
     assert ai_config.prompt_cache_key_hosts() == {"api.openai.com"}
     # 断点是**改写 content 形状**的能力，默认必须是空集。
@@ -113,7 +113,7 @@ def test_auto_injects_a_prefixed_key_on_the_openai_host(monkeypatch) -> None:
 
 
 def test_auto_matches_the_fingerprint_directly(monkeypatch) -> None:
-    """注入的 key = 前缀 + 指纹：两处各算一遍就会出现「审计值与实发值不同」。"""
+    """注入的 key = 前缀 + 哈希：两处各算一遍就会出现「审计值与实发值不同」。"""
     _configure(monkeypatch, mode="auto")
     payload = _payload()
 
@@ -167,7 +167,7 @@ def test_a_non_dict_entry_is_passed_through(monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 指纹：只覆盖稳定前缀
+# 哈希：只覆盖稳定前缀
 # ---------------------------------------------------------------------------
 
 

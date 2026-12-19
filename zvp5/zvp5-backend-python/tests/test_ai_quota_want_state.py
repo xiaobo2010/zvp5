@@ -1,6 +1,6 @@
 """``quota.consume`` 的 ``want_state`` 开关（A-M3a）。
 
-钉两件事：
+固定两件事：
 
 * ``want_state=False`` 的**成功分支只发一条 UPDATE**：扣完不再回读 ``used/limit``
   （每轮对话少一次跨洋 ``SELECT``），返回的 used/limit 恒为 0；
@@ -127,7 +127,7 @@ async def test_want_state_false_still_creates_the_row_on_first_use() -> None:
     """存在性查询是**建行分支的判据**，不能因为不回读就省掉。
 
     少了 INSERT，这个账号之后每一次扣减都会落进「行不存在」的同一个分支，
-    等于永远不扣费——而调用方丢掉了返回值，根本看不出来。
+    等于永远不扣费——而调用方忽略了返回值，无法察觉。
     """
     session = _ScriptedSession(
         [

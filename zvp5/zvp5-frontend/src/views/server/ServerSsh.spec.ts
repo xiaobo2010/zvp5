@@ -32,7 +32,7 @@ const {
     setup(props: { modelValue?: boolean; title?: string }, ctx: SetupContext) {
       // 真实 ElDialog 是在离场动画结束、DOM 已移除之后才发 closed 的。
       // 桩在 modelValue 落回 false 时补发一次,否则被测页等 @closed 结算的 Promise 永远不 resolve
-      // (旧桩不发 closed,没有任何用例能跑通风险框确认之后的分支)。
+      // (旧桩不发 closed,没有任何用例能覆盖风险框确认之后的分支)。
       watch(
         () => props.modelValue,
         (value, old) => {
@@ -313,7 +313,7 @@ async function openSuggestPanel(wrapper: VueWrapper, intent = '看磁盘占用')
   await flushPromises()
 }
 
-/** 走完授权 + 建连,并把 WS 置为已连接。 */
+/** 完成授权 + 建连,并把 WS 置为已连接。 */
 async function connectTerminal(wrapper: VueWrapper) {
   localStorage.setItem(WARNED_KEY, '1')
   openSpy.mockResolvedValue(CODE)
@@ -434,7 +434,7 @@ it('acknowledging the risk dialog opens the system auth dialog and remembers the
 })
 
 // 回归:风险框返回 true 后必须真的把授权框打开。
-// 旧实现同批渲染导致授权框 overlay 被拆掉,服务端连 POST 都收不到,这里钉住后续链路。
+// 旧实现同批渲染导致授权框 overlay 被移除,服务端连 POST 都收不到,这里固定后续链路。
 it('continues to the auth dialog after the risk dialog closes', async () => {
   openSpy.mockResolvedValue(null)
   const wrapper = mountPage()

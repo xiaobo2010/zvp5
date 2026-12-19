@@ -31,7 +31,7 @@ import { aiRequest, aiRequestList } from './http'
 /**
  * 上限的来源。
  *
- * 语义坑：`explicit` **不等于**「管理员手调过」——首次扣费会把当时的默认上限
+ * 语义注意点：`explicit` **不等于**「管理员手调过」——首次扣费会把当时的默认上限
  * 固化进 limit_count，所以 UI 只能写「库内已固化」，不能写「管理员已设置」。
  */
 export type AiQuotaSource = 'explicit' | 'role_default' | 'global_default'
@@ -270,7 +270,7 @@ function numberOf(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
-/** 申请里的消耗类型：后端封闭集合 chat / ocr，认不出来的按 ocr 兜底。 */
+/** 申请里的消耗类型：后端封闭集合 chat / ocr，无法识别的按 ocr 处理。 */
 function requestKindOf(value: unknown): AiQuotaRequestKind {
   return value === 'chat' ? 'chat' : 'ocr'
 }
@@ -329,7 +329,7 @@ function normalizeUsage(value: unknown): AiQuotaUsageView {
   }
 }
 
-/** 额度池的一格：period / used / limit / source，缺字段按空值兜底。 */
+/** 额度池的一格：period / used / limit / source，缺字段按空值处理。 */
 function normalizeEntry(value: unknown): AiQuotaEntryView {
   const row = asRecord(value)
   return {
@@ -399,8 +399,8 @@ function normalizeModelUsage(value: unknown): AiQuotaModelUsageRow {
 /**
  * 拆分页响应。
  *
- * 后端两种形态都能落地：`{items,total,page,size}` 整包，或 items 放在 data
- * 里、total 走 metadata.size 的列表约定。这里都接受，缺字段按空值兜底。
+ * 后端两种形态都支持：`{items,total,page,size}` 整包，或 items 放在 data
+ * 里、total 走 metadata.size 的列表约定。这里都接受，缺字段按空值处理。
  */function readPage(data: unknown, metadata?: { size?: number }): {
   items: unknown[]
   total: number

@@ -4,18 +4,18 @@
 必须在业务库不可用时仍能读写、且不能因业务库故障而丢失，所以这里不碰任何
 repo / engine，也不依赖 startup hook（惰性建表，首次访问自建）。
 
-崩溃自愈（清理编排把全站切进维护态后进程崩了，绝不能留下「永久 503」）：
+崩溃自愈（清理编排把全站切进维护态后进程崩溃，绝不能留下「永久 503」）：
 
 * 不新增 schema 列 —— 复用 ``maintenance_state.updated_by`` 编码**自动来源**：
   值以 :data:`AUTO_ACTOR_PREFIX`（``auto:``）开头，就说明这一行是**进程内的
   自动流程**（数据库清理，``tasks/retention.py``）写的，而不是管理员手工开启的。
 * 人工维护（``updated_by`` 是管理员 oid）**永不**自愈。
-* 自动来源是否还活着由使用方通过 :func:`set_auto_source_probe` 注册的探针回答
+* 自动来源是否仍在运行由使用方通过 :func:`set_auto_source_probe` 注册的探针回答
   （``tasks/retention.py`` 在 import 时注册）。``enabled=1`` + 自动来源 + 探针
   返回 ``False`` ⇒ 上一次进程已经不在 ⇒ **判定为未维护**，并惰性清除该行
   （写 ``enabled=0``）+ 记一条 ``maintenance_events`` 审计。
-* **核心前提：单 worker 进程内标志即真相。** 进程重启后不可能还有清理在跑，
-  所以陈旧态必须自愈；反过来，多 worker / 多机部署会破坏该假设（A worker 的
+* **核心前提：单 worker 进程内标志即权威状态。** 进程重启后不可能还有清理在运行，
+  所以陈旧状态必须自愈；反过来，多 worker / 多机部署会破坏该假设（A worker 的
   清理会被 B worker 的探针误判为陈旧）。实测生产为单 worker uvicorn
   （``systemd ExecStart: uvicorn main:app``，无 ``--workers``）。若将来多 worker，
   探针必须换成带租约的外部存储（如心跳行），不能再读进程内标志。
@@ -28,7 +28,7 @@ repo / engine，也不依赖 startup hook（惰性建表，首次访问自建）
 ``sqlite3.Error`` / ``OSError``（库被锁、只读盘、磁盘满）都必须就地消化，
 否则一个本地故障会把全站每个 ``/api/`` 请求变成 500。读函数因此**永不抛异常**：
 记一次告警（同类错误只告一次，避免日志风暴）后返回「未维护」这个安全默认值
-（fail-open —— 本地状态库坏了，宁可放行也不要把站点钉死在 503）。
+（fail-open —— 本地状态库损坏时，宁可放行也不要把站点固定为 503）。
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ CACHE_TTL = 2.0
 FRESH_CACHE_TTL = 1.0
 
 # 这些读发生在事件循环线程上（同步 sqlite），等待时间 1:1 变成事件循环停顿。
-# WAL 下读几乎不会阻塞（写者不挡读者），300ms 只兜住 checkpoint / schema 锁这类
+# WAL 下读几乎不会阻塞（写者不阻塞读者），300ms 仅用于应对 checkpoint / schema 锁这类
 # 罕见争用；再大就会把一个本地锁变成全站延迟。
 BUSY_TIMEOUT_MS = 300
 
@@ -140,7 +140,7 @@ AUTO_HEAL_ACTOR = "auto:heal"
 STALE_AUTO_REASON = "自动清理进程已退出，维护态自愈"
 
 # 探针注册表：``None`` = 没有注册（例如只 import 本模块的测试）⇒ 无法判定
-# 自动来源是否还活着 ⇒ **保守地不自愈**（宁可靠管理员手工关闭，也不误判）。
+# 自动来源是否仍在运行 ⇒ **保守地不自愈**（宁可靠管理员手工关闭，也不误判）。
 _probe_lock = threading.Lock()
 _auto_source_probe: Callable[[], bool] | None = None
 
@@ -296,21 +296,21 @@ def is_auto_actor(updated_by: str | None) -> bool:
 
 
 def _auto_probe_result() -> bool | None:
-    """探针结果：``True`` 活着 / ``False`` 已不在 / ``None`` 无法判定。"""
+    """探针结果：``True`` 仍在运行 / ``False`` 已不存在 / ``None`` 无法判定。"""
     with _probe_lock:
         probe = _auto_source_probe
     if probe is None:
         return None
     try:
         return bool(probe())
-    except Exception:  # 探针坏了不能把准入路径带崩，按未知处理（不自愈）
+    except Exception:  # 探针故障不能让准入路径崩溃，按未知处理（不自愈）
         return None
 
 
 def _state_with_auto_recovery() -> dict:
     """读状态；发现「自动来源的陈旧维护态」时惰性自愈，返回自愈后的状态。
 
-    绝大多数调用都走前两个 return（非维护态 / 人工维护 / 探针活着），**不写库**；
+    绝大多数调用都走前两个 return（非维护态 / 人工维护 / 探针显示仍在运行），**不写库**；
     只有确认陈旧时才进入 :data:`_heal_lock` 写一次（双重检查，保证并发下也只写
     一次）。
     """
@@ -338,7 +338,7 @@ def _state_with_auto_recovery() -> dict:
             set_state(False, STALE_AUTO_REASON, None, AUTO_HEAL_ACTOR)
         except (sqlite3.Error, OSError) as exc:
             # 自愈是写操作，失败于读路径上是可容忍的：状态库刚才是可读的，
-            # 如实返回读到的值，别把写失败升级成每请求 500。
+            # 如实返回读到的值，不要把写失败升级成每请求 500。
             _warn_once("heal", exc)
             return state
         return get_state()
@@ -362,7 +362,7 @@ def _cached_enabled_fresh(path: str, now: float) -> tuple[bool, bool]:
 
 
 def is_enabled() -> bool:
-    """当前是否维护模式，进程内 TTL 缓存兜住读路径。
+    """当前是否维护模式，进程内 TTL 缓存覆盖读路径。
 
     自动来源的陈旧维护态在这里自愈（见模块 docstring）：自愈写库会让缓存失效，
     所以本进程读到的立刻是 ``False``。

@@ -5,11 +5,11 @@ N 个用户就是 N 次全量 CLOB 读写，线上 perf_top_sql 里 ``UPDATE dai
 SET data=:data`` 单次 58 万 buffer gets。现在改成循环内只攒内存 list、循环结束
 一次性 ``update_fields(oid, {"data": items})``。
 
-这组用例钉住四件事：
+这组用例固定四件事：
 1. 写 data 的动作只有 1 次（不退回逐条 ``push_data``）；
 2. 落库顺序与逐条 append 完全一致（= 班级顺序 × 用户顺序）；
 3. 单个用户生成失败仍然是「整批 failed + 抛出」；
-4. ``find_one`` 拿回的 data 仍可直接喂 ``pd.DataFrame``（元素是 dict）。
+4. ``find_one`` 返回的 data 仍可直接传给 ``pd.DataFrame``（元素是 dict）。
 
 全程假 repo + 临时目录，不连库、不写仓库。
 
@@ -258,7 +258,7 @@ async def test_non_numeric_student_id_is_skipped_not_fatal(env, monkeypatch, cap
     await compute_time.generate_reports()
 
     row = env.repo.rows[env.repo.inserted[0]]
-    assert row["status"] == "processing"  # 没有翻成 failed
+    assert row["status"] == "processing"  # 没有转换为 failed
     assert [item["id"] for item in row["data"]] == [
         "20240001",
         "20240002",

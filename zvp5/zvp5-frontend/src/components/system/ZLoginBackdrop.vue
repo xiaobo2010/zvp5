@@ -282,7 +282,6 @@ onUnmounted(() => {
 .z-login-backdrop {
   --bd-cyan: 73, 244, 226;
   --bd-pink: 255, 78, 155;
-  --bd-warm: 255, 122, 60;
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -294,7 +293,6 @@ onUnmounted(() => {
 html[data-theme='light'] .z-login-backdrop {
   --bd-cyan: 0, 122, 112;
   --bd-pink: 194, 24, 91;
-  --bd-warm: 180, 83, 9;
 }
 
 .z-login-backdrop__static,
@@ -401,7 +399,7 @@ html[data-theme='light'] .z-login-backdrop {
   }
 }
 
-/* 右上角冷光呼吸 */
+/* 右上角冷光渐变动画 */
 .z-login-backdrop__glow {
   position: absolute;
   top: -14%;
@@ -514,7 +512,7 @@ html[data-theme='light'] .z-login-backdrop__glow {
   }
 }
 
-/* 缓慢下移的扫描带：视觉上像终端刷新，不触碰表单 */
+/* 缓慢下移的扫描带：模拟终端刷新效果，不触碰表单 */
 .z-login-backdrop__scan {
   position: absolute;
   top: -22%;

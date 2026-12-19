@@ -74,7 +74,7 @@ async def create_changelog(
     )
     await log.insert_log()
 
-    # 版本公告是旁路：服务内部吞异常，失败只落 warning，不影响本次创建的结果。
+    # 版本公告是独立辅助路径：服务内部捕获并忽略异常，失败只记录 warning，不影响本次创建的结果。
     await sync_changelog_notification(_serialize(entry))
 
     return _serialize(entry)

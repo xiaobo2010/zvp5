@@ -1,14 +1,14 @@
-"""封禁原因的文案契约：写入侧纯中文，读侧把历史 JSON 兜底成人话。
+"""封禁原因的文案契约：写入侧纯中文，读侧把历史 JSON 转换为可读文本。
 
 背景：越狱封号曾经把 ``json.dumps({"rule": ..., "input": ...})`` 直接拼进
 ``USERS.BAN_REASON`` / ``BAN_RECORDS.REASON``，而且先截 120 字——库里存下来的
-大量是**半截非法 JSON**。管理员在封禁列表里看到的就是一串花括号。
+大量是**不完整非法 JSON**。管理员在封禁列表里看到的就是一串花括号。
 
-这份测试钉两件事：
+这份测试固定两件事：
 
 * 新数据：写入侧只产出中文，JSON 只留在证据表；
-* 老数据：读侧 ``humanize_ban_reason`` 能把合法/被截断/夹在中文里的 JSON 都
-  翻成可读文本，且不误伤普通文本。
+* 历史数据：读侧 ``humanize_ban_reason`` 能把合法/被截断/夹在中文里的 JSON 都
+  转换为可读文本，且不影响普通文本。
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def test_humanize_valid_evidence_json() -> None:
     ],
 )
 def test_humanize_tolerates_truncated_json(raw: str) -> None:
-    """截断的非法 JSON 不能丢原因，也不能把花括号透给管理员。"""
+    """截断的非法 JSON 不能丢失原因，也不能把花括号透给管理员。"""
     text = humanize_ban_reason(raw)
 
     assert text.startswith("AI 安全认证命中")
@@ -97,7 +97,7 @@ def test_humanize_truncated_json_keeps_readable_excerpt() -> None:
 
 
 def test_humanize_embedded_fragment_keeps_surrounding_text() -> None:
-    """``详情：{"rule": ...}`` 只替换 JSON 片段，前面的中文不能被丢掉。"""
+    """``详情：{"rule": ...}`` 只替换 JSON 片段，前面的中文不能被丢弃。"""
     text = humanize_ban_reason('详情：{"rule": "gambling", "input": "下注"}')
 
     assert text == "详情：AI 安全认证命中赌博：下注"
@@ -111,7 +111,7 @@ def test_humanize_embedded_truncated_fragment() -> None:
 
 
 def test_humanize_unknown_rule_code_is_kept_verbatim() -> None:
-    """未登记的 code 原样返回：宁可露出陌生 code，也不能把原因吞成空白。"""
+    """未登记的 code 原样返回：宁可保留未知 code，也不能把原因变为空白。"""
     text = humanize_ban_reason('{"rule": "brand_new_rule", "input": "x"}')
 
     assert text == "AI 安全认证命中brand_new_rule：x"
@@ -125,7 +125,7 @@ def test_humanize_plain_text_is_untouched() -> None:
 
 @pytest.mark.parametrize("value", ["", "   ", None])
 def test_humanize_empty_returns_empty_string(value) -> None:
-    """空值返回空串，兜底文案由调用方决定（403 头要默认原因、列表要 None）。"""
+    """空值返回空串，默认文案由调用方决定（403 头要默认原因、列表要 None）。"""
     assert humanize_ban_reason(value) == ""
 
 
@@ -194,7 +194,7 @@ def test_jailbreak_reason_without_excerpt_has_no_colon() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 写入侧：平台违规原因里的详情兜底
+# 写入侧：平台违规原因中的详情默认值
 # ---------------------------------------------------------------------------
 
 

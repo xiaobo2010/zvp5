@@ -294,7 +294,7 @@ async def _process_task(task_id: str):
     )
     include_description = task.get("include_description", False)
     if task["variant"] == "time":
-        # 一次拉全校用户 + 一次分组表 + 一次批量算时长；旧实现是每人一次
+        # 一次查询全校用户 + 一次分组表 + 一次批量计算时长；旧实现是每人一次
         # calculate_user_time（内部再 3 次查询）+ 每人一次 groups.get。
         users = await backends.get_users_repo().list_all()
         user_ids = [str(user["_id"]) for user in users]
@@ -496,7 +496,7 @@ async def download_reports(
         or stored["expires_at"] <= now
         or str(stored.get("granted_to")) != str(user["id"])
     ):
-        # 不匹配时不消费令牌：否则任何持有效 admin JWT 的人都能靠瞎猜把别人的
+        # 不匹配时不消费令牌：否则任何持有效 admin JWT 的人都能通过盲目枚举把别人的
         # 下载授权烧掉。
         tokens = [item for item in tokens if item["expires_at"] > now]
         raise HTTPException(status_code=403, detail=_DOWNLOAD_DENIED)

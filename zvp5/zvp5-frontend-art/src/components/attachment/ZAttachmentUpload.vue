@@ -80,7 +80,7 @@ const props = withDefaults(
     entityType?: string
     // 上传时绑定到的实体 oid；两者需同时提供才会随上传提交
     entityOid?: string
-    // 上传成功后自动入队 OCR（由调用方显式开启，默认关闭，避免偷偷消耗额度）
+    // 上传成功后自动入队 OCR（由调用方显式开启，默认关闭，避免无意中消耗额度）
     autoOcr?: boolean
   }>(),
   {

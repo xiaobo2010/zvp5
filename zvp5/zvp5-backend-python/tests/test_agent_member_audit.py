@@ -1,4 +1,4 @@
-"""活动域写操作的审计旁路离线用例。
+"""活动域写操作的审计记录离线用例。
 
 两个工具（改时长 / 审核状态）落库后必须各写**一条** ``audit_system_op``，且：
 
@@ -9,7 +9,7 @@
 
 全离线：仓储是内存桩，时长重算与审计都是替身。
 
-跑法：``.venv/bin/python -m pytest tests/test_agent_member_audit.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_agent_member_audit.py -q``
 """
 
 from __future__ import annotations

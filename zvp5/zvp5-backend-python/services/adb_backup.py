@@ -72,8 +72,8 @@ BUSY_MESSAGE = "备份任务正在执行中，请稍后重试"
 TRIGGER_FAILED_MESSAGE = "启动备份任务失败"
 TRIGGER_TIMEOUT_MESSAGE = "启动备份任务超时，请稍后重试"
 # 主机迁移（zvp-frontend → zvp-backend）后 systemd 单元没有跟着搬，`systemctl start`
-# 回的是 "Unit adb-sync.service could not be found."。把它翻成一句可执行的提示，
-# 而不是让管理员对着 "启动备份任务失败" 猜是 AES/密钥还是权限。
+# 回的是 "Unit adb-sync.service could not be found."。把它转换为一句可执行的提示，
+# 而不是让管理员面对 "启动备份任务失败" 推断原因是 AES/密钥还是权限。
 NOT_INSTALLED_MESSAGE = "备份服务未安装：目标主机缺少 adb-sync.service"
 
 # 审计行落在 app_logs 清理保护集内（level=warning），后续保留期清理不会删掉它。
@@ -86,7 +86,7 @@ _ISO_TIMESTAMP = (
 )
 _LEADING_TIMESTAMP_RE = re.compile(rf"^({_ISO_TIMESTAMP})\s*")
 
-# 只认「结构」，不认「内容」：匹配到的行本身（尤其含 DSN 的那行）绝不回传。
+# 仅检查「结构」，不检查「内容」：匹配到的行本身（尤其含 DSN 的那行）绝不回传。
 _CONNECTED_RE = re.compile(r"OK connected\b")
 _TABLES_TOTAL_RE = re.compile(r"source tables \((\d+)\)")
 _ROWS_LOADED_RE = re.compile(r'"([A-Za-z0-9_$#]+)":\s*(\d+)\s+rows loaded\b')
@@ -377,9 +377,9 @@ async def trigger_backup() -> dict[str, Any]:
     ``systemctl start --no-block``（本地/旧部署）。
 
     非零退出码与超时都抛 :class:`BackupTriggerError`（已带脱敏后的简短中文说明）——
-    本模块不感知 HTTP：``routers/db_system_router.py`` 必须把它**显式**翻成
+    本模块不感知 HTTP：``routers/db_system_router.py`` 必须把它**显式**转换为
     ``HTTPException(500)``，否则会被该 router 的 ``_DatabaseStatusRoute`` 包成 503，
-    把「启动失败」伪装成「监控不可用」。
+    把「启动失败」误报为「监控不可用」。
 
     返回提交后立刻采到的快照（``--no-block`` 的含义：不在这里等 15 分钟）。
     """

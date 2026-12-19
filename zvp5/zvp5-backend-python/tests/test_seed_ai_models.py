@@ -1,10 +1,10 @@
 """``misc/seed_ai_models.py``：模型清单 + AF 倍率的落库计划（全离线）。
 
-这个脚本能造成的最大事故是「把线上手调的倍率悄悄改掉」——账面上不会报错，只是
-每一次 AI 调用都按错的价扣钱。所以这里钉的是**边界**：
+这个脚本能造成的最大事故是「把线上手动调整的倍率静默改掉」——不会报错，只是
+每一次 AI 调用都按错误价格扣费。所以这里固定的是**边界**：
 
 * 换算口径 ``rate = round(score / 56.16, 4)``，4 位小数；
-* 基准模型 ``THUDM/GLM-Z1-9B-0414`` 恒 1.0000（表被改坏时启动即失败）；
+* 基准模型 ``THUDM/GLM-Z1-9B-0414`` 恒 1.0000（表被改错时启动即失败）；
 * 任务型模型 rate=1.0 占位 + ``task-priced:`` notes；
 * 已存在的行默认 **不**覆盖倍率（skip），``--force-rate`` 才覆盖；
 * 清单是「凭据 ∪ 白名单 ∪ 内嵌表键」的并集；
@@ -212,7 +212,7 @@ def test_existing_admin_rate_one_is_not_treated_as_missing(models_repo, credenti
 
 
 def test_seed_marked_placeholder_row_gets_rate_filled(models_repo, credentials_repo):
-    """上次跑到一半（rate 还是占位 1.0、notes 已是 seed 标记）→ 补齐。"""
+    """上次执行到一半（rate 还是占位 1.0、notes 已是 seed 标记）→ 补齐。"""
     models_repo.seed_row(
         "Qwen/Qwen3.5-4B", rate=1.0, notes=seed.score_note("Qwen/Qwen3.5-4B")
     )

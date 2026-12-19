@@ -7,7 +7,7 @@
 
 鉴权三层，顺序固定（与 ``system_db_content_router`` 同形）：
 
-1. 管理员闸：``GET`` 与 ``PUT`` 都是严格 admin。
+1. 管理员校验：``GET`` 与 ``PUT`` 都是严格 admin。
 2. 写操作：另一位管理员的 TOTP（``util.dual_auth.require_dual_auth``）——
    改一个角色的开关等于改所有人的能力边界，属于「事后必须能回答是谁批准的」。
 3. 落库：**鉴权全部通过之后**才碰数据库。
@@ -38,7 +38,7 @@ try:  # 驱动层异常可能没被 SQLAlchemy 包成 DBAPIError（如连接中�
     import oracledb
 
     _DRIVER_ERRORS: tuple[type[BaseException], ...] = (oracledb.Error,)
-except ImportError:  # pragma: no cover - oracledb 是硬依赖，仅为导入路径兜底
+except ImportError:  # pragma: no cover - oracledb 是硬依赖，仅用于兼容导入路径
     _DRIVER_ERRORS = ()
 
 # 落库失败 = 库暂时不可用（可重试），不是请求写错了：这一层唯一的写动作是
@@ -187,7 +187,7 @@ async def update_role_policy(
     except _DB_UNAVAILABLE_ERRORS as exc:
         # 鉴权全部通过之后才碰库，所以失败点只可能是库本身（例如 ADB 上的
         # ``ORA-12838``）。不回 500：前端拿到的应当是一句「稍后重试」。
-        # 日志带角色名与操作人并保留栈——事后要能回答「谁改哪个角色时库挂了」。
+        # 日志带角色名与操作人并保留栈——事后要能回答「谁改哪个角色时数据库异常」。
         logger.warning(
             "role_policy write failed: role=%s operator=%s",
             role,

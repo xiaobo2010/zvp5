@@ -13,7 +13,7 @@
    账号关掉，但仍然要过同一套 permission + guard + 参数收敛。
 4. 没有 ``tool_calls`` → 终止，返回 ``content``。
 
-四个成本 / 时间闸：
+四个成本 / 时间限制：
 
 * ``AI_AGENT_MAX_ITERATIONS``（默认 10）：轮数上限，防「模型反复调工具不收敛」；
 * ``AI_AGENT_TOKEN_BUDGET``（默认 200000）：累计 token 上限，防「单轮很长 × 很多轮」；
@@ -90,7 +90,7 @@ RETRYABLE_CODES = frozenset(
     {"AI_UPSTREAM_RATE_LIMIT", "AI_UPSTREAM_ERROR", "AI_TIMEOUT"}
 )
 
-# 单个工具结果塞回对话的上限（字符）。活动列表一页 100 条很容易超；截断并注明
+# 单个工具结果写入对话的上限（字符）。活动列表一页 100 条很容易超；截断并注明
 # 比让上游 400（context 超限）好，但必须让模型知道「这不是全部」。
 MAX_TOOL_RESULT_CHARS = 8000
 
@@ -107,16 +107,16 @@ HISTORY_FULL_TOOL_ROUNDS = 2
 # 原文，而不是以为工具这次返回了空结果。
 DUPLICATE_REF_KEY = "_ref"
 
-# 单轮最多执行几个工具调用。模型偶尔会一次吐十几个调用（尤其是被要求"批量"时），
+# 单轮最多执行几个工具调用。模型偶尔会一次返回十几个调用（尤其是被要求"批量"时），
 # 一次 run 的成本与副作用面都会失控；超出部分不执行、只回一条说明。
 MAX_TOOL_CALLS_PER_ROUND = 5
 
-# 未知调用回给模型的「可用工具」清单上限。全量 50+ 个名字塞进一条 tool 消息会挤占
+# 未知调用回给模型的「可用工具」清单上限。全量 50+ 个名字放入一条 tool 消息会挤占
 # 上下文，而模型纠偏只需要看见「有哪些邻居」，不需要完整目录。
 MAX_AVAILABLE_TOOLS = 40
 
 # run 级 wall-clock 上限（秒）。配在 ``settings`` 里（``AI_AGENT_RUN_TIMEOUT_SECONDS``）：
-# ``services.ai.config`` 不归本模块维护，这里直接读 settings 并自己做正整数兜底。
+# ``services.ai.config`` 不归本模块维护，这里直接读 settings 并自行做正整数默认处理。
 DEFAULT_RUN_TIMEOUT_SECONDS = 300
 
 # 目的标记：``AI_CALL_LOGS.PURPOSE`` 是开放集合，这里是 agent 的唯一取值。
@@ -231,14 +231,14 @@ def _elapsed_ms(started: float) -> int:
 
 
 def _digest(text: str) -> str:
-    """结果指纹（16 位 hex）：去重引用与截断标记共用同一个确定性算法。"""
+    """结果摘要（16 位 hex）：去重引用与截断标记共用同一个确定性算法。"""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _truncate(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
     """head+tail 截断：保留开头与结尾，并在中间留下可核对的元信息。
 
-    只留开头（旧实现）会把「结论在最后一行」的列表/日志整段丢掉；而 head+tail
+    只留开头（旧实现）会把「结论在最后一行」的列表/日志整段丢弃；而 head+tail
     让模型既看到字段结构，也能看到末尾的汇总。标记里带原始长度与 sha256，排查时
     能确认「模型看到的是同一份结果，只是被压缩过」。
     """
@@ -269,7 +269,7 @@ def _looks_like_error_payload(text: str) -> bool:
 def run_timeout_seconds() -> int:
     """``settings.AI_AGENT_RUN_TIMEOUT_SECONDS``，非法值回退 300。
 
-    配成 0 / 负数 / bool 会把整条链路掐死（一轮都不跑）或让它立刻超时，两种都该
+    配成 0 / 负数 / bool 会使整条链路不可用（一轮都不执行）或让它立刻超时，两种情况都应
     回退到默认值而不是静默生效。
     """
     raw = getattr(settings, "AI_AGENT_RUN_TIMEOUT_SECONDS", DEFAULT_RUN_TIMEOUT_SECONDS)
@@ -281,7 +281,7 @@ def run_timeout_seconds() -> int:
 async def select_run_route(
     user_oid: str, model: object, *, provider: str | None = None
 ) -> routing.SelectedRoute:
-    """agent 侧选路：自动模式允许 qualified 跨 provider 兜底；显式 provider 取裸名重解析并锁定。"""
+    """agent 侧选路：自动模式允许 qualified 跨 provider 回退；显式 provider 取裸名重新解析并锁定。"""
     entries = await credentials.catalog(user_oid)
     forced = str(provider).strip() or None if isinstance(provider, str) else None
     if forced is None:
@@ -385,7 +385,7 @@ async def _call_upstream(
             async with routing.slot():
                 result = await providers.chat_completion(body, entry, api_key)
         except RouteError as exc:
-            # 并发闸门满不是上游故障，不计入熔断（与 chat 面一致）。
+            # 并发限制已满不是上游故障，不计入熔断（与 chat 面一致）。
             if exc.code != "AI_BUSY":
                 await routing.mark_failure(key)
             if exc.code not in RETRYABLE_CODES:
@@ -407,7 +407,7 @@ async def _call_upstream(
 
 
 class _StreamUnsupported(Exception):
-    """所有候选都没有吐出可用的流式帧：调用方回退到非流式请求。"""
+    """所有候选都没有返回可用的流式帧：调用方回退到非流式请求。"""
 
 
 def _merge_tool_fragment(acc: dict, fragment: object) -> None:
@@ -445,7 +445,7 @@ async def _collect_stream(
 
     * **累计文本**只在本地追加，``on_delta`` 收到的是累计值而不是裸 delta；
     * ``tool_calls`` 参数必须**收齐并是合法 JSON** 才交给下游执行——半个 JSON
-      执行等于猜参数；
+      执行等于推测参数；
     * 候选之间不共享状态：这个函数一次只处理一个候选的流。
     """
     content_parts: list[str] = []
@@ -549,9 +549,7 @@ async def _call_upstream_stream(
     所以直接抛错。``StreamNotSSE`` 是成功：上游只是忽略了 ``stream``。
     """
     last_error: RouteError | None = None
-    last_entry: dict | None = None
     for entry in candidates:
-        last_entry = entry
         key = str(entry.get("key") or "")
         try:
             api_key = await credentials.resolve_api_key(entry)
@@ -594,7 +592,7 @@ async def _call_upstream_stream(
             if exc.code != "AI_BUSY":
                 await routing.mark_failure(key)
             if emitted["value"]:
-                # 已经吐过字：不换候选、不重试，避免重复文本。
+                # 已经输出过内容：不换候选、不重试，避免重复文本。
                 raise _attach_entry(
                     AgentError(exc.code, exc.message, exc.status_code), entry
                 ) from None
@@ -698,9 +696,9 @@ async def _write_event(
     args_hash: str | None = None,
     buffer: list[dict] | None = None,
 ) -> None:
-    """工具事件落库（失败只 warning：事件写失败不该把一次可用的调用打挂）。
+    """工具事件落库（失败只 warning：事件写失败不该导致一次可用的调用失败）。
 
-    与 ``audit.record`` 同一原则：审计是旁路。代价是极端情况下会缺一行，但
+    与 ``audit.record`` 同一原则：审计是独立辅助路径。代价是极端情况下会缺一行，但
     「模型答完却被审计写失败搞成 500」是更糟的取舍。
 
     落库成功后往轮询快照里追加同形状的一行：否则一秒内的事件要等快照过期才
@@ -709,7 +707,7 @@ async def _write_event(
     ``buffer`` 非空 = 会话路径（有 ``on_round`` 的 run）：本轮的读/拒/失败事件
     只放进内存，由轮收尾把它们与消息、会话累加写进**同一个事务**。ADB 上一次
     commit 是 0.5~0.95s，事件写次数原来 = 轮数 × 每轮工具数，批量之后是每轮
-    一次。审计仍然是旁路：轮事务里那段插入带 savepoint（见
+    一次。审计仍然是独立辅助路径：轮事务里那段插入带 savepoint（见
     ``conversations.append_round``），事件写失败只 warning。
 
     ``proposed`` 例外：那一行由 ``proposal.propose`` 立刻写（前端要拿 oid 轮询
@@ -739,7 +737,7 @@ async def _write_event(
         return
     try:
         await backends.get_ai_agent_events_repo().insert(**record)
-    except Exception:  # noqa: BLE001 - 审计旁路
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径
         _logger.warning("ai agent event write failed", exc_info=True)
         return
     # 形状与 ``proposal.run_events`` 一致：缓存里存的是展示视图，不是库行。
@@ -794,7 +792,7 @@ def _available_tool_names(user: dict, scene: str | None = None) -> list[str]:
 
     直接复用 :func:`tool_specs`：声明层已经按角色与场景裁过，这里再抄一份名单就是
     「两处各说一套」的开始。回给模型的清单必须与 `tools` 数组一致，否则它照着清单
-    重试仍然会撞白名单。
+    重试仍然会触发白名单限制。
     """
     names = sorted({spec["function"]["name"] for spec in tool_specs(user, scene=scene)})
     return names[:MAX_AVAILABLE_TOOLS]
@@ -856,7 +854,7 @@ def _notify_tools(
     for _position, call in batch:
         try:
             callback(_tool_live_frame(call, round_no, status))
-        except Exception:  # noqa: BLE001 - live 只是旁路，不能打挂执行
+        except Exception:  # noqa: BLE001 - live 只是独立辅助路径，不能导致执行失败
             _logger.warning("ai agent live tool callback failed", exc_info=True)
 
 
@@ -876,7 +874,7 @@ def _notify_tool_outcome(callback, call: dict, outcome: tuple, round_no: int) ->
                 event_status=event_status,
             )
         )
-    except Exception:  # noqa: BLE001 - live 只是旁路
+    except Exception:  # noqa: BLE001 - live 只是独立辅助路径
         _logger.warning("ai agent live tool callback failed", exc_info=True)
 
 
@@ -1062,7 +1060,7 @@ async def _run_tool(
 
     args_text = _args_text(raw_args)
     if tool.guard is not None:
-        # 现查库的权限闸（运维工具必填）：``permission`` 是纯函数，只能做快速
+        # 现查库的权限校验（运维工具必填）：``permission`` 是纯函数，只能做快速
         # 否决；「现在是不是系统管理员」必须每次重新算，不信 token 快照。
         try:
             await tool.guard(user)
@@ -1088,7 +1086,7 @@ async def _run_tool(
                 "denied",
                 note,
             )
-        except Exception:  # noqa: BLE001 - 权限闸抛错按拒绝处理（fail closed）
+        except Exception:  # noqa: BLE001 - 权限校验抛错按拒绝处理（fail closed）
             note = "权限复核失败，已拒绝"
             await _write_event(
                 request_id=request_id,
@@ -1222,7 +1220,7 @@ async def _run_tool(
             "failed",
             note,
         )
-    except Exception:  # noqa: BLE001 - 工具异常不能把整个 run 打挂
+    except Exception:  # noqa: BLE001 - 工具异常不能导致整个 run 失败
         note = "执行失败：内部错误"
         await _write_event(
             request_id=request_id,
@@ -1296,7 +1294,7 @@ def _direct_args_text(raw_args: object) -> str | None:
     try:
         parsed = json.loads(base)
     except ValueError:
-        # 原文已被截断/不是 JSON：打标记比丢掉更容易查。
+        # 原文已被截断/不是 JSON：添加标记比直接丢弃更容易排查。
         return f"{base} [direct]"[:500]
     if isinstance(parsed, dict):
         parsed["direct"] = True
@@ -1321,7 +1319,7 @@ def _tool_message(call_id: str, payload: object) -> dict:
 
 
 def _args_key(raw_args: object) -> str:
-    """参数指纹：同一工具 + 同一参数才允许把重复只读结果压成引用。
+    """参数摘要：同一工具 + 同一参数才允许把重复只读结果压成引用。
 
     解析成 JSON 后按排序键序列化，避免 ``{"a":1,"b":2}`` 与 ``{"b":2,"a":1}``
     被当成两次不同调用；解析不了就用原文（确定性、可比较）。
@@ -1471,11 +1469,11 @@ def _tool_call_id(call: dict) -> str:
 
 
 def _round_tokens(tokens: dict, payload: dict, content: str) -> int:
-    """这一轮算作多少 token（预算闸只认这个数）。
+    """这一轮算作多少 token（预算检查只认这个数）。
 
     优先级：上游的 ``total_tokens`` → ``prompt + completion`` → 字符 / 4 估算。
     最后一级是**必须有**的：有些 OpenAI 兼容实现根本不回 ``usage``，若按 0 记，
-    ``AI_AGENT_TOKEN_BUDGET`` 就永远不会触发（预算闸形同不存在）。
+    ``AI_AGENT_TOKEN_BUDGET`` 就永远不会触发（预算检查形同不存在）。
     """
     total = tokens.get("total_tokens")
     if total is not None:
@@ -1508,7 +1506,7 @@ def _add_usage(acc: dict, tokens: dict) -> dict:
 def _wire(messages: list[dict]) -> list[dict]:
     """裁剪成上游协议能接受的形状（``seq`` 等存储字段不出去）。
 
-    顺手做一次**历史工具结果的有界压缩**：最新 ``HISTORY_FULL_TOOL_ROUNDS`` 轮
+    同时做一次**历史工具结果的有界压缩**：最新 ``HISTORY_FULL_TOOL_ROUNDS`` 轮
     工具链原样保留（模型正在用），更早轮次的 tool 正文按 head+tail 收紧。压缩在
     每次请求前发生，不修改 ``conversation`` 本身——落库与回放仍是原文。
     """
@@ -1565,13 +1563,13 @@ async def _emit(callback, *args) -> None:
 
 
 async def _should_stop(should_stop) -> bool:
-    """取消/中断闸：回调可以是同步也可以是协程（会话侧要查库）。
+    """取消/中断检查：回调可以是同步也可以是协程（会话侧要查库）。
 
     ``bool(coroutine)`` 恒为真——不 await 就等于「每次 run 第一轮就被取消」，而
-    同步回调又不必强迫调用方包一层 async，所以这里两种都吃。
+    同步回调又不必强迫调用方包一层 async，所以这里同时支持两种形式。
 
     回调异常按「不取消」处理：取消是尽力而为的加速器，不是正确性来源——真正的
-    保证是 run 侧在写库/扣费前复核 run 状态。让一次取消失败的探测把整个 run 打挂，
+    保证是 run 侧在写库/扣费前复核 run 状态。让一次取消失败的探测导致整个 run 失败，
     代价更大。
     """
     if should_stop is None:
@@ -1736,7 +1734,7 @@ async def compact_history(
     upto_seq = _last_seq(older)
     if upto_seq is None:
         # 契约把压缩限定在「消息带 seq」的会话化调用上：没有 seq 就写不了
-        # ``summary_upto_seq``，摘要会在下一轮被重新发一遍全量历史，等于白花钱。
+        # ``summary_upto_seq``，摘要会在下一轮被重新发送一遍全量历史，等于浪费费用。
         # 这里也不硬截断——没有 seq 的场景（旧的无状态调用）不该被静默丢历史。
         return conversation, _compaction_result("no_seq", before)
 
@@ -1759,7 +1757,7 @@ async def compact_history(
                 deadline=deadline,
             )
             break
-        except Exception as exc:  # noqa: BLE001 - 压缩失败必须降级，不能打挂 run
+        except Exception as exc:  # noqa: BLE001 - 压缩失败必须降级，不能导致 run 失败
             if (
                 raise_quota
                 and isinstance(exc, AgentError)
@@ -1840,7 +1838,7 @@ async def _maybe_compact(
     thinking: str | None = None,
     deadline: float | None = None,
 ) -> tuple[list[dict], dict]:
-    """自动路径的兜底外壳：全链路异常不外溢（§5.5-4），并限制单 run 压缩次数。
+    """自动路径的异常保护外壳：全链路异常不外溢（§5.5-4），并限制单 run 压缩次数。
 
     返回 ``(对话, 结果)``。调用方只在 ``result["compacted"]`` 或 ``reason == "error"``
     时给 ``attempts`` 加一：没到水位/切不出来不该消耗次数，否则一次「历史还不够长」
@@ -1868,7 +1866,7 @@ async def _maybe_compact(
             thinking=thinking,
             deadline=deadline,
         )
-    except Exception:  # noqa: BLE001 - 压缩是旁路，不能打挂 run
+    except Exception:  # noqa: BLE001 - 压缩是独立辅助路径，不能导致 run 失败
         _logger.warning("ai agent context compaction failed", exc_info=True)
         return conversation, _compaction_result(
             "error", _context_size(prompt_tokens, conversation)
@@ -1900,16 +1898,16 @@ async def _summarize_history(
     """摘要调用：计费照扣、审计 ``purpose='compact'``、``round_no=NULL``。
 
     契约 §5.4：压缩是**用户额度**里的真实成本，但不计入 run 的 token 预算（省下来
-    的上下文还没用上就先被预算掐死，等于白花钱）。
+    的上下文还没用上就先触发预算上限，等于浪费费用）。
 
-    ``previous_summary`` 非空时作为**旧段的第一条**一起喂给摘要器：多次压缩要累积，
+    ``previous_summary`` 非空时作为**旧段的第一条**一起提交给摘要器：多次压缩要累积，
     新摘要必须包含上一份摘要的结论（落库只有一个 ``summary`` 槽位）。
 
     ``thinking`` 与常规轮同一个档位：压缩轮也是真实上游调用，「按次覆盖」必须贯穿
     整个 run（审计里的 ``purpose='compact'`` 行记录的也是同一次覆盖后的模型）。
 
     ``deadline`` 非空时只包住这一次 ``_call_upstream``：run 已经过期就一次都不发
-    （直接抛 ``TimeoutError`` 让上层走降级），否则超时按 ``min(剩余, ...)`` 掐断。
+    （直接抛 ``TimeoutError`` 让上层走降级），否则超时按 ``min(剩余, ...)`` 截断。
     这是 wall-clock 上界，**不是**取消语义：已在飞的上游请求不会被追回。
     """
     items = list(older)
@@ -1940,7 +1938,7 @@ async def _summarize_history(
             "max_tokens": max_tokens,
         }
         started = time.monotonic()
-        # 压缩是旁路，必须与常规轮共用同一个 run 截止时间：一次 run 的 wall-clock
+        # 压缩是独立辅助路径，必须与常规轮共用同一个 run 截止时间：一次 run 的 wall-clock
         # 上限是 ``AI_AGENT_RUN_TIMEOUT_SECONDS``，压缩不该在它之外再领一份预算。
         # 已过期就连发都不发（省一次跨洋调用），抛给上层的既有重试/降级链路。
         remaining: float | None = None
@@ -1984,7 +1982,7 @@ async def _summarize_history(
         actual_model = credentials.qualified_model_id(entry, payload["model"])
         text, _calls, _thought = _message_of(result)
         tokens = ai_usage.token_fields(result.get("usage"))
-        # 压缩调用的 AF：与常规轮同一个公式（千 token × 倍率），估算兜底同源。
+        # 压缩调用的 AF：与常规轮同一个公式（千 token × 倍率），估算默认值同源。
         units = ai_usage.af_units(
             _round_tokens(tokens, payload, text),
             await model_rates.resolve_rate(actual_model),
@@ -1994,7 +1992,7 @@ async def _summarize_history(
                 await quota.consume(
                     user_oid, "af", units, roles=roles, want_state=False
                 )
-            except Exception as exc:  # noqa: BLE001 - 回写失败不能丢掉摘要
+            except Exception as exc:  # noqa: BLE001 - 回写失败不能丢失摘要
                 _logger.warning(
                     "ai agent compact quota write-back failed: %s",
                     type(exc).__name__,
@@ -2180,13 +2178,13 @@ async def run(
     roles = user.get("per")
     snapshot = audit.roles_snapshot(roles)
     # 角色决定 system 段：管理员是万能运维口径，学生会仍是平台事务口径。
-    # 能力边界不在这里（那是工具注册表 + 权限闸），这里只影响「模型以什么身份说话」。
+    # 能力边界不在这里（那是工具注册表 + 权限校验），这里只影响「模型以什么身份说话」。
     system_prompt = system_prompt_for_roles(roles)
     run_id = request_id or uuid4().hex
 
     # prompt 受控留存：**一次 run 只留一次**（不在每轮重复）。一次 run 的每一轮
     # 都是同一段对话的延续，每轮留一份只会把同一段话存 N 遍；而「这次 run 从
-    # 什么问起」这件事，留入口这一份就够了。旁路：内部吞掉所有异常。
+    # 什么问起」这件事，保留入口这一份就够了。独立辅助路径：内部捕获并忽略所有异常。
     # 参考内容随这条留存一起落库：它不进消息表，但审计要能还原「模型看到了什么」。
     audit_oid = await prompt_audit.capture(
         user=user,
@@ -2200,7 +2198,7 @@ async def run(
     scene_prompt = SCENE_PROMPTS.get(str(scene)) if scene else None
     # 服务端 system 段固定在最前（缓存前缀 + 行为护栏）；动态内容只追加在尾部。
     # 有摘要/压缩回调时走 ``context.build_messages``：摘要必须是**第二条 system**
-    # （§5.1），拼到尾部会让前缀指纹退化成全站同 key。
+    # （§5.1），拼到尾部会让前缀哈希退化成全站同 key。
     # 旧调用（无 summary / 无 on_summary）保留原路径：那是不带会话语义的无状态
     # 执行器，不该因为引入压缩而多出一层模块耦合。
     use_context = on_summary is not None or bool(summary)
@@ -2273,7 +2271,7 @@ async def run(
     read_cache: dict[tuple[str, str], dict] = {}
 
     # 0) 请求前预检：用会话行记录的 prompt 规模判一次水位。不做这一步的话，新 run
-    #    的第一个请求会把「已经 90% 占用的全量历史」整段发上去，压完全白花一次
+    #    的第一个请求会把「已经 90% 占用的全量历史」整段发上去，压缩后完全浪费一次
     #    （而且可能直接被上游 400 掉）。``context_tokens`` 缺省时退回估算。
     if on_summary is not None:
         conversation, preflight = await _maybe_compact(
@@ -2304,12 +2302,12 @@ async def run(
             stop_reason = "cancelled"
             break
 
-        # 0a) run 级截止时间：超时不发新一轮（上游调用另有 wait_for 兜住长尾）。
+        # 0a) run 级截止时间：超时不发新一轮（上游调用另有 wait_for 限制长尾）。
         if time.monotonic() >= deadline:
             stop_reason = "timeout"
             break
 
-        # 0b) 预算闸（循环入口再判一次）：上一轮工具已执行完，这里挡住「明知超
+        # 0b) 预算检查（循环入口再判一次）：上一轮工具已执行完，这里拦截「明知超
         #     预算还再买一次上游调用」。
         if total_tokens >= budget:
             stop_reason = "token_budget"
@@ -2375,7 +2373,7 @@ async def run(
                 raise rejection
 
         payload = {
-            # 合格 ID 是我们自己的命名空间；上游只认裸模型名。
+            # 合格 ID 是我们自己的命名空间；上游仅接受裸模型名。
             "model": credentials.upstream_model_name(candidates, chosen),
             "messages": _wire(conversation),
             # 工具调用的完整参数只在整条响应里；流式路径把参数分片聚合完整并
@@ -2485,19 +2483,19 @@ async def run(
         round_tokens = _round_tokens(tokens, payload, content)
         total_tokens += round_tokens
         last_prompt_tokens = tokens.get("prompt_tokens")
-        # 本轮的 AF：与预算闸同一口径（实测 → prompt+completion → 字符估算），
+        # 本轮的 AF：与预算检查同一口径（实测 → prompt+completion → 字符估算），
         # 再乘模型倍率。放在解析之后是为了让估算也能算上本轮回答的字符数。
         units = ai_usage.af_units(
             round_tokens, await model_rates.resolve_rate(actual_model)
         )
 
         if _billable(entry):
-            # 后置扣减是 best-effort：回写失败不能丢掉已经生成的答案。
+            # 后置扣减采用 best-effort：回写失败不能丢弃已经生成的答案。
             try:
                 await quota.consume(
                     user_oid, "af", units, roles=roles, want_state=False
                 )
-            except Exception as exc:  # noqa: BLE001 - 回写失败不能丢掉答案
+            except Exception as exc:  # noqa: BLE001 - 回写失败不能丢失答案
                 _logger.warning(
                     "ai agent quota write-back failed: %s", type(exc).__name__
                 )
@@ -2558,7 +2556,7 @@ async def run(
             stop_reason = None
             break
 
-        # 预算闸（工具执行之前）：超预算的那一轮不落任何业务写入。
+        # 预算检查（工具执行之前）：超预算的那一轮不落任何业务写入。
         if total_tokens >= budget:
             await _emit(
                 on_round,
@@ -2718,7 +2716,7 @@ async def run(
                 finish_reason=finish_reason,
                 # 中断时只把**已执行**的调用交出去：assistant.tool_calls 与 tool
                 # 消息必须一一配对，否则下一次回放会把整轮（包括已执行的工作）
-                # 一起丢掉。未执行的调用不伪造结果，直接裁掉。
+                # 一起丢弃。未执行的调用不伪造结果，直接移除。
                 tool_calls=emitted_calls,
                 tools=handled_tools,
                 tokens=tokens,
@@ -2769,7 +2767,7 @@ async def run(
     await risk_monitor.evaluate("ai_chat_burst", user_oid)
 
     # 合规审计的回答侧（R5）：提问是在入口留的，回答与工具摘要只能在这里补写。
-    # 旁路：内部吞掉所有异常，不影响已完成的 run。
+    # 独立辅助路径：内部捕获并忽略所有异常，不影响已完成的 run。
     await prompt_audit.record_outcome(
         audit_oid,
         answer_text=content,

@@ -3,7 +3,7 @@
 背景：搜索原文会进缓存 key（缓存代理只带摘要，但落摘要之前不能让任意
 长度的原文在日志/审计/仓储层自由流动），三个列表端点统一 ``max_length=64``。
 
-离线：仓储全打桩，超长请求在 FastAPI 校验层就被挡下，桩里的
+离线：仓储全部使用测试桩，超长请求在 FastAPI 校验层就被挡下，桩里的
 ``AssertionError`` 保证「不该走到仓储」这条契约。
 """
 
@@ -83,7 +83,7 @@ def test_group_member_query_rejects_overlong_term(api) -> None:
 
 
 def test_group_time_rejects_overlong_query_and_legacy_alias(api) -> None:
-    """``query`` 与旧前端别名 ``search`` 两条入口都吃同一个上限。"""
+    """``query`` 与旧前端别名 ``search`` 两条入口都使用同一个上限。"""
     client, repo = api
 
     assert (

@@ -1,7 +1,7 @@
 """main.py 的全局错误出口必须给中文：422 校验失败、400 非法对象 ID、500 内部错误。
 
 这些 handler 是「用户能看到的最后一道文案」，任何一条回到英文都会直接把
-Pydantic / 兜底串糊到界面上，所以单独钉住。
+Pydantic / 默认文案直接显示在界面上，所以单独固定。
 """
 
 from __future__ import annotations

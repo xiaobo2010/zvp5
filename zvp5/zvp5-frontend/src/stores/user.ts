@@ -39,7 +39,7 @@ export const useUserStore = defineStore('user', {
     shouldResetPassword: false,
     banned: false,
     bannedNoticeAt: 0,
-    // 封禁原因与到期时间都来自 403 响应头(X-Ban-Reason / X-Ban-Until),随 persist 落盘,
+    // 封禁原因与到期时间都来自 403 响应头(X-Ban-Reason / X-Ban-Until),随 persist 持久化,
     // 这样刷新页面后全屏遮罩仍能显示完整信息。banUntil 为 0 表示永久封禁。
     banReason: '',
     banUntil: 0,
@@ -127,7 +127,7 @@ export const useUserStore = defineStore('user', {
       this.banReason = ''
       this.banUntil = 0
       this.time = { socialPractice: 0, onCampus: 0, offCampus: 0 }
-      // 换人登录时必须丢掉上一个账号的响应缓存，避免串数据
+      // 换人登录时必须清除上一个账号的响应缓存，避免串数据
       clearMemoryCache()
       await clearCache()
     },

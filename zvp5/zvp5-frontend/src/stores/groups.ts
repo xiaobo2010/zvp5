@@ -19,7 +19,7 @@ export const useGroupsStore = defineStore('group', {
         return this.groups[id]
       }
 
-      // 同 id 的并发请求合并为一次（in-flight 去重），落地后由缓存接管
+      // 同 id 的并发请求合并为一次（in-flight 去重），请求完成后由缓存接管
       const inflight = this.pending[id]
       if (inflight) {
         return inflight

@@ -107,7 +107,7 @@ def test_activity_page_orders_by_activity_oid():
 
     assert "ORDER BY activities.oid DESC NULLS LAST" in sql
     assert "ORDER BY activity_members.oid" not in sql
-    # 同活动多行仍按 rowid 稳定兜底，分页不会因 ties 重排
+    # 同活动多行仍以 rowid 作为稳定排序依据，分页不会因并列值重排
     assert "activity_members.rowid ASC" in sql
 
 

@@ -9,11 +9,11 @@ import { buildStreamChatPayload } from './provider'
 /**
  * OpenAI 兼容面的流式客户端。
  *
- * 走 fetch 而不是 axios：axios 实例有 12 秒超时，流式回答必然被腰斩，
- * 而「回答到一半被掐断」在网关语义里等于失败。
+ * 走 fetch 而不是 axios：axios 实例有 12 秒超时，流式回答必然被中断，
+ * 而「回答到一半被中断」在网关语义里等于失败。
  *
- * SSE 帧解析抽成纯函数（parseSseChunk），网络层只负责喂增量：
- * 一帧可能被 TCP 切成多段，也可能多帧挤在一段里，纯函数处理这两种情况，
+ * SSE 帧解析抽成纯函数（parseSseChunk），网络层只负责传入增量：
+ * 一帧可能被 TCP 拆成多段，也可能多帧合并在同一段里，纯函数处理这两种情况，
  * 单测不必碰网络。
  */
 
@@ -265,7 +265,7 @@ export async function streamChatCompletion(options: AiStreamOptions): Promise<Ai
   }
 }
 
-/** 真正跑流：signal 由 streamChatCompletion 统一持有（调用方 signal 的转发目标）。 */
+/** 实际执行流式请求：signal 由 streamChatCompletion 统一持有（调用方 signal 的转发目标）。 */
 async function consumeStream(
   options: AiStreamOptions,
   signal: AbortSignal
@@ -304,8 +304,8 @@ async function consumeStream(
   const requestId = response.headers.get('X-AI-Request-Id')
   const body = response.body
   if (!body) {
-    // 200 + 空 body 不是「截断」而是明确失败（后端以前吞异常就会这样）。
-    // 现在后端会把失败写成流内 error 帧；这里只是兜住新的或异常的网关。
+    // 200 + 空 body 不是「截断」而是明确失败（后端以前忽略异常就会这样）。
+    // 现在后端会把失败写成流内 error 帧；这里只对新增或异常网关做补充处理。
     return {
       text: '',
       reasoning: '',
@@ -358,7 +358,7 @@ async function consumeStream(
       }
       if (chunk.done) {
         streamFinished = true
-        // 冲刷解码器里剩下的多字节字符，否则末尾一个汉字会被丢掉。
+        // 冲刷解码器里剩下的多字节字符，否则末尾一个汉字会被丢弃。
         buffer += decoder.decode()
       }
       const state = parseSseChunk(buffer, '')

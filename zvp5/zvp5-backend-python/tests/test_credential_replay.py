@@ -1,11 +1,11 @@
 """登录凭据的一次性消费（服务端单侧防重放）。
 
 ``{password, time}`` 载荷里没有 nonce：同一份 RSA 密文在 ±60 秒窗口内可以重复
-提交；verify 拿到的密文也能当 login 用换 10 天会话。这里钉住：解密成功后按
+提交；verify 拿到的密文也能当 login 用换 10 天会话。这里固定：解密成功后按
 **原始密文摘要**消费一次，第二次进来即 401；不同密文（哪怕同一密码）互不影响；
 verify → login 复用同一密文同样被拒。
 
-全离线：真跑 ``util.cert`` 的 RSA/bcrypt/JWT，只把 users repo 与权限派生换成
+全离线：实际运行 ``util.cert`` 的 RSA/bcrypt/JWT，只把 users repo 与权限派生换成
 内存假实现。
 """
 

@@ -10,12 +10,12 @@ import { ocrFile } from '@/api/ai/scenes.ts'
 import { aiErrorCodeOf, aiErrorCopy, aiErrorOf } from '@/api/ai/errors.ts'
 import ZSceneRunDialog from '@/components/server/ZSceneRunDialog.vue'
 
-// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 只是预览解码兜底(任何字节都能解出来),
-// 拿它写回会把原始字节换成另一串字节,等于破坏文件,所以只读。
+// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 仅作为预览解码的后备方案(任何字节都能解出来),
+// 用它写回会把原始字节替换为另一串字节,等于破坏文件,因此只读。
 const EDIT_ENCODINGS = ['utf-8', 'gbk'] as const
 type EditEncoding = (typeof EDIT_ENCODINGS)[number]
 
-// 后端 OCR 只吃这三种,按扩展名决定「识别文字」按钮显隐(gif/bmp/ico/svg 一律不给)
+// 后端 OCR 仅支持这三种格式,按扩展名决定「识别文字」按钮显隐(gif/bmp/ico/svg 不显示)
 const OCR_EXTENSIONS = new Set(['png', 'jpg', 'webp'])
 
 // 这些扩展名前端直接按 binary 呈现,不发 preview 请求
@@ -27,8 +27,8 @@ const BINARY_EXTENSIONS = new Set([
   'woff', 'woff2', 'ttf', 'otf', 'eot'
 ])
 
-// Z-IDE 是 Monaco 的宿主，只有打开文本预览才用得到：异步加载让 monaco 整块退出首屏。
-// 首帧给一个转圈占位，避免全屏弹窗出现后空白闪一下。
+// Z-IDE 承载 Monaco 编辑器，仅在打开文本预览时使用：异步加载使 monaco 不进入首屏包。
+// 首帧显示加载占位，避免全屏弹窗出现后短暂空白。
 const ZIdeLoading = defineComponent({
   name: 'ZIdeLoading',
   render: () => h('div', { class: 'zide-loading' }, h('span', { class: 'zide-loading__spinner' }))
@@ -104,7 +104,7 @@ function aiErrorMessage(error: unknown, fallback: string): string {
   if (!request) return fallback
   if (request.status === 403) return t('server.files.preview.ocrForbidden')
   const code = aiErrorCodeOf(error)
-  // 后端给的是中文一句话时原样展示,机器码才翻成人话
+  // 后端给的是中文一句话时原样展示,机器码才翻译为可读文案
   if (code && /[\u4e00-\u9fff]/.test(code)) return code
   return aiErrorCopy(code, t).title || fallback
 }
@@ -276,7 +276,7 @@ function openAnalysis(content: string) {
   analysisVisible.value = true
 }
 
-// file_edit 的「写回编辑器」：交给 Z-IDE 落地（它负责切编辑态、刷新 dirty 与状态栏）。
+// file_edit 的「写回编辑器」：交给 Z-IDE 处理（它负责切编辑态、刷新 dirty 与状态栏）。
 // 这里只负责保持弹窗焦点在当前文件，并把「已写入」告诉用户。
 async function onApplyResult(payload: { text: string }) {
   const ide = ideRef.value
@@ -478,7 +478,7 @@ async function onBeforeClose(done: () => void) {
   max-height: 66vh;
 }
 
-/* IDE 态:editor + 状态栏一起吃掉 body 的全部高度 */
+/* IDE 态:editor + 状态栏共同占满 body 的全部高度 */
 .preview-body--ide {
   flex: 1 1 auto;
   min-height: 0;

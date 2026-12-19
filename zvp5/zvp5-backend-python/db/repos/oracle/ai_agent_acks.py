@@ -52,7 +52,7 @@ async def _session_for(
 
 #: 首次确认的原子 upsert。只有 ``WHEN NOT MATCHED``：已存在的行**不更新**
 #: ``acked_at`` —— 那是「首次确认时间」，不是「最近一次点击时间」。
-#: 不要改成先 SELECT 再 INSERT 的业务分支：并发双击会撞主键，而这不是错误，
+#: 不要改成先 SELECT 再 INSERT 的业务分支：并发双击会触发主键冲突，而这不是错误，
 #: 是同一个动作被点两次。
 _ACK_MERGE = text(
     """
@@ -103,10 +103,10 @@ class OracleAIAgentAcksRepo:
                     )
                 except IntegrityError:
                     # 并发竞态：另一事务先插了同一 PK。这里只丢一条 INSERT，
-                    # 但 SQLAlchemy 在该语句失败后会把事务标记成「需要回滚」，
+                    # 但 SQLAlchemy 在该语句失败后会把事务标记为「需要回滚」，
                     # 再执行 SELECT 会抛 PendingRollbackError。所以自己开的 session
                     # 先回滚再读回赢家行；注入的 session 归调用方所有，不能替它
-                    # rollback（会顺手丢掉它的其它写），只能原样把异常语义留给上层。
+                    # rollback（会一并丢弃它的其他写入），只能原样把异常语义留给上层。
                     if not owns:
                         raise
                     await session.rollback()

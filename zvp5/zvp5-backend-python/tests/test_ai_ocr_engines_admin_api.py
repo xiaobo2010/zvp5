@@ -1,11 +1,11 @@
-"""OCR 引擎注册表的 admin 管理面（车道 3b）：CRUD + 脱敏 + 凭证落库口径。
+"""OCR 引擎注册表的 admin 管理面（并行任务 3b）：CRUD + 脱敏 + 凭证落库口径。
 
 这一层的价值不在「能增删改查」，而在三条**错了不会报错**的约定：
 
 * 响应里永远没有 ``secret_cipher``（连密文都不回），只有 ``key_hint``；
 * 入库的是 ``crypto.encrypt_secret`` 的密文，能把凭证原样解回来才算接通；
 * 必填字段按 ``kind`` 校验，缺 ``region`` 这种错在录入时就拒——否则要等第一次
-  识别（用户已经扣过额度）才炸。
+  识别（用户已经扣过额度）才失败。
 
 仓储是内存假实现（不连库），加解密走真实 ``crypto``（aes_key.txt 已在仓库根）。
 """
@@ -287,7 +287,7 @@ def test_create_rejects_missing_required_secret_field(repo):
 
 def test_create_baidu_requires_both_key_parts(repo):
     # api_key 能标识应用，但换 token 还必须有 secret_key：缺了要在录入时就拒，
-    # 不能等第一次识别（用户已经扣过额度）才炸。
+    # 不能等第一次识别（用户已经扣过额度）才失败。
     response = _create(
         name="baidu-main",
         kind="baidu",

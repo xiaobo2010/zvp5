@@ -11,8 +11,8 @@ const { t } = useI18n()
  * 父级多久不回话就认为这次授权已失联（毫秒）。
  *
  * 提交后 loading 只能由父级的 succeed()/fail() 释放；父级拼错分支、请求悬挂、
- * 组件被销毁都可能让它永远转下去。超时后按取消语义收口，弹层可以再次打开。
- * 传 0 或负数关闭兜底（老调用方不需要感知这个 prop）。
+ * 组件被销毁都可能让它永远转下去。超时后按取消语义处理，弹层可以再次打开。
+ * 传 0 或负数关闭超时处理（老调用方不需要感知这个 prop）。
  */
 const props = withDefaults(defineProps<{ timeoutMs?: number }>(), { timeoutMs: 30_000 })
 
@@ -44,7 +44,7 @@ const dialogWidth = 'min(420px, calc(100vw - 32px))'
  */
 let resolveFn: ((code: string | null) => void) | null = null
 
-/** 父级回话的兜底计时器:提交后开始跑,任何一次收口都会清掉。 */
+/** 父级回话的超时计时器:提交后开始计时,任何一次结束都会清除。 */
 let timeoutTimer: ReturnType<typeof setTimeout> | null = null
 
 function clearTimeoutTimer() {
@@ -55,9 +55,9 @@ function clearTimeoutTimer() {
 }
 
 /**
- * 恰好结掉当前这一次 open() 的 Promise。
+ * 结束当前这一次 open() 的 Promise。
  *
- * resolveFn 先摘下来再调用,所以后续任何 succeed/cancel/超时都不会重复触发
+ * resolveFn 先清空再调用,所以后续任何 succeed/cancel/超时都不会重复触发
  * 同一轮的后续逻辑（Promise 本身也只认第一次 resolve）。
  */
 function settle(code: string | null) {
@@ -77,7 +77,7 @@ function resetState() {
 }
 
 /**
- * 提交后的兜底:父级一直不回话就把 loading 放开并收起弹层。
+ * 提交后的超时处理:父级一直不回话就解除 loading 并收起弹层。
  *
  * 这里用 resolve(null) 而不是 reject:所有调用方都按 `if (!code) return`
  * 处理取消,reject 会在没有 try/catch 的调用方里变成 unhandled rejection。
@@ -121,7 +121,7 @@ function succeed() {
 }
 
 function fail(message: string) {
-  // 父级回话了:兜底计时器该停了,否则 30s 后会把这条错误顶掉
+  // 父级已回话:超时计时器应停止,否则 30s 后会覆盖这条错误
   clearTimeoutTimer()
   loading.value = false
   errorMessage.value = message || t('server.auth.failed')
@@ -147,7 +147,7 @@ function submit() {
     return
   }
   if (!resolveFn) {
-    // 没有任何父级在等这次输入（上一轮已经 fail/超时/取消收口过）:
+    // 没有任何父级在等这次输入（上一轮已经 fail/超时/取消关闭过）:
     // 再进 loading 只会假死,直接收起弹层,让用户重新发起操作。
     visible.value = false
     return

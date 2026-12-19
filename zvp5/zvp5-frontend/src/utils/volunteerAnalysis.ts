@@ -10,7 +10,7 @@ import { displayStatus } from './activityStatus'
  * （参考内容是给模型的提示材料，不是界面文案，与后端 SCENE_PROMPTS 一样固定中文）。
  */
 
-/** 参考内容上限：留 500 字符余量给弹窗里的「补充片段」，不靠弹窗兜底截断。 */
+/** 参考内容上限：留 500 字符余量给弹窗里的「补充片段」，不依赖弹窗做最后截断。 */
 export const VOLUNTEER_CONTEXT_LIMIT = 7500
 
 /** 最近参与活动条数上限。 */
@@ -152,7 +152,7 @@ export function buildVolunteerContextMarkdown(input: VolunteerContextInput): str
     rows = rows.slice(0, -1)
     output = compose(head, activitySection(rows, source))
   }
-  // 兜底：身份字段本身异常长时仍不能把超限内容丢给弹窗去截。
+  // 最后保障：身份字段本身异常长时仍不能把超限内容丢给弹窗去截。
   return output.length > VOLUNTEER_CONTEXT_LIMIT
     ? output.slice(0, VOLUNTEER_CONTEXT_LIMIT)
     : output

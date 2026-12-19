@@ -59,7 +59,7 @@ async def test_banned_account_is_403_user_banned_not_401(account):
     assert failure.value.detail == "USER_BANNED"
 
     # exception=False 的探测路径必须保持「不抛错、只返回 None」，
-    # 否则维护模式中间件 is_admin_token 会炸。
+    # 否则维护模式中间件 is_admin_token 会抛异常。
     assert await object_id.optional_current_user(signed) is None
     assert await object_id.is_admin_token(f"Bearer {signed}") is False
 

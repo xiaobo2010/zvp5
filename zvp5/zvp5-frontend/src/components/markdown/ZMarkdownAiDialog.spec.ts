@@ -7,7 +7,7 @@ import { streamChatCompletion, type AiStreamOptions } from '@/api/ai/stream'
 /**
  * AI 写作助手弹窗。
  *
- * 守住流式渲染的节奏：生成过程中预览按节流刷新（不逐字重渲染），
+ * 验证流式渲染的节奏：生成过程中预览按节流刷新（不逐字重渲染），
  * 结束后完整渲染一次，最终文本一字不差。
  */
 

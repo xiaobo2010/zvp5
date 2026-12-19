@@ -195,7 +195,7 @@ vi.mock('element-plus', async () => {
     }
   })
 
-  // 表单桩会真的跑一遍 rules：校验逻辑本身就是被测对象之一。
+  // 表单桩会实际执行一次 rules：校验逻辑本身就是被测对象之一。
   const ElForm = defineComponent({
     name: 'ElForm',
     props: { model: Object, rules: Object },
@@ -836,7 +836,7 @@ describe('到期时间面板', () => {
     await flushPromises()
 
     expect(createKey).toHaveBeenCalled()
-    // 提交时先把面板收掉，弹窗关闭后不会留一个浮在页面上的日期面板
+    // 提交时先关闭面板，弹窗关闭后不会留下浮在页面上的日期面板
     expect(expiryHandleCloseSpy).toHaveBeenCalled()
     expect(pickerOf(wrapper).attributes('data-open')).toBe('false')
     expect(wrapper.find('.el-dialog-stub').attributes('data-open')).toBe('false')

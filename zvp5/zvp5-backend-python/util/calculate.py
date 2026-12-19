@@ -253,7 +253,7 @@ async def calculate_user_time(
 
     if activities is None and date_start is None and date_end is None:
         # 默认口径（无日期窗、无预取活动）：一条按成员的聚合取三档之和。
-        # 原来要「拉全部有效活动 → 拉该人全部成员行 → Python 求和」共 4 条语句，
+        # 原来要「查询全部有效活动 → 查询该人全部成员行 → Python 求和」共 4 条语句，
         # 还得把整张活动表传到本进程；聚合的 WHERE 与逐行版逐字一致。
         result = await backends.get_members_repo().sum_modes_for_member(user_id)
         if result is None:

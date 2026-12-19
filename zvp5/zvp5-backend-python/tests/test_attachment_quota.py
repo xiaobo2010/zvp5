@@ -3,15 +3,15 @@
 回归目标（2026-10 审计 P0）：``check_quota()`` 原先在 ``try`` 之外，超配额时
 ``QuotaExceeded``（``AttachmentError`` 子类）逃出处理器 → 500，而 ``QuotaExceeded``
 自己的 ``status_code = 429`` 从未生效。同一条链上 ``read_capped()`` 的
-``PayloadTooLarge``（413）也一样裸奔。
+``PayloadTooLarge``（413）也未受保护。
 
-钉死三件事：
+固定三件事：
 
 * 超配额 = **429** + 中文文案（含每日配额数值），且不落任何附件行；
 * 其它 ``AttachmentError`` 仍按各自的 ``status_code`` 映射（非法图片 = 422）；
 * 配额计数必须发生在读文件之前（超配额请求不再走一遍图片管线）。
 
-离线：files/users 仓储打桩，``inject_log`` 换成假日志；真实的 ``check_quota`` /
+离线：files/users 仓储使用测试桩，``inject_log`` 换成假日志；真实的 ``check_quota`` /
 ``read_capped`` / ``process_upload`` 都在链路上。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_attachment_quota.py -q
@@ -138,7 +138,7 @@ def _upload(http: TestClient, raw: bytes | None = None, name: str = "photo.png")
 
 
 def test_quota_exceeded_is_429_with_chinese_detail(api) -> None:
-    """当日文件数打满 → 429，detail 是含配额数值的中文文案。"""
+    """当日文件数达到上限 → 429，detail 是含配额数值的中文文案。"""
     http, repo = api
     for _ in range(DAILY_MAX_FILES):
         record_upload(MANAGER_OID, 1)
@@ -151,7 +151,7 @@ def test_quota_exceeded_is_429_with_chinese_detail(api) -> None:
 
 
 def test_quota_bytes_exhausted_is_429(api) -> None:
-    """字节数打满同样是 429（计数未到上限，走的是另一条判定）。"""
+    """字节数达到上限同样是 429（计数未到上限，走的是另一条判定）。"""
     http, repo = api
     record_upload(MANAGER_OID, DAILY_MAX_BYTES)
 
@@ -176,7 +176,7 @@ def test_quota_is_counted_per_user(api) -> None:
 
 
 def test_other_attachment_errors_keep_their_mapping(api) -> None:
-    """非图片内容仍是 422（``InvalidImage``），没有被配额分支吃掉。"""
+    """非图片内容仍是 422（``InvalidImage``），未被配额分支覆盖。"""
     http, repo = api
 
     response = _upload(http, raw=b"definitely not an image", name="notes.png")

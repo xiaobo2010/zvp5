@@ -1,7 +1,7 @@
 """平台帮助知识库（静态文档）的检索契约。
 
-帮助内容本身就是产品口径：长度（一节塞进一次工具结果）、关键词命中（模型问法千奇
-百怪，但「临时密码」「时长」「封禁」这类核心词必须一击即中）、未命中的兜底（返回速查
+帮助内容本身就是产品口径：长度（一节能放入一次工具结果）、关键词命中（模型问法多样，
+但「临时密码」「时长」「封禁」这类核心词必须直接命中）、未命中时的回退（返回速查
 而不是空串）都是可回归的。
 """
 
@@ -81,7 +81,7 @@ def test_unknown_query_falls_back_to_the_quick_reference(query) -> None:
     assert result["matched"] is False
     assert result["sections"] == [help_docs.QUICK_REFERENCE_ID]
     assert help_docs.HELP_SECTIONS_BY_ID["faq"]["body"] in result["answer"]
-    # 兜底要给模型一个「换个说法再试」的抓手：全部标题都在索引里。
+    # 回退结果要给模型提供「换个说法再试」的提示：全部标题都在索引里。
     for section in help_docs.HELP_SECTIONS:
         if section["id"] != help_docs.QUICK_REFERENCE_ID:
             assert section["title"] in result["answer"]

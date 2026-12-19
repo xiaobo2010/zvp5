@@ -55,20 +55,6 @@ export interface BanViolation {
   created_at: string
 }
 
-export interface BanRecord {
-  _id: string
-  user_oid: string
-  user_name: string
-  user_id: string
-  source: 'admin' | 'rule'
-  rule_code?: string
-  reason: string
-  permanent: boolean
-  started_at: string
-  expires_at?: string | null
-  operator_name?: string
-}
-
 export async function getRules() {
   const result = (await axios('/v1/ban/rules')).data as Response<BanRule[]>
   if (result.status === 'error') {
@@ -154,31 +140,6 @@ export async function updateRule(
     throw result
   }
   return result.data
-}
-
-export async function getRecords(page: number = 1, perpage: number = 20, query: string = '') {
-  const result = (
-    await axios('/v1/ban/records', {
-      params: {
-        page,
-        perpage,
-        query
-      }
-    })
-  ).data as Response<BanRecord[]> & {
-    metadata: {
-      size: number
-      page: number
-      perpage: number
-    }
-  }
-  if (result.status === 'error') {
-    throw result
-  }
-  return {
-    records: result.data,
-    size: result.metadata.size
-  }
 }
 
 export interface BannedUser {

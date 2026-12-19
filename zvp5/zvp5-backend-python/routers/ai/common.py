@@ -55,7 +55,7 @@ SCENE_MAX_LEN = 24  # 与 AI_CALL_LOGS.PURPOSE 的 VARCHAR2(24) 对齐
 _SCENE_STRIP = re.compile(r"[^a-z0-9_-]+")
 
 # 流式响应头一旦发出就改不了状态码（上游 4xx/5xx 往往在首个字节前才抛），
-# 只能把失败写进流里。这里是 code → 中文人话的映射：key 必须与前端
+# 只能把失败写进流里。这里是 code → 中文可读文案的映射：key 必须与前端
 # ``src/api/ai/errors.ts`` 的码表对齐，否则客户端只会显示通用错误。
 STREAM_ERROR_MESSAGES = {
     "AI_TIMEOUT": "上游模型响应超时，请稍后重试。",
@@ -70,13 +70,13 @@ STREAM_DONE_FRAME = b"data: [DONE]\n\n"
 
 # 执行期封禁的对外错误码：字面量与 ``util.ban`` 的 detail 一致（前端按它分流到
 # 「账号封禁」页）。403 用在「响应尚未开始」的两个位置（流式首帧前、非流式收稿
-# 后），已经吐过正文的流只能在流内补一帧同码错误——见 ``_stream_completion``。
+# 后），已经输出过正文的流只能在流内补一帧同码错误——见 ``_stream_completion``。
 USER_BANNED_CODE = "USER_BANNED"
 USER_BANNED_MESSAGE = "该账号当前处于封禁状态，暂时无法使用 AI 功能。"
 
 # 流式生成器里查封禁的间隔（chunk 数）。上游一次 yield 是一段 SSE 字节，通常
-# 几十字节；32 个 chunk 约等于「用户已经看到一两句话」，而查询被 TTL 缓存兜在
-# 每秒一次以内。取不到这个粒度就意味着「封了还继续吐整篇回答」。
+# 几十字节；32 个 chunk 约等于「用户已经看到一两句话」，而查询被 TTL 缓存限制在
+# 每秒一次以内。取不到这个粒度就意味着「封禁后仍继续返回整篇回答」。
 BAN_CHECK_EVERY_CHUNKS = 32
 
 # 流式回答留存的上限：超过它只丢尾部（正文早已发给客户端，留存只是审计）。
@@ -104,9 +104,9 @@ def _sse_data_frame(payload: object) -> bytes:
 # 「上游不支持流式」的判定与进程内负缓存
 # ---------------------------------------------------------------------------
 #
-# 有些 OpenAI 兼容面根本不实现 ``stream``（或者只在某个网关后面被吞掉），表现是
-# 一个 4xx 而不是「流里报错」。这种上游**每次**都会先把流式请求打废，然后再走
-# 非流式才能成功——不记住它，就等于每次对话都白花一次上游调用。
+# 有些 OpenAI 兼容服务根本不实现 ``stream``（或者只在某个网关后面被丢弃），表现为
+# 一个 4xx 而不是「流里报错」。这种上游**每次**都会先使流式请求失败，然后再走
+# 非流式才能成功——不记住该状态，每次对话都会浪费一次上游调用。
 #
 # 负缓存是进程内的（与 ``routing`` 的熔断同一个前提：单 worker），键是
 # ``(credential_key, model)``：同一把 key 下不同模型的支持情况可能不同（网关把
@@ -120,7 +120,7 @@ STREAM_UNSUPPORTED_TTL_SECONDS = 3600.0
 STREAM_UNSUPPORTED_STATUSES = frozenset({400, 404, 405, 422})
 
 #: 错误体判定的关键词。上游的措辞各式各样（``stream is not supported`` /
-#: ``unsupported parameter: stream`` / ``does not support streaming``），只认这三个
+#: ``unsupported parameter: stream`` / ``does not support streaming``），仅匹配这三个
 #: 词根，大小写不敏感。
 _STREAM_UNSUPPORTED_HINT = re.compile(r"stream|unsupported|not support", re.IGNORECASE)
 
@@ -155,7 +155,7 @@ def _stream_unsupported(status: object, body: object) -> bool:
 
 
 async def _stream_unsupported_cached(key: str, model: str) -> bool:
-    """这个 ``(key, model)`` 还在负缓存里吗（Redis 共享，进程内兜底）。"""
+    """这个 ``(key, model)`` 还在负缓存里吗（Redis 共享，进程内后备）。"""
     if state.redis_configured():
         cached = await state.kv_get(f"ai:stream:{key}:{model}")
         if cached is not None:
@@ -175,7 +175,7 @@ def _local_stream_unsupported_cached(key: str, model: str) -> bool:
 
 
 async def _mark_stream_unsupported(key: str, model: str) -> None:
-    """记下「这个 provider 的这个模型不吃流式」，TTL 见常量。"""
+    """记下「这个 provider 的这个模型不支持流式」，TTL 见常量。"""
     if state.redis_configured():
         if await state.kv_set(
             f"ai:stream:{key}:{model}", True, STREAM_UNSUPPORTED_TTL_SECONDS
@@ -253,7 +253,7 @@ def _scene_from(request: Request | None) -> str | None:
 
     只在**元数据**位置使用：清洗成小写字母/数字/下划线/连字符，截到列宽。不清洗
     的话，超过 24 字符的场景名会让 INSERT 在 Oracle 上以 ORA-12899 失败——审计
-    旁路的异常被吞掉，等于这次调用没有流水。
+    独立辅助路径的异常被捕获忽略，这次调用将没有流水记录。
     """
     if request is None:
         return None
@@ -285,8 +285,8 @@ async def get_ai_client(
     ``_authenticate``——JWT 行为逐字节不变（同样的 401 体、同样的 request 级
     缓存与日志级别下限）。
 
-    **只有 ``/v1/models`` 与 ``/v1/chat/completions`` 用它**：API key 的爆炸
-    半径就是「以本人身份对话、花本人的额度」，管理面仍然只认 JWT。
+    **只有 ``/v1/models`` 与 ``/v1/chat/completions`` 用它**：API key 的影响
+    范围就是「以本人身份对话、花费本人的额度」，管理面仍然仅接受 JWT。
     """
     if api_keys.is_api_key(token):
         try:
@@ -317,7 +317,7 @@ def _has_ai_access(user: dict) -> bool:
 
 
 def _require_ai_access(user: dict) -> None:
-    """兼容入口：AI 面旧的门禁（现在各端点自己判——拒绝要落审计行）。
+    """兼容入口：AI 面旧的权限校验（现在各端点自行判断——拒绝要落审计行）。
 
     保留是为了不打断可能存在的调用方（``/api/ai/*`` 的第三方集成习惯用异常而非
     返回值判断）；新代码请用 :func:`_has_ai_access` + :func:`_reject_http`。
@@ -330,9 +330,9 @@ AI_FORBIDDEN_MESSAGE = "ai service is not available for your role"
 
 
 def _feature_error(user: dict, key: str, *, request_id: str) -> JSONResponse | None:
-    """OpenAI 兼容面的功能开关门禁（``ROLE_FEATURES``）。
+    """OpenAI 兼容面的功能开关校验（``ROLE_FEATURES``）。
 
-    拒绝体必须是 ``{"error": {...}}``：客户端是 OpenAI SDK，它不认识 ``detail``。
+    拒绝体必须是 ``{"error": {...}}``：客户端是 OpenAI SDK，它不支持 ``detail``。
     ``code`` 沿用既有的 ``AI_FORBIDDEN``（前端已有对应文案），``message`` 用开关层
     的文案，与角色白名单的 ``AI_FORBIDDEN_MESSAGE`` 区分开——「这个角色不该用 AI」
     与「这个角色没被授予这项功能」是两件事。
@@ -350,7 +350,7 @@ def _feature_error(user: dict, key: str, *, request_id: str) -> JSONResponse | N
 
 def _credential_error(exc: CredentialError) -> HTTPException:
     """服务层错误码 → HTTP。``detail`` 用 code 而不是长句：客户端按 code 分支，
-    人话写在 code 里（``AI_KEY_DUPLICATE`` 比一段英文更好 grep）。"""
+    可读含义体现在 code 中（``AI_KEY_DUPLICATE`` 比一段英文更容易 grep）。"""
     return HTTPException(status_code=exc.status_code, detail=exc.code)
 
 
@@ -361,7 +361,7 @@ def _quota_error(exc: quota.QuotaError) -> HTTPException:
 async def _charge(
     user_oid: str, units: int, roles: list[str] | None = None
 ) -> None:
-    """后置扣减是 best-effort：配额回写失败不能丢掉已经生成的答案。
+    """后置扣减采用 best-effort：配额回写失败不能丢弃已经生成的答案。
 
     ``units <= 0``（完全没产出的失败）直接返回：不扣额度，也不为 0 AF 建额度行。
     """
@@ -378,14 +378,14 @@ BURST_TRIGGER = "ai_chat_burst"
 
 
 async def _teardown_step(label: str, awaitable) -> None:
-    """流式收尾的一步：失败只记日志，不能顺手把后面的审计/扣费也跳掉。
+    """流式收尾的一步：失败只记日志，不能连同后面的审计/扣费一起跳过。
 
-    槽已经由调用方先还了，所以这里兜住「异常」（不是取消）只是记账；
-    ``CancelledError`` 仍然向上抛——那是客户端断开，吞掉反而会干扰取消传播。
+    槽已经由调用方先释放了，所以这里捕获「异常」（不是取消）只是记录；
+    ``CancelledError`` 仍然向上抛——那是客户端断开，忽略反而会干扰取消传播。
     """
     try:
         await awaitable
-    except Exception as exc:  # noqa: BLE001 - 收尾是旁路，失败不改响应
+    except Exception as exc:  # noqa: BLE001 - 收尾是独立辅助路径，失败不改响应
         _logger.warning(
             "ai stream teardown failed at %s: %s", label, type(exc).__name__
         )
@@ -433,7 +433,7 @@ async def _reject(
     """拒绝路径落一行审计再回错误。
 
     ``status`` 沿用既有枚举（由 :func:`_audit_status` 从错误码压出来），
-    ``attempt_no`` 为 NULL 表示「这一行不是某次上游尝试」（门禁/预检直接挡掉，
+    ``attempt_no`` 为 NULL 表示「这一行不是某次上游尝试」（权限/预检直接拦截，
     没打过上游）；重试之后才被拒的那种会带上当时是第几次尝试。
     """
     await audit.record(
@@ -471,7 +471,7 @@ async def _reject_http(
     roles_snapshot: str | None = None,
     provider: str | None = None,
 ) -> None:
-    """门禁类拒绝（权限 / 关闭 / 模型不存在 / 额度 / 频控）的审计落行。
+    """权限类拒绝（权限 / 关闭 / 模型不存在 / 额度 / 频控）的审计落行。
 
     只写流水，**不**生成响应：调用方仍用原来那段 ``_openai_error`` /
     ``_rate_limited`` 返回，这样响应体逐字节不变，行为改动只有「多了一行审计」。
@@ -500,5 +500,5 @@ async def _reject_http(
 
 
 #: 义工登记页可选引擎的入口是「可登记义工的管理者」——比 ``/api/ai/ocr`` 宽一档
-#: （那边只有 admin）。入口不同门禁就不同，所以集合写在各自的入口旁边。
+#: （那边只有 admin）。入口不同校验规则就不同，所以集合写在各自的入口旁边。
 VOLUNTEER_PROVIDER_ROLES = frozenset({"admin", "department", "secretary"})

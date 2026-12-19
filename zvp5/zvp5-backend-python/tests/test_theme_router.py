@@ -9,7 +9,7 @@
    未知历史值只计入 ``other``。
 
 离线机制：``SimpleNamespace`` 假仓储 monkeypatch ``backends.get_users_repo``，
-TestClient 只挂 ``theme_router``，认证依赖用 ``app.dependency_overrides`` 注入。
+TestClient 只注册 ``theme_router``，认证依赖用 ``app.dependency_overrides`` 注入。
 不连 ADB、不启中间件。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_theme_router.py -q
@@ -319,7 +319,7 @@ def test_stats_reports_counts_percent_and_other(
     assert by_id["canary-pro"]["count"] == 6
     assert by_id["canary-pro"]["percent"] == 30.0
     assert by_id["astra-alpha"]["count"] == 0
-    # 未知历史值只计入 other，不伪造 item。
+    # 未知历史值只计入 other，不生成虚假 item。
     assert data["other"] == 2
     assert "retired-theme" not in by_id
 

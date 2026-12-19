@@ -8,7 +8,7 @@ import axios from '@/plugins/axios.ts'
  * （库名 `index.db`），只在用户显式刷新时整批同步一次。
  *
  * 约定：
- * - 读写都带 1500ms 兜底超时，IndexedDB 不可用（隐私模式、老浏览器）时函数
+ * - 读写都带 1500ms 超时，IndexedDB 不可用（隐私模式、老浏览器）时函数
  *   返回空结果而不是挂起页面。
  * - `loadStudentIndex()` 只读缓存，`syncStudentIndex()` 才走网络；失败时回退到
  *   旧缓存并把原因放在 `error` 里，普通网络故障不抛异常。
@@ -104,7 +104,7 @@ function toAsciiDigits(input: string): string {
  * 学号归一化：全角转半角、去首尾空白与内部空白。
  *
  * 纯数字结果直接返回；带字母/连字符等异常内容也原样返回（只是清理空白），
- * 交给匹配逻辑判定，避免把「2024-001」这类脏数据静默改成别的学号。
+ * 交给匹配逻辑判定，避免把「2024-001」这类异常数据静默改成别的学号。
  */
 export function normalizeStudentId(raw: string): string {
   if (typeof raw !== 'string') return ''
@@ -344,7 +344,7 @@ function openDB(): Promise<IDBDatabase | null> {
       clearTimeout(timer)
       resolve(db)
     }
-    // IndexedDB 在隐私模式下可能永远不给回调，兜底超时后当作不可用。
+    // IndexedDB 在隐私模式下可能永远不给回调，超时后视为不可用。
     const timer = setTimeout(() => finish(null), IDB_TIMEOUT_MS)
 
     try {
@@ -503,7 +503,7 @@ function describeError(error: unknown): string {
 
 /**
  * 班级 id → 班级名。班级名只用于展示，拿不到就留空，不影响学号/姓名的匹配，
- * 因此这里吞掉异常（普通学生角色无权读 /v1/groups）。
+ * 因此这里忽略异常（普通学生角色无权读 /v1/groups）。
  */
 async function fetchClassNames(): Promise<Map<string, string>> {
   const names = new Map<string, string>()
@@ -638,12 +638,4 @@ export function syncStudentIndex(
   })
   inFlightSync = guarded
   return guarded
-}
-
-/** 清空本地名单（登出 / 手动重置用）。 */
-export async function clearStudentIndex(): Promise<void> {
-  await withStores<undefined>('readwrite', [STUDENTS_STORE, META_STORE], undefined, (tx) => {
-    tx.objectStore(STUDENTS_STORE).clear()
-    tx.objectStore(META_STORE).delete(META_KEY)
-  })
 }

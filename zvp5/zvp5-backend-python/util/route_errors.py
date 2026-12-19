@@ -2,12 +2,12 @@
 
 历史背景：``db_system_router`` 与 ``db_metrics_router`` 各抄了一份几乎逐字相同
 的 ``APIRoute`` 子类，只有日志前缀和 503 的 detail 文案不同。这里把行为收成一
-处，差异降级为类属性，避免两份实现日后悄悄漂移。
+处，差异降级为类属性，避免两份实现日后静默漂移。
 
 行为（两条路由完全一致，且必须保持一致）：
 
 * ``HTTPException`` / ``RequestValidationError`` 原样上抛 —— 那是端点自己
-  决定的 4xx，不能被伪装成「数据库挂了」；
+  决定的 4xx，不能被误报为「数据库不可用」；
 * 其余任何异常 → ``503`` + ``Cache-Control: no-store``，异常细节只进日志，
   绝不进响应体（stderr/DSN 之类不能外泄）。
 
@@ -35,7 +35,7 @@ class DatabaseAvailabilityRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def with_availability_errors(request):
-            # 鉴权与建连也访问 Oracle，发生在端点函数之前，必须一起兜住。
+            # 鉴权与建连也会访问 Oracle，发生在端点函数之前，必须一并纳入捕获范围。
             try:
                 return await handler(request)
             except (HTTPException, RequestValidationError):

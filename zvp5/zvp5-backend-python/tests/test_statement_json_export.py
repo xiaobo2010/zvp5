@@ -1,7 +1,7 @@
 """``util/statement.py`` 每日导出 JSON 序列化的离线单测。
 
 只覆盖纯函数 ``statement_data_to_json``：不触库、不渲染 PDF、不写盘
-（写文件在调用方走 ``write_statement_json``）。钉住的是每日导出从 PDF 切到
+（写文件在调用方走 ``write_statement_json``）。固定的是每日导出从 PDF 切换到
 JSON 后的顶层契约：七个顶层 key、三个 stats 块都带上 ``total_hours``
 （pydantic ``@property`` 不会自动进 ``model_dump()``）、明细字段完整，以及
 ``ensure_ascii=False``（中文原样落盘，不转义）。

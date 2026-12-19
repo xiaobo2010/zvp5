@@ -185,7 +185,7 @@ def test_unknown_user_fails_403_and_writes_no_log(client: TestClient) -> None:
     # Response is byte-identical to the wrong-password path.
     assert response.status_code == 403
     assert response.json() == {"detail": "用户名或密码错误"}
-    # 没有 oid 就没有可挂证据的主体。
+    # 没有 oid 就没有可归属的证据主体。
     assert _LOG_CALLS == []
 
 
@@ -265,7 +265,7 @@ def test_throttle_is_per_oid_not_global(client: TestClient, monkeypatch) -> None
 def test_risk_hook_failure_does_not_break_the_403(
     client: TestClient, monkeypatch
 ) -> None:
-    """规则引擎炸了也只能是「少一次判定」，不能把登录失败变成 500。"""
+    """规则引擎抛异常也只能是「少一次判定」，不能把登录失败变成 500。"""
     _reject_password(monkeypatch)
 
     async def _boom(*args, **kwargs):

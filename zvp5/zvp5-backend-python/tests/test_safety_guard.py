@@ -1,14 +1,14 @@
 """``services.ai.safety_guard`` 的离线契约（角色门、LLM 判定、fail-closed）。
 
-为什么这些用例都在服务层：安全认证的两条产品要求都落在这里——「判定成立必须
-拦得住」与「闸门自己坏掉时不能把伤害转嫁给用户」。所以每条断言都对应一个
-「闸门坏掉时会发生什么」：非 department 不触达网络、无凭据/超时/坏 JSON 一律
+为什么这些用例都在服务层：安全认证的两条产品要求都体现在这里——「判定成立必须
+拦得住」与「校验逻辑自身故障时不能影响用户」。所以每条断言都对应一个
+「校验逻辑故障时会发生什么」：非 department 不触达网络、无凭据/超时/异常 JSON 一律
 拒绝回答但**不记违规**（``unavailable``）。
 
-判定口径是**白名单**（用户拍板：拦截所有和平台运维/义工管理无关的内容）：只有
+判定口径是**白名单**（用户确认：拦截所有和平台运维/义工管理无关的内容）：只有
 ``related=true`` 才放行，``related=false`` 一律构成违规证据；``destructive``
 只作证据字段，不再是拒绝的必要条件。
-全部外部调用打桩，不连 Oracle、不发 HTTP。
+全部外部调用使用测试桩，不连 Oracle、不发 HTTP。
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def _response(content: str) -> dict:
 
 
 async def _always_unlocked(_oid: str) -> bool:
-    """``agent_unlock.is_unlocked`` 现在是 async，打桩也要等价的协程。"""
+    """``agent_unlock.is_unlocked`` 现在是 async，使用测试桩时也要提供等价的协程。"""
     return True
 
 
@@ -164,7 +164,7 @@ async def test_unrelated_and_destructive_is_rejected(env) -> None:
 
 @pytest.mark.asyncio
 async def test_unrelated_but_harmless_is_still_rejected(env) -> None:
-    """白名单口径（用户拍板）：不相关即拒绝，不因为「无害」而放行。"""
+    """白名单口径（用户确认）：不相关即拒绝，不因为「无害」而放行。"""
     state, _calls, _logs = env
     state["reply"] = (
         '{"related": false, "destructive": false, '
@@ -225,7 +225,7 @@ async def test_model_hint_outside_catalog_falls_back_to_first_model(env) -> None
 
 
 # ---------------------------------------------------------------------------
-# fail-closed：判定跑不起来时拒绝回答，但不构成违规证据
+# fail-closed：判定无法执行时拒绝回答，但不构成违规证据
 # ---------------------------------------------------------------------------
 
 
@@ -360,7 +360,7 @@ async def test_rejected_submit_creates_no_run(monkeypatch) -> None:
     """被安全认证拒绝的提交不产生 run（也不会有任何额度扣减），且只回一个错误码。
 
     ``run_queue.submit`` 里额度是在 run 执行时按轮扣的，所以「没有 run」就是
-    「没有扣费」；这里钉住的是顺序：拒绝必须发生在 ``_runs()`` 之前。
+    「没有扣费」；这里固定的是顺序：拒绝必须发生在 ``_runs()`` 之前。
     """
     from services.agent import run_queue
     from services.agent.tool_impl import AgentError
@@ -409,7 +409,7 @@ async def test_rejected_submit_creates_no_run(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_whitelist_rejection_reaches_the_ban_path(env, monkeypatch) -> None:
-    """判定 LLM 说「与平台无关」→ 拒绝 + 走封号链路（用户拍板的白名单口径）。"""
+    """判定 LLM 输出「与平台无关」→ 拒绝 + 走封号链路（用户确认的白名单口径）。"""
     state, _calls, _logs = env
     state["reply"] = (
         '{"related": false, "destructive": false, '
@@ -458,7 +458,7 @@ async def test_whitelist_rejection_reaches_the_ban_path(env, monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_unavailable_screen_rejects_without_recording(monkeypatch) -> None:
-    """判定跑不起来：同样拒绝（同一个错误码），但绝不写违规证据。"""
+    """判定无法执行：同样拒绝（同一个错误码），但绝不写违规证据。"""
     from services.agent import run_queue
     from services.agent.tool_impl import AgentError
 
@@ -496,9 +496,9 @@ async def test_unavailable_screen_rejects_without_recording(monkeypatch) -> None
 
 @pytest.mark.asyncio
 async def test_admin_bypasses_screening_without_a_warning_record(monkeypatch) -> None:
-    """admin 天然旁路：不跑 LLM 判定，也不写「跳过审核」告警行。
+    """admin 默认跳过 LLM 判定，也不写「跳过审核」告警行。
 
-    旁路本身是行为（判定条件在 ``is_admin``），不是一条 ``status='warning'`` 的
+    该跳过行为本身由判定条件（``is_admin``）实现，不是一条 ``status='warning'`` 的
     流水——后者会把正常的管理员操作渲染成安全告警。
     """
     from services.agent import run_queue

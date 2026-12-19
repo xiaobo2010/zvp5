@@ -28,11 +28,11 @@ interface AddRow {
   checking: boolean
   error: string
   /**
-   * 查询代次。输入一变就 +1，让还在路上的查询响应作废——否则「先输入 A，
-   * 没等结果就改成 B」时，A 的响应会晚到并覆盖 B 的匹配。
+   * 查询代次。输入变化时 +1，使尚未返回的查询响应失效；否则先输入 A、
+   * 未等结果就改成 B 时，A 的响应会晚到并覆盖 B 的匹配。
    */
   seq: number
-  /** 当前行在途的查询；提交时复用它，而不是再打一次同样的请求。 */
+  /** 当前行进行中的查询；提交时复用它，避免重复发起相同请求。 */
   pending: Promise<void> | null
   pendingValue: string
 }
@@ -45,9 +45,9 @@ interface EditRow {
   duration: string
   originalDuration: number
   /**
-   * 加载时输入框里的原始文本。判断「用户到底动没动这一行」只能看文本：
+   * 加载时输入框中的原始文本。判断用户是否修改过该行只能依据文本：
    * 历史数据里 `duration` 可能是 `''`/`0`，用 `String(originalDuration)`
-   * 比较会把空的原始值误判成「改成了非法时长」，从而挡住整批保存。
+   * 比较会把空的原始值误判为非法时长，从而阻止整批保存。
    */
   originalDurationText: string
   mode: RegistrationMode
@@ -102,9 +102,9 @@ const modeOptions = computed<RegistrationMode[]>(() => {
 /**
  * 编辑行的类型下拉：把记录现有的模式并进选项。
  *
- * 历史数据里可能存在与活动类型不一致的模式；如果选项里没有它，下拉会显示成
- * 另一个值、模型却还是旧值，保存时被后端以「type and member mode do not match」
- * 拒绝。并进选项后既能如实显示，也能让用户改成合法模式。
+ * 历史数据里可能存在与活动类型不一致的模式；如果选项中没有它，下拉会显示为
+ * 另一个值而模型仍是旧值，保存时被后端以「type and member mode do not match」
+ * 拒绝。并入选项后既能如实显示，也允许用户改为合法模式。
  */
 function editModeOptions(row: EditRow): RegistrationMode[] {
   return modeOptions.value.includes(row.originalMode)
@@ -217,10 +217,10 @@ async function loadMembers() {
 }
 
 /**
- * 清掉一行的匹配结果，并让在途查询作废。
+ * 清除一行的匹配结果，并使进行中的查询失效。
  *
- * 输入框一改就必须调用它：否则用户把「2026001」改成「2026002」后直接点提交，
- * 校验和 payload 用的还是上一个学号的 oid——把时长记到别人头上。
+ * 输入框一改就必须调用它：否则用户把「2026001」改成「2026002」后直接提交时，
+ * 校验和 payload 使用的仍是上一个学号的 oid，导致时长记到其他成员名下。
  */
 function invalidateMatch(row: AddRow) {
   row.seq += 1
@@ -239,8 +239,8 @@ function onStudentInput(row: AddRow) {
 /**
  * 解析一行的学号/姓名。
  *
- * - `force` 未开时，已经匹配过的行不重复查询（blur 反复触发也只打一次）。
- * - 同一行同一取值的在途查询会被复用，blur 与「提交」同时触发不会打出两次请求。
+ * - `force` 未开时，已经匹配过的行不重复查询（blur 反复触发也只查询一次）。
+ * - 同一行同一取值的进行中查询会被复用，blur 与「提交」同时触发不会发起两次请求。
  * - 响应回来先比对 `seq`，过期结果直接丢弃。
  */
 function resolveRow(row: AddRow, force = false): Promise<void> {
@@ -289,8 +289,8 @@ function resolveRow(row: AddRow, force = false): Promise<void> {
   return task
 }
 
-// 一次提交最多 100 行；同时打 100 个查询会把浏览器连接池和后台读限速一起打满，
-// 所以按 4 个并发串起来跑，行的顺序仍然是表单顺序。
+// 一次提交最多 100 行；同时发起 100 个查询会占满浏览器连接池和后台读限速，
+// 因此按 4 个并发执行，行的顺序仍与表单一致。
 const LOOKUP_CONCURRENCY = 4
 
 async function resolveRows(rows: AddRow[]): Promise<void> {
@@ -320,10 +320,10 @@ function removeAddRow(index: number) {
 function durationValue(value: string | number): number | null {
   // Vue 的 v-model 在 `<input type="number">` 上会把值转成 number；这里统一
   // 转回文本再判空，否则 `value.trim()` 会在真实浏览器里抛 TypeError，
-  // 表现就是「填了时长但一点提交就失败」。
+  // 表现为填写时长后提交失败。
   const text = String(value ?? '').trim()
   const number = Number(text)
-  // 空串会被 Number() 变成 0，这里必须先按文本挡掉，否则「留空」会被当成 0。
+  // 空串会被 Number() 转成 0，这里必须先基于文本排除，否则「留空」会被当作 0。
   if (!text || !Number.isFinite(number) || number <= 0 || number > 24) return null
   // 不四舍五入：`duration_hours` 是 BINARY_DOUBLE，静默改掉用户填的 1.25 只会
   // 让「保存后和输入不一致」，也会让未改动的行被误判成有修改。
@@ -346,7 +346,7 @@ function validateAddRows(): string {
     const value = row.studentId.trim()
     if (!value) return '请填写成员学号。'
     if (!row.oid) {
-      // 匹配失败（查无此人 / 同名 / 网络错误）各有各的提示，不要统一成「尚未匹配」。
+      // 匹配失败（查无此人 / 同名 / 网络错误）应分别给出提示，不要统一成「尚未匹配」。
       return row.error
         ? `${value}：${row.error}`
         : `学号 ${value} 尚未匹配到成员，请稍候或重新填写。`
@@ -355,7 +355,7 @@ function validateAddRows(): string {
       return `学号 ${value} 的时长需大于 0 且不超过 24 小时。`
     }
     // 后端按 (member, mode) 聚合：同一个人同一模式的重复行会被静默累加，
-    // 所以这里先拦住；不同模式是两条独立记录，允许分别提交。
+    // 因此这里先拦截；不同模式是两条独立记录，允许分别提交。
     const key = `${row.oid}:${row.mode}`
     const duplicate = seen.get(key)
     if (duplicate) {
@@ -381,9 +381,9 @@ async function submitAdd() {
   submitting.value = true
   feedback.value = ''
   try {
-    // 点击「添加成员」时输入框先 blur、查询才刚发出，`row.oid` 还是空的：
-    // 以前这里直接校验，于是「明明填了学号」却提示尚未匹配。现在先等所有
-    // 已填行解析完（复用 blur 已在跑的请求），再统一校验。
+    // 点击「添加成员」时输入框先触发 blur、查询刚刚发出，`row.oid` 仍为空：
+    // 此前这里直接校验，会出现已填写学号却提示尚未匹配的情况。现在先等待所有
+    // 已填行解析完成（复用 blur 已发起的请求），再统一校验。
     await resolveRows(populated)
     const error = validateAddRows()
     if (error) {
@@ -421,9 +421,9 @@ interface EditChange {
 /**
  * 收集真正需要提交的改动。
  *
- * 只把「合法且与原值不同」的行交出去；同时把时长非法但用户确实动过的行拦成
- * 明确错误——旧实现里这类行被静默跳过，界面照样提示「已保存」，用户以为改了。
- * 历史数据里的 0/空时长只要没动过就不参与判断，免得挡住其他行的保存。
+ * 只提交「合法且与原值不同」的行；同时把时长非法但用户确实修改过的行拦截为
+ * 明确错误——旧实现中这类行被静默跳过，界面仍提示「已保存」，用户误以为已修改。
+ * 历史数据中的 0/空时长只要未修改过就不参与判断，避免阻止其他行保存。
  */
 function collectEditChanges(): { changes: EditChange[]; error: string } {
   const changes: EditChange[] = []
@@ -511,8 +511,8 @@ onMounted(() => {
 })
 
 // 添加/修改共用同一个组件；从 /add 切到 /modify 时组件不会重新挂载。
-// 不监听 mode 的话标题会变成「修改义工」，但成员列表仍是空的，用户会以为
-// 「没有成员 / 无法提交」。切模式时清掉上一模式的临时状态，并按当前活动
+// 若不监听 mode，标题会变成「修改义工」但成员列表仍为空，用户会误以为
+// 「没有成员 / 无法提交」。切换模式时清除上一模式的临时状态，并按当前活动
 // 重新加载成员（或重置添加行）。
 watch(mode, () => {
   feedback.value = ''

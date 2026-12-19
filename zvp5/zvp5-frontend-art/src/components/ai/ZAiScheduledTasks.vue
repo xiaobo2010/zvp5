@@ -110,18 +110,18 @@ const loadFailed = ref(false)
 
 /** admin 专用：按 owner oid 看某个人的任务；空 = 全部用户。 */
 const ownerFilter = ref('')
-/** 审核状态过滤：交给服务端（review_status），不在前端假装过滤。 */
+/** 审核状态过滤：交给服务端（review_status），前端不自行过滤。 */
 const reviewFilter = ref<ReviewFilter>('all')
 /** 已加载的条数；「加载更多」用它算 offset。 */
 const offset = ref(0)
-/** 还有下一页：当前页条数打满 limit 才算。 */
+/** 还有下一页：当前页条数达到 limit 才算。 */
 const hasMore = ref(false)
 
 /**
  * 管理端视图每页条数。
  *
- * 50 是「加载更多」按钮能一直有意义的上限：后端默认一页 200 条，一口气拉完
- * 200 行再让人翻页没有意义。
+ * 50 是「加载更多」按钮能一直有意义的上限：后端默认一页 200 条，一次性取完
+ * 200 行再让用户翻页没有意义。
  */
 const PAGE_LIMIT = 50
 
@@ -187,7 +187,7 @@ async function load() {
 }
 
 async function loadMore() {
-  // 刷新进行中时不许追加：两者的响应序号会互相顶掉，追加会把刚刷新的结果盖掉。
+  // 刷新进行中时不允许追加：两者的响应序号会相互覆盖，追加会覆盖刚刷新的结果。
   if (loadingMore.value || loading.value || !hasMore.value) {
     return
   }
@@ -1187,7 +1187,7 @@ onMounted(() => {
   color: var(--yg-text-warning);
 }
 
-/* 审核抽屉必须让管理员先看到原提示词：只给任务名和计划，等于让人闭眼批准。 */
+/* 审核抽屉必须让管理员先看到原提示词：只给任务名和计划，管理员无法判断内容即需批准。 */
 .ai-schedule__review-prompt {
   display: flex;
   flex-direction: column;

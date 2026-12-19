@@ -4,7 +4,7 @@
 * ``POST /api/ai/conversations/{oid}/runs`` 的 ``provider`` 权限、校验、入队、缓存、执行与回显；
 * 多轮 agent 循环与自动压缩（compact）携带同一 provider 且失败不切候选；
 * qualified model（``provider/model``）与显式 ``provider`` 冲突/锁定语义；
-* ``/api/ai/v1/chat/completions`` 显式 ``provider`` 收口（歧义消除、冲突拒绝、流式禁用跨 provider 回退、非 admin 防越权）；
+* ``/api/ai/v1/chat/completions`` 显式 ``provider`` 统一处理（歧义消除、冲突拒绝、流式禁用跨 provider 回退、非 admin 防越权）；
 * 自动模式（缺省/空 ``provider``）与审计流水（实际使用 provider 与拒绝流水）。
 """
 
@@ -508,7 +508,7 @@ async def test_run_submit_propagates_provider_through_queue_cache_executor_and_d
 ) -> None:
     """管理员显式指定 provider，全链路（多轮循环 + 压缩）均携带同一 provider，详情可回显。"""
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="gpt-4o-mini")
-    # 预先塞 4 条历史消息，触发一次自动压缩（确保 compact 调用也走同一个 provider）。
+    # 预先放入 4 条历史消息，触发一次自动压缩（确保 compact 调用也走同一个 provider）。
     await env.msg.append_batch(
         CONV_OID,
         [
@@ -582,7 +582,7 @@ async def test_run_submit_propagates_provider_through_queue_cache_executor_and_d
     assert claimed is not None
     await run_queue._execute(claimed, asyncio.Semaphore(1))
 
-    # 多轮 + compact 全部只命中 openai，且发给上游的模型是裸名 gpt-4o-mini。
+    # 多轮 + compact 全部只命中 openai，且发给上游的模型是无前缀模型名 gpt-4o-mini。
     assert len(upstream_calls) >= 3
     assert all(call["provider"] == "openai" for call in upstream_calls)
     assert all(call["model"] == "gpt-4o-mini" for call in upstream_calls)
@@ -846,7 +846,7 @@ async def test_executor_non_admin_provider_is_rejected_and_audited(env) -> None:
 
 @pytest.mark.asyncio
 async def test_auto_mode_still_fails_over_when_not_locked(env, monkeypatch) -> None:
-    """自动模式（存量 qualified model，未指定 provider）在首选 502 时自动回退到同裸名另一渠道。"""
+    """自动模式（存量 qualified model，未指定 provider）在首选 502 时自动回退到同一无前缀模型名的另一渠道。"""
     called: list[str] = []
 
     async def _fake_chat(payload: dict, entry: dict, api_key: str) -> dict:
@@ -871,14 +871,14 @@ async def test_auto_mode_still_fails_over_when_not_locked(env, monkeypatch) -> N
 
 
 # ---------------------------------------------------------------------------
-# 5. /v1/chat/completions OpenAI 兼容面收口
+# 5. /v1/chat/completions OpenAI 兼容面统一处理
 # ---------------------------------------------------------------------------
 
 
 def test_v1_chat_admin_bare_ambiguous_model_with_explicit_provider_succeeds(
     env, monkeypatch
 ) -> None:
-    """两家都有 gpt-4o-mini 时，admin 传裸名 + provider=openai 应直接在该 provider 内解析。"""
+    """两家都有 gpt-4o-mini 时，admin 传无前缀模型名 + provider=openai 应直接在该 provider 内解析。"""
     called: list[tuple[str, str]] = []
 
     async def _fake_chat(payload: dict, entry: dict, api_key: str) -> dict:
@@ -987,7 +987,7 @@ def test_v1_chat_non_admin_cannot_override_provider_or_access_personal_key(
     assert res_personal.status_code == 404
     assert res_personal.json()["error"]["code"] == "model_not_found"
 
-    # 2) 传多渠道同名裸名 + provider=openai → provider 被忽略，仍按正常歧义规则报 400
+    # 2) 传多渠道同名的无前缀模型名 + provider=openai → provider 被忽略，仍按正常歧义规则报 400
     res_ambiguous = client.post(
         "/api/ai/v1/chat/completions",
         json={
@@ -1149,7 +1149,7 @@ async def test_run_http_detail_list_and_sse_echo_provider_fields(
 async def test_qualified_model_on_auto_run_fails_over_on_failure_and_cooldown_while_explicit_provider_locks(
     env, monkeypatch
 ) -> None:
-    """agent 自动模式下 qualified 仅是首选（失败或冷却可跨 provider 兜底）；显式 provider 才硬锁。"""
+    """agent 自动模式下 qualified 仅是首选（失败或冷却时可跨 provider 回退）；显式 provider 才严格锁定。"""
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="siliconflow/gpt-4o-mini")
     called: list[tuple[str, str]] = []
 
@@ -1176,7 +1176,7 @@ async def test_qualified_model_on_auto_run_fails_over_on_failure_and_cooldown_wh
     assert called == [("siliconflow", "gpt-4o-mini"), ("openai", "gpt-4o-mini")]
     assert env.runs.rows[run_id]["status"] == "succeeded"
 
-    # 连续失败达到阈值进入冷却后，自动模式仍应兜底到同裸名的 openai；只有显式 provider 才报 503。
+    # 连续失败达到阈值进入冷却后，自动模式仍应回退到同一无前缀模型名的 openai；只有显式 provider 才报 503。
     for _ in range(routing.FAILURE_THRESHOLD):
         await routing.mark_failure(f"shared:{'a' * 24}")
     called.clear()
@@ -1356,7 +1356,7 @@ async def test_compact_messages_propagates_and_restricts_provider(env, monkeypat
 #
 # 这些用例只 mock 上游（``providers.chat_completion``）与仓储，选路走**真实**
 # ``routing.select_route_from_entries``——failover/锁定的语义由真实路由决定，
-# 不靠替身把结论写死。
+# 不依赖替身固定结论。
 # ---------------------------------------------------------------------------
 
 
@@ -1386,11 +1386,11 @@ def _retire(env, run_id: str) -> None:
 async def test_explicit_provider_survives_restart_and_runs_only_that_provider(
     env, monkeypatch
 ) -> None:
-    """queued → 进程重启（内存全清）→ 续跑仍只调用锁定 provider。
+    """queued → 进程重启（内存全清）→ 恢复执行后仍只调用锁定 provider。
 
     这是持久化真正要修的场景：``_OVERRIDES`` / ``run_cache`` 都是进程内的，重启
     后唯一还在的就是 ``AI_RUNS.MODEL``。断言「只调用 openai」，而不是「调用列表
-    里有 openai」——允许兜底就等于没锁。
+    里有 openai」——允许回退就等于没有锁定。
     """
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="gpt-4o-mini")
     calls: list[tuple[str, str]] = []
@@ -1456,7 +1456,7 @@ async def test_explicit_provider_survives_run_cache_eviction(env, monkeypatch) -
     assert res.status_code == 202, res.text
     run_id = res.json()["data"]["run_id"]
 
-    # 模拟 LRU：塞满元信息表把这条 run 挤出去，覆盖表同样清空（不是重启）。
+    # 模拟 LRU：填满元信息表使这条 run 被淘汰，覆盖表同样清空（不是重启）。
     for index in range(run_cache.MAX_META + 8):
         run_cache.set_provider_meta(f"filler-{index}", requested_provider="filler")
     run_queue._OVERRIDES.clear()
@@ -1548,7 +1548,7 @@ async def test_auto_run_persists_no_lock_and_stays_auto_after_restart(
 
 @pytest.mark.asyncio
 async def test_corrupt_provider_lock_marker_fails_closed(env, monkeypatch) -> None:
-    """有前缀但读不懂 = 损坏：run failed + ``AI_RUN_PROVIDER_LOCK_INVALID``，不发上游。"""
+    """有前缀但无法解析 = 损坏：run failed + ``AI_RUN_PROVIDER_LOCK_INVALID``，不发上游。"""
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="gpt-4o-mini")
     calls: list[str] = []
 
@@ -1564,7 +1564,7 @@ async def test_corrupt_provider_lock_marker_fails_closed(env, monkeypatch) -> No
     assert res.status_code == 202, res.text
     run_id = res.json()["data"]["run_id"]
 
-    # 模拟历史/人为写坏：前缀在、后缀不合法（空格）。
+    # 模拟历史/人为写入错误值：前缀在、后缀不合法（空格）。
     env.runs.rows[run_id]["model"] = "lock:openai broken"
     run_queue.reset()
 
@@ -1580,8 +1580,8 @@ async def test_corrupt_provider_lock_marker_fails_closed(env, monkeypatch) -> No
 def test_dedupe_provider_matrix(env, monkeypatch) -> None:
     """同一 ``client_msg_id`` 的 5 格矩阵：相容的 dedupe 202，冲突的 409 + 审计。
 
-    自动 run 不能被重试改写成锁定（那是悄悄扩大约束），锁 A 也不能被改成锁 B
-    （那是悄悄换上游）。两种都回 ``AI_RUN_PROVIDER_CONFLICT`` 并落 rejected 流水。
+    自动 run 不能被重试改写成锁定（那是静默扩大约束），锁 A 也不能被改成锁 B
+    （那是静默更换上游）。两种都回 ``AI_RUN_PROVIDER_CONFLICT`` 并写入 rejected 流水。
     """
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="gpt-4o-mini")
     monkeypatch.setattr(run_queue, "kick", lambda: asyncio.sleep(0))
@@ -1674,11 +1674,11 @@ def test_dedupe_provider_matrix(env, monkeypatch) -> None:
 async def test_auto_run_model_that_looks_like_a_lock_does_not_become_one(
     env, monkeypatch
 ) -> None:
-    """自动 run 的模型名字面是 ``lock:openai`` 时：不写锁、不钉渠道、不 403。
+    """自动 run 的模型名字面是 ``lock:openai`` 时：不写锁、不固定渠道、不 403。
 
     scene / 定时任务的模型名是用户可控的（定时任务甚至允许原样保留解析不了的
     字符串）。落库时若把这种名字当锁，普通用户的自动 run 会在执行期被
-    ``provider_forbidden`` 拒掉，管理员则被悄悄钉到某一家——两种都不是用户要求的。
+    ``provider_forbidden`` 拒绝，管理员则会被静默固定到某一家——两种都不符合用户预期。
     """
     # department 用户没有 provider 权限：一旦被误判成显式锁，执行期必然 403。
     env.conv.seed(CONV_OID, owner_oid=DEPT_OID, model="glm-4")
@@ -1699,7 +1699,7 @@ async def test_auto_run_model_that_looks_like_a_lock_does_not_become_one(
     )
 
     row = env.runs.rows[submitted["run_id"]]
-    # 只丢「记录」，不丢执行：该列本来就不参与选路。
+    # 只丢弃「记录」，不丢弃执行：该列本来就不参与选路。
     assert row["model"] is None
     detail = await run_queue.run_detail(
         user={"id": DEPT_OID, "per": ["department"]}, run_id=submitted["run_id"]
@@ -1710,14 +1710,14 @@ async def test_auto_run_model_that_looks_like_a_lock_does_not_become_one(
 
     await _claim_and_execute(env)
 
-    # 自动路由按会话模型（glm-4 只在 siliconflow 上声明）跑完：没有 403、没有钉渠道。
+    # 自动路由按会话模型（glm-4 只在 siliconflow 上声明）完成：没有 403、没有固定渠道。
     assert calls == [("siliconflow", "glm-4")]
     assert env.runs.rows[submitted["run_id"]]["status"] == "succeeded"
     assert env.runs.rows[submitted["run_id"]]["error_code"] is None
     assert [r["error_code"] for r in env.audit.rows] == [None]
 
-    # scene 形状：model 同时作为「记录」与「按次覆盖」。记录仍然丢，执行按自动
-    # 语义把该名字当模型解析（未声明 → 404），不是 provider 权限拒绝、不钉渠道。
+    # scene 形状：model 同时作为「记录」与「按次覆盖」。记录仍然丢弃，执行按自动
+    # 语义把该名字当模型解析（未声明 → 404），不是 provider 权限拒绝、不固定渠道。
     calls.clear()
     env.audit.rows.clear()
     scene_shaped = await run_queue.submit(
@@ -1740,7 +1740,7 @@ async def test_auto_run_model_that_looks_like_a_lock_does_not_become_one(
 def test_submit_fails_closed_when_routing_drops_the_explicit_provider(
     env, monkeypatch
 ) -> None:
-    """选路层把显式 provider 解析成空 = 锁丢了：500，不静默入队自动 run。"""
+    """选路层把显式 provider 解析成空 = 锁丢失：500，不静默入队自动 run。"""
     env.conv.seed(CONV_OID, owner_oid=ADMIN_OID, model="gpt-4o-mini")
 
     async def _route_without_provider(*_args, **_kwargs):

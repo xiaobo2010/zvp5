@@ -1,10 +1,10 @@
 """全盘文件管理的文件系统原语（Stage 2，契约 §3）。
 
 本模块只做「路径 → 文件系统动作」，不碰 FastAPI / 鉴权 / 审计；路由层负责
-管理员闸与审计，部分写操作仍需双人 TOTP（如 mkdir/upload/rename/chmod）。
+管理员校验与审计，部分写操作仍需双人 TOTP（如 mkdir/upload/rename/chmod）。
 这样路径安全与文件动作可以脱离 HTTP 单独测试。
 
-安全模型（按契约 §3.2 逐条落地）：
+安全模型（按契约 §3.2 逐条实现）：
 
 * 输入必须是绝对路径；``os.path.realpath`` 先展开 ``..`` 与符号链接，**再**判定
   虚拟文件系统。顺序不能反：``/proc/self/../self/environ``、``/tmp/link -> /proc``
@@ -43,7 +43,7 @@ from typing import Awaitable, BinaryIO, Callable
 VIRTUAL_FS_PREFIXES: tuple[str, ...] = ("/proc", "/sys")
 
 # 「用户文件」的唯一可写/可读根。文件管理端点与 agent 的 fs_* 工具共用这份
-# 判定，因此不能在这里顺手扩到 /etc、/var 或 /opt；那会让一个管理员令牌获得
+# 判定，因此不能在这里一并扩展到 /etc、/var 或 /opt；那会让一个管理员令牌获得
 # 明显超出平台部署树的读写面。系统迁移部署目录时只改这一处。
 DEPLOYMENT_ROOT = "/www/zvp5"
 ALLOWED_ROOTS: tuple[str, ...] = (DEPLOYMENT_ROOT,)
@@ -88,7 +88,7 @@ PROTECTED_BASENAMES: frozenset[str] = frozenset(
 # 前缀形式：精确集合列不全所有变体。运维现场真实存在的是「带后缀的备份」——
 # ``settings.py.bak.20261013121615``、``id_rsa.bak``——以及 sshd 默认密钥
 # ``ssh_key``。按前缀判定的语义是：**文件名以这些片段开头即视为同一件密钥**，
-# 宁可把 ``ssh_key.pub`` 这类公钥一起挡掉（管理员仍有 SSH 通道），也不给备份
+# 宁可把 ``ssh_key.pub`` 这类公钥一并拦截（管理员仍有 SSH 通道），也不给备份
 # 文件留缝。``credentials`` / ``ewallet`` 等短前缀同理。
 PROTECTED_BASENAME_PREFIXES: tuple[str, ...] = (
     ".env.",
@@ -110,7 +110,7 @@ PROTECTED_BASENAME_PREFIXES: tuple[str, ...] = (
     "keystore",
     "truststore",
 )
-# 扩展名兜底：``foo.key``、``anything.pem`` 没有可枚举的文件名，但从不在
+# 扩展名后备规则：``foo.key``、``anything.pem`` 没有可枚举的文件名，但从不在
 # 「用户文件」的范畴里。只收这两个扩展名——``.crt`` / ``.cer`` 常是公开证书，
 # 误挡的代价大于收益；而 ``.pem`` / ``.key`` 在 ALLOWED_ROOTS（``/www/zvp5``
 # 下）几乎只可能是私钥或密钥对的一部分，浏览器下载它们没有任何
@@ -141,18 +141,18 @@ def _is_protected_secret(path: str) -> bool:
     segments = {part.lower() for part in path.split(os.sep) if part}
     return bool(segments & PROTECTED_PATH_SEGMENTS)
 
-# 下载上限：256MB 是「能一次性交给浏览器且不撑爆 1.8G 小内存机器」的经验上限；
+# 下载上限：256MB 是「能一次性交给浏览器且不超出 1.8G 小内存机器容量」的经验上限；
 # 更大的文件应该走 SSH 终端里的 rsync/scp。
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 # 上传上限：100MB，契约 §3.1。
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-# 单页上限：契约 §3.1，避免一次 scandir 结果全量返回打满前端表格。
+# 单页上限：契约 §3.1，避免一次 scandir 结果全量返回占满前端表格。
 MAX_LIST_LIMIT = 2000
 # 保留窗口上限：目录再大也只维护「offset + limit」个候选条目（不超过此值）在内存里，
 # 用 heapq.nsmallest 边扫边淘汰。10 万条目的目录不会因为排序把整张名单物化进内存。
 # 超过该窗口的深分页返回空页；``total`` 仍是精确值（仍会完整枚举一遍目录）。
 MAX_LIST_WINDOW = 20000
-# 递归删除前的条目数闸门：超过就先拒绝，避免一次误操作拖垮机器。
+# 递归删除前的条目数检查：超过就先拒绝，避免一次误操作导致机器过载。
 MAX_RECURSIVE_ENTRIES = 10000
 
 # 预览上限：文本只读首屏，512KB 已覆盖几千行源码/日志，再大就该下载或走 SSH；
@@ -161,7 +161,7 @@ PREVIEW_TEXT_BYTES = 512 * 1024
 PREVIEW_IMAGE_BYTES = 8 * 1024 * 1024
 # 编辑上限与 :data:`PREVIEW_TEXT_BYTES` 同源：预览能完整看一篇文本的边界，就是
 # 编辑器能完整写回一篇文本的边界。写入内容是整串编码后的字节，超限直接 413，
-# 不做截断——截断写回等于悄悄损坏文件。
+# 不做截断——截断写回会静默损坏文件。
 MAX_EDIT_BYTES = 512 * 1024
 # 二进制嗅探只看前 4KB：够判 NUL 与编码，成本与文件大小无关。
 PREVIEW_SNIFF_BYTES = 4096
@@ -263,7 +263,7 @@ def resolve_path(raw: str) -> str:
 
     resolved = os.path.realpath(raw)
     # realpath 对绝对输入必然返回绝对路径；显式断言是为了防止未来换成
-    # dirfd / 相对根的实现时悄悄放过一个相对结果。
+    # dirfd / 相对根的实现时静默放行一个相对结果。
     if not os.path.isabs(resolved):
         raise FileOpError(400, "仅接受绝对路径")
 
@@ -281,7 +281,7 @@ def resolve_entry_path(raw: str) -> tuple[str, str]:
     """返回 ``(目录项路径, 真实目标)``，用于「对条目本身」的操作。
 
     只解析父目录、保留最后一段的符号链接语义：删除/重命名/改权限作用于用户
-    指名的那个条目，不能因为它是链接就把目标文件一起干掉。父目录仍走 realpath，
+    指名的那个条目，不能因为它是链接就一并删除目标文件。父目录仍走 realpath，
     所以 ``/tmp/linkdir/..`` 这类由内核语义决定的落点与校验结果一致。
     """
     _reject_illegal_input(raw)
@@ -494,7 +494,7 @@ def _decode_text(data: bytes, *, truncated: bool) -> tuple[str, str]:
         try:
             return data.decode(encoding), encoding
         except UnicodeDecodeError as exc:
-            # 截断读取可能切在多字节字符中间：丢掉这段残字节再当作已解码。
+            # 截断读取可能切在多字节字符中间：丢弃这段残字节再当作已解码。
             if truncated and exc.end >= len(data) - 3:
                 try:
                     return data[: exc.start].decode(encoding), encoding
@@ -690,7 +690,7 @@ def _discard(path: str) -> None:
 def _resolve_edit_encoding(encoding: str) -> str:
     """校验编辑用的编码并返回规范名。
 
-    只放行 ``utf-8`` 与 ``gbk``：``latin-1`` 只是预览解码的兜底（任何字节都能
+    只放行 ``utf-8`` 与 ``gbk``：``latin-1`` 只是预览解码的后备方案（任何字节都能
     解出来），拿它写回会把非 ASCII 文本变成另一串字节，等于破坏原文件。
     """
     try:
@@ -713,7 +713,7 @@ def write_text(
     原子性沿用 ``save_upload`` 的做法：同目录临时文件 + ``os.replace``，任何时刻
     目标路径上要么是旧内容、要么是完整新内容，不会留下写了一半的文件。临时文件
     的权限位在替换前改成原文件的模式，避免编辑把 0640 的配置改成 0600；新建文件
-    （``create=True``）用 0o644，与 ``_existing_mode`` 的兜底一致。
+    （``create=True``）用 0o644，与 ``_existing_mode`` 的默认值一致。
 
     ``create`` 只放宽「目标不存在」这一种情况：父目录必须已存在且是目录，路径
     仍要过 ``resolve_path``（``/proc``、``/sys``、敏感文件黑名单照旧生效）。

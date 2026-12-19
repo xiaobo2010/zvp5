@@ -1,6 +1,6 @@
 """``services/device_guard.py`` + 梯度处罚的离线契约。
 
-钉住四件写错就会静默出事的行为：
+固定四件写错就会静默出错的行为：
 
 * 设备封禁的两个来源（显式 ``BANNED_DEVICES`` / 账号联动推导）与
   ``ban_until`` 过期脏行的排除——只看 ``banned`` 列会让刑满设备永久被封；
@@ -8,7 +8,7 @@
 * 临时密码单次使用 + 第 3 次失败才同时封账号与设备；
 * challenge 明文只出现一次，库里存的是 SHA-256。
 
-全部离线（backends 全打桩），不连 Oracle。
+全部离线（backends 全部使用测试桩），不连 Oracle。
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def _rule(penalties=PENALTIES):
 
 
 class Env:
-    """一台打桩的「数据库」：三个新仓 + 用户/规则/流水/日志。"""
+    """一台由测试桩模拟的「数据库」：三个新仓 + 用户/规则/流水/日志。"""
 
     def __init__(self) -> None:
         self.device_bans: dict[str, dict] = {}
@@ -451,7 +451,7 @@ def _add_password(
 
 
 async def _challenge(env, expires_at=None, consumed_at=None, xuehai_id=XUEHAI) -> str:
-    """签一张挑战并把到期时刻钉到 ``NOW`` 的时间轴上（不依赖真实时钟）。"""
+    """签一张挑战并把到期时刻固定在 ``NOW`` 的时间轴上（不依赖真实时钟）。"""
     token = await device_guard.issue_challenge(USER, xuehai_id)
     row = env.challenges[hashlib.sha256(token.encode()).hexdigest()]
     row["expires_at"] = expires_at or NOW + timedelta(
@@ -598,7 +598,7 @@ async def test_attempts_beyond_limit_never_repeat_the_ban(env) -> None:
     """同一张未消费的挑战连打 6 次：只有第 3 次封一次，梯度不被重复推进。
 
     第 4–6 次若再走 ``apply_account_ban``，梯度会 1→3→7→14→30→永久，
-    一个连错 6 次的账号就被打成永久封禁。
+    连续输错 6 次的账号会升级为永久封禁。
     """
     _add_password(env)
     token = await _challenge(env)
@@ -650,7 +650,7 @@ async def test_device_ban_skipped_for_someone_elses_primary_device(env) -> None:
 
 @pytest.mark.asyncio
 async def test_disabled_rule_does_not_ban(env) -> None:
-    """管理员停用 foreign_device_login → 错误照常计数，但不再封禁。"""
+    """管理员停用 foreign_device_login → 错误仍正常计数，但不再封禁。"""
     env.rule["enabled"] = False
     _add_password(env)
     token = await _challenge(env)
@@ -727,7 +727,7 @@ async def test_bad_rule_config_falls_back_to_default_limit(env, config) -> None:
 
 @pytest.mark.asyncio
 async def test_rule_read_failure_still_bans_with_default_limit(env) -> None:
-    """读配置失败是运维问题，不能顺手把封禁关掉。"""
+    """读配置失败属于运维问题，不能同时关闭封禁。"""
     env.rule_error = RuntimeError("rule table unavailable")
     _add_password(env)
     token = await _challenge(env)
@@ -1082,7 +1082,7 @@ async def test_temp_failures_by_device_groups_in_sql(monkeypatch) -> None:
 
 @pytest.fixture
 def shanghai_tz():
-    """把进程时区钉到 Asia/Shanghai（时区回归必须可复现，不能看机器设置）。"""
+    """把进程时区固定为 Asia/Shanghai（时区回归必须可复现，不能看机器设置）。"""
     import os
     import time as _time
 
@@ -1336,7 +1336,7 @@ def test_counter_increment_is_a_single_merge_statement() -> None:
 
 @pytest.mark.asyncio
 async def test_counter_increment_recovers_from_unique_conflict() -> None:
-    """并发首罚撞主键：回读 + 累加，返回递增后的值而不是吞成 1。"""
+    """并发首次处罚命中主键冲突：回读 + 累加，返回递增后的值而不是返回 1。"""
     from types import SimpleNamespace as NS
 
     from sqlalchemy.exc import IntegrityError

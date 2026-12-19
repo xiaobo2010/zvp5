@@ -1,8 +1,8 @@
-"""Groq OCR 适配器的出站契约：真 httpx 组包，MockTransport 收口。
+"""Groq OCR 适配器的出站契约：真 httpx 组包，MockTransport 接管请求。
 
 Groq 的雷区都在「多传一个字段就 400」上：``logprobs`` 直接拒、``temperature=0``
 被静默改成 ``1e-8``（等于没锁定），``strict`` 的 json_schema 少一个 required 也
-400。这些都不会在本地报错，只会在第一次真调用时炸，所以逐条钉在这里。
+400。这些都不会在本地报错，只会在第一次真实调用时失败，所以逐条固定在这里。
 
 不出网、不写真实凭证：api_key 是本文件里的常量。
 """
@@ -21,9 +21,9 @@ from services.ai import ocr_engines
 
 @pytest.fixture(autouse=True)
 def _fresh_http_client():
-    """``AsyncClient`` 现在进程级复用：用例之间必须丢掉缓存。
+    """``AsyncClient`` 现在进程级复用：用例之间必须清空缓存。
 
-    每个用例都跑自己的事件循环（``asyncio.run``），跨循环复用旧 client 没有
+    每个用例都运行自己的事件循环（``asyncio.run``），跨循环复用旧 client 没有
     意义；``_reset_http_client`` 只断引用不 close，见其 docstring。
     """
     ocr_engines._reset_http_client()
@@ -298,7 +298,7 @@ def test_reasoning_effort_can_be_overridden_and_empty_omits_it(monkeypatch) -> N
 # 真实额度约束：max_tokens / 截断 / 限流
 #
 # 以下三条全部来自 2026-10-24 的真机实测（免费层 on_demand，模型
-# qwen/qwen3.8-27b），单测里复现不了，只能把结论钉在契约上：
+# qwen/qwen3.8-27b），单测里复现不了，只能把结论固定为契约：
 #   1. 不传 max_tokens → 上游按 1164 估，超 OTPM 1000 直接 429
 #   2. 密集页 max_tokens=1000 → 38 行只回 25 行，finish_reason=length，HTTP 200
 #   3. 连发两次 → 第二次 429 "Used 990, Requested 1000, try again in 59.4s"

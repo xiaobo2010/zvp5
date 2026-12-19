@@ -348,7 +348,7 @@ describe('分组与展示', () => {
   it('ai / ops 固定在前，其余分组补在后面', () => {
     const sections = groupSections([
       makeItem({ key: 'ops.a', group: 'ops' }),
-      // 契约只写了 ai / ops，这里刻意塞一个未知分组，验证页面不会因此崩掉
+      // 契约只写了 ai / ops，这里刻意加入一个未知分组，验证页面不会因此崩溃
       makeItem({ key: 'other.a', group: 'other' as SystemSettingItem['group'] }),
       makeItem({ key: 'ai.a', group: 'ai' })
     ])

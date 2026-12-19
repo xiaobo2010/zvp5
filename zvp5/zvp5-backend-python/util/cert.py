@@ -39,11 +39,6 @@ PLATFORM_KEY_PATH = str(platform_key.resolve_path() or platform_key.legacy_path(
 _logger = logging.getLogger(__name__)
 
 
-class Auth:
-    password: str
-    time: int
-
-
 def hash_password(password):
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
 
@@ -70,23 +65,6 @@ async def hash_password_async(password) -> bytes:
 async def verify_password_async(password: str, hashed: str) -> bool:
     """``check_password`` 的线程池版本；判定口径与原函数逐字相同。"""
     return await asyncio.to_thread(check_password, password, hashed)
-
-
-def _custom_password_flags(rows) -> list[bool]:
-    flags = []
-    for row in rows:
-        stored = row.get("password")
-        flags.append(stored is not None and not check_password(row["id"], stored))
-    return flags
-
-
-async def custom_password_flags_async(rows) -> list[bool]:
-    """``pwdm`` 页内判定：True = 库里存的是自定义密码（不等于学号）。
-
-    整页一次性交给线程：``perpage`` 上限是 100，逐人 to_thread 只会多付
-    100 次线程池往返，bcrypt 的 CPU 一秒都省不下来，还把循环切得稀碎。
-    """
-    return await asyncio.to_thread(_custom_password_flags, rows)
 
 
 def pwd_strength(password: str) -> int:
@@ -119,7 +97,7 @@ private_key = RSA.import_key((_BACKEND_ROOT / "rsa_private_key.pem").read_bytes(
 
 
 def read_platform_key(path: str = PLATFORM_KEY_PATH) -> str:
-    """读平台密钥（JWT / TOTP 的派生源），顺手收紧过宽的权限位。
+    """读平台密钥（JWT / TOTP 的派生源），一并收紧过宽的权限位。
 
     组/其他可读意味着同机任何账号都能签出合法 token，等于全站身份可伪造。
     发现就 chmod 0600 并告警；收紧失败也只告警——密钥读不到就没法启动，
@@ -339,7 +317,7 @@ async def _read_credential(cert: str) -> dict:
 
 # 登录端点在同一个请求里往往已经读过这一行 users（按学号查，或按 oid 查），
 # 而 ``validate_by_cert`` 自己还会再读一次同一行。跨洋链路单程 138ms，这一次
-# 重复读是白付的，所以让调用方把「刚读到的文档」放进来复用。
+# 重复读取没有意义，所以让调用方把「刚读到的文档」传入复用。
 #
 # 用 ContextVar 而不是给 ``validate_by_cert`` 加参数：它的调用签名是稳定契约
 # （多处单测按 ``(id, credential, mode)`` 三参数打桩），加位置/关键字参数都会
@@ -382,13 +360,13 @@ async def validate_by_cert(
     auth_field = await _read_credential(cert)
     prefetched = _prefetched_user.get()
     if prefetched is not None and prefetched[0] == str(id):
-        # 调用方刚读到的就是这一行（含「确实不存在」），别再花一次往返。
+        # 调用方刚读到的就是这一行（含「确实不存在」），不再执行一次往返。
         user = prefetched[1]
     else:
         user = await backends.get_users_repo().get_by_oid(id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
-    # 登录前的封禁闸：到期封禁（banned 仍为 1）必须放行，否则刑满用户
+    # 登录前的封禁校验：到期封禁（banned 仍为 1）必须放行，否则刑满用户
     # 永远无法重新登录——判定口径统一交给 util.ban。
     if ban_is_active(user):
         raise_banned(user)

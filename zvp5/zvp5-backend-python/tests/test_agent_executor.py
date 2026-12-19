@@ -1,8 +1,8 @@
-"""agent 执行循环：终止条件、工具消息组装、三道成本闸、逐轮审计。
+"""agent 执行循环：终止条件、工具消息组装、三道成本限制、逐轮审计。
 
 全离线：上游 ``providers.chat_completion`` 是脚本化的假实现，仓储是内存桩，
-额度/频控/熔断都在进程内（每个用例重置）。守的是「一次 run 的每一轮都是独立
-计费 + 独立流水」和「模型不可能自己无限跑」这两件事。
+额度/频控/熔断都在进程内（每个用例重置）。保证的是「一次 run 的每一轮都是独立
+计费 + 独立流水」和「模型不可能自行无限执行」这两件事。
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ class FakeAgentEventsRepo:
 
 
 class FakePromptAuditRepo:
-    """``AI_PROMPT_AUDIT``：只实现本车道用到的两个写口。"""
+    """``AI_PROMPT_AUDIT``：只实现本测试用到的两个写接口。"""
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
@@ -455,7 +455,7 @@ async def test_tool_result_is_appended_as_an_openai_tool_message(monkeypatch, en
 async def test_prefixed_tool_name_is_normalized_to_the_registry_name(
     monkeypatch, env
 ) -> None:
-    """``functions.search_activities`` / 大小写漂移按注册名执行并记账。"""
+    """``functions.search_activities`` / 大小写不一致按注册名执行并记账。"""
     _audit, events, _quota, activities, _capture = env
     upstream = ScriptedUpstream(
         [
@@ -509,8 +509,8 @@ async def test_unknown_tool_is_denied_and_the_run_continues(monkeypatch, env) ->
 async def test_permission_denied_tool_is_logged_as_denied(monkeypatch, env) -> None:
     _audit, events, _quota, _activities, _capture = env
     # 这个用例测的是「学生的写工具被拒」，不是额度：V043 把学生的角色级 AF
-    # 额度默认降到 0，不额外给一格额度的话请求会先撞 ``insufficient_quota``，
-    # 连工具都走不到。额度只放宽到「够跑这一轮」，权限判定不动。
+    # 额度默认降到 0，不额外给一格额度的话请求会先触发 ``insufficient_quota``，
+    # 连工具都走不到。额度只放宽到「够执行这一轮」，权限判定不动。
     monkeypatch.setitem(policy._quotas, ("student", "af"), 1000)
     upstream = ScriptedUpstream(
         [
@@ -629,7 +629,7 @@ async def test_admin_and_department_can_call_list_activity_members_via_executor(
 
 
 # ---------------------------------------------------------------------------
-# 成本闸
+# 成本限制
 # ---------------------------------------------------------------------------
 
 
@@ -758,7 +758,7 @@ async def test_upstream_failure_is_audited_as_error(monkeypatch, env) -> None:
 async def test_token_budget_falls_back_to_prompt_plus_completion(
     monkeypatch, env
 ) -> None:
-    """上游只报 ``prompt_tokens`` / ``completion_tokens`` 时预算闸仍然生效。"""
+    """上游只报 ``prompt_tokens`` / ``completion_tokens`` 时预算限制仍然生效。"""
     audit, _events, _quota, _activities, _capture = env
     monkeypatch.setattr(ai_config, "agent_token_budget", lambda: 50)
 
@@ -777,7 +777,7 @@ async def test_token_budget_falls_back_to_prompt_plus_completion(
 
 @pytest.mark.asyncio
 async def test_token_budget_falls_back_to_characters(monkeypatch, env) -> None:
-    """完全没有 ``usage`` 时按字符 / 4 估算：预算闸永不为 0。"""
+    """完全没有 ``usage`` 时按字符 / 4 估算：预算限制永不为 0。"""
     _audit, _events, _quota, _activities, _capture = env
     monkeypatch.setattr(ai_config, "agent_token_budget", lambda: 1)
 
@@ -811,7 +811,7 @@ async def test_budget_is_checked_before_tool_execution(monkeypatch, env) -> None
 
     assert result["stop_reason"] == "token_budget"
     assert result["rounds"] == 1
-    assert activities.calls == []  # 工具一次都没跑
+    assert activities.calls == []  # 工具一次都没执行
     assert events.rows == []
 
 
@@ -887,14 +887,14 @@ async def test_proposal_creation_failure_is_recorded_as_failed_event(
 async def test_run_timeout_keeps_partial_content_and_audits(
     monkeypatch, env
 ) -> None:
-    """run 级超时：不丢已有 content，落一行 ``timeout`` 审计，不发新一轮。"""
+    """run 级超时：不丢失已有 content，落一行 ``timeout`` 审计，不发新一轮。"""
     audit, _events, _quota, _activities, _capture = env
     monkeypatch.setattr(executor, "run_timeout_seconds", lambda: 1)
 
     first = _completion("先查一下", tool_calls=[_tool_call("list_groups", {})])
 
     class SlowUpstream:
-        """第一轮正常返回；第二轮卡住，由 run 级截止时间掐断。"""
+        """第一轮正常返回；第二轮阻塞，由 run 级截止时间中断。"""
 
         def __init__(self) -> None:
             self.payloads: list[dict] = []
@@ -914,7 +914,7 @@ async def test_run_timeout_keeps_partial_content_and_audits(
     assert result["stop_reason"] == "timeout"
     assert result["content"] == "先查一下"
     assert result["rounds"] == 1
-    assert len(upstream.payloads) == 2  # 第二轮发出去后被截止时间掐断
+    assert len(upstream.payloads) == 2  # 第二轮发出后被截止时间中断
     assert [row["status"] for row in audit.rows] == ["success", "timeout"]
     assert audit.rows[-1]["error_code"] == executor.RUN_TIMEOUT_CODE
 
@@ -1040,7 +1040,7 @@ async def test_event_summaries_are_redacted(monkeypatch, env) -> None:
 
 @pytest.mark.asyncio
 async def test_usage_accumulates_the_cache_columns(monkeypatch, env) -> None:
-    """缓存两列也按全轮累计（``None`` = 上游没报，不能被 0 顶替）。"""
+    """缓存两列也按全轮累计（``None`` = 上游没报，不能用 0 替代）。"""
     _audit, _events, _quota, _activities, _capture = env
     first = _completion("", tool_calls=[_tool_call("search_activities", {"query": "x"})])
     first["usage"]["prompt_tokens_details"] = {"cached_tokens": 64}
@@ -1144,7 +1144,7 @@ async def test_on_round_carries_upstream_reasoning_content(monkeypatch, env) -> 
     """上游的 ``reasoning_content`` 必须原样出现在这一轮的 payload 里。
 
     漏掉它，run 详情与消息接口就永远拿不到思考过程——「显示模型 thinking」这件事
-    只能靠当前进程的内存，刷新即丢。
+    只能靠当前进程的内存，刷新即丢失。
     """
     _audit, _events, _quota, _activities, _capture = env
     rounds: list[dict] = []
@@ -1216,9 +1216,9 @@ def _probe_tool(
 
 @pytest.mark.asyncio
 async def test_should_stop_before_each_tool_segment(monkeypatch, env) -> None:
-    """取消在**每段工具开工前**判：命中后不再执行后面的段，已完成的照常交付。
+    """取消在**每段工具开工前**判：命中后不再执行后面的段，已完成的仍正常交付。
 
-    并发只改变同批只读工具的调度；「已经点取消之后还去跑下一段」仍然必须拦住。
+    并发只改变同批只读工具的调度；「已经点取消之后还去执行下一段」仍然必须拦住。
     """
     _audit, events, _quota, activities, _capture = env
     checks = 0
@@ -1246,10 +1246,10 @@ async def test_should_stop_before_each_tool_segment(monkeypatch, env) -> None:
 
     result = await _run(model=MODEL, should_stop=should_stop, on_round=rounds.append)
 
-    # 轮入口 1 次 + 只读批 1 次 + 串行段 1 次：第 3 次命中，第三个别跑了。
+    # 轮入口 1 次 + 只读批 1 次 + 串行段 1 次：第 3 次命中，第三个不再执行。
     assert checks == 3
     assert len(upstream.payloads) == 1
-    # 同批的两个只读工具都跑了（批已发出，撤不回）。
+    # 同批的两个只读工具都已执行（批已发出，无法撤回）。
     assert [call["search"] for call in activities.calls] == ["a", "b"]
     # 会话路径（有 ``on_round``）的事件是**缓冲**的：随轮收尾与消息同事务落库，
     # 所以这里看到的是 payload 里的缓冲，而不是仓储里的行（见
@@ -1407,7 +1407,7 @@ async def test_compaction_runs_once_rebuilds_the_conversation_and_is_not_budgete
 async def test_compaction_failure_degrades_to_hard_truncate_without_failing_the_run(
     monkeypatch, env
 ) -> None:
-    """摘要调用两次都失败 → 硬截断兜底，run 继续跑完（预检阶段压不动也不打挂）。
+    """摘要调用两次都失败 → 回退到硬截断，run 继续执行完毕（预检阶段无法压缩也不导致失败）。
 
     现在的顺序是「请求前预检」先压：所以这里第 1/2 次是压缩的两次候选尝试，第 3 次
     才是真正的 agent 轮次。
@@ -1627,7 +1627,7 @@ async def test_should_stop_may_be_a_coroutine(monkeypatch, env) -> None:
 
 @pytest.mark.asyncio
 async def test_compaction_is_skipped_when_messages_carry_no_seq(monkeypatch, env) -> None:
-    """没有 ``seq`` 就没有「压到第几条」：不花摘要调用，也不静默丢历史。"""
+    """没有 ``seq`` 就没有「压到第几条」：不花摘要调用，也不静默丢失历史。"""
     _audit, _events, _quota, _activities, _capture = env
     _context_settings(monkeypatch)
     seen: list[tuple[str, int]] = []
@@ -1862,7 +1862,7 @@ async def test_thinking_is_translated_to_a_switch_for_zhipu(monkeypatch, env) ->
 
 @pytest.mark.asyncio
 async def test_no_thinking_means_no_field_at_all(monkeypatch, env) -> None:
-    """NULL = 上游默认：不给模型塞一个它可能不认识的字段。"""
+    """NULL = 上游默认：不给模型传入它可能不认识的字段。"""
     _audit, _events, _quota, _activities, _capture = env
     upstream = ScriptedUpstream([_completion("ok")])
     monkeypatch.setattr(providers, "chat_completion", upstream)
@@ -1876,7 +1876,7 @@ async def test_no_thinking_means_no_field_at_all(monkeypatch, env) -> None:
 async def test_thinking_also_covers_the_compaction_round(monkeypatch, env) -> None:
     """压缩轮也是真实上游调用：同一次 run 的档位必须贯穿它（含请求前预检）。
 
-    漏掉这一处，「这次用 high」在压缩时会悄悄退回上游默认——而压缩往往是这次 run
+    漏掉这一处，「这次用 high」在压缩时会静默退回上游默认——而压缩往往是这次 run
     里唯一一次「思考」得最久的调用。
     """
     audit, _events, _quota, _activities, _capture = env
@@ -2191,7 +2191,7 @@ async def test_cancelled_partial_round_keeps_only_executed_tools_and_replays(
 
 @pytest.mark.asyncio
 async def test_streaming_switches_candidate_only_before_first_text(monkeypatch) -> None:
-    """已经吐过文本之后不再换候选：避免 A/B 两段回答拼在一起。"""
+    """已经输出文本之后不再切换候选：避免 A/B 两段回答拼接在一起。"""
     from services.ai.routing import RouteError
 
     second_calls: list[int] = []

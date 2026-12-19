@@ -1,15 +1,15 @@
 """AI 凭据目录的三层合并、遮蔽、权限与 base_url 校验（假仓储，不连库）。
 
-目录（``catalog``）是网关唯一的「这次能打谁」来源，所以这里钉三件事：
+目录（``catalog``）是网关唯一的「本次可访问哪些渠道」来源，所以这里固定三件事：
 
 * **顺序与遮蔽**：personal → shared → server，同名只留第一个。写反了不会报错，
-  只会让管理员建的 personal key 悄悄失效（流量打到平台 key 上，平台付费）。
+  只会让管理员创建的 personal key 静默失效（流量转到平台 key，由平台付费）。
 * **明文不出目录**：``catalog`` 的结果会进 ``/v1/models``、``/health`` 与缓存，
   一旦带明文 key，它就会出现在响应体或进程堆里。
 * **可见性 ≠ 可改性**：personal 只有 owner 能改；shared 任意 admin 能改。
 
 仓储用假实现（内存 dict），因为这里要验证的是服务层的合并/权限规则，不是 SQL
-（SQL 形状在 ``test_ai_repo_sql.py`` 里单独钉）。
+（SQL 形状在 ``test_ai_repo_sql.py`` 里单独固定）。
 """
 
 from __future__ import annotations
@@ -505,7 +505,7 @@ async def test_non_admin_cannot_mutate(repo):
 
 
 # ---------------------------------------------------------------------------
-# base_url：内网/环回/云元数据/坏 scheme/带 query 一律 400
+# base_url：内网/环回/云元数据/非法 scheme/带 query 一律 400
 # ---------------------------------------------------------------------------
 
 
@@ -520,7 +520,7 @@ async def test_non_admin_cannot_mutate(repo):
         "http://169.254.169.254/latest",  # 云元数据
         "http://[::1]:8080/v1",  # IPv6 环回
         "ftp://x/v1",  # scheme 不支持
-        "https://api.example.com/v1?token=1",  # 带 query：拼 /chat/completions 会坏
+        "https://api.example.com/v1?token=1",  # 带 query：拼接 /chat/completions 会得到错误地址
         "https://api.example.com/v1#frag",
         "not-a-url",
     ],
@@ -695,7 +695,7 @@ async def test_catalog_cache_is_shared_through_redis_and_invalidate_clears_it(
 
     assert [entry["name"] for entry in await credentials.catalog(ADMIN)] == ["team"]
     assert f"zvms:state:kv:ai:cred:{ADMIN}" in client.kv
-    # 进程内 dict 不该同时留一份：真相只有一个。
+    # 进程内 dict 不应同时保留：缓存只保留一份。
     assert credentials._cache == {}
     reads = repo.calls.count("list_visible")
 
@@ -746,7 +746,7 @@ async def test_redis_cached_entries_are_still_filtered_at_read_time(repo, monkey
 async def test_models_accept_objects_with_context_and_keep_the_shape(
     repo, monkeypatch
 ) -> None:
-    """``{"id", "context"}`` 与字符串混用：原形态落库，视图拆成 ids + contexts。"""
+    """``{"id", "context"}`` 与字符串混用：原形态写入数据库，视图拆成 ids + contexts。"""
     _offline_resolver(monkeypatch)
 
     view = await credentials.create_entry(
@@ -761,7 +761,7 @@ async def test_models_accept_objects_with_context_and_keep_the_shape(
     assert view["models"] == ["gpt-x", "gpt-y"]
     assert view["model_contexts"] == {"gpt-x": None, "gpt-y": 128000}
     stored = repo.rows[view["oid"]]["models"]
-    # 字符串还是字符串：把老数据改写成对象没有收益。
+    # 字符串仍保持字符串：把历史数据改写成对象没有收益。
     assert stored == ["gpt-x", {"id": "gpt-y", "context": 128000}]
 
 

@@ -321,11 +321,11 @@ export function errorCodeOf(reason: unknown): string {
 }
 
 /**
- * 把确认/驳回失败归到卡片状态。
+ * 根据确认/驳回失败映射卡片状态。
  *
- * 410（或 AI_AGENT_PROPOSAL_EXPIRED）说明提案真的过期了；409（或
- * AI_AGENT_PROPOSAL_CONFLICT）说明已被别人处理；两者文案不同，不能一律
- * 退回 pending 让用户反复点。
+ * 410（或 AI_AGENT_PROPOSAL_EXPIRED）表示提案已过期；409（或
+ * AI_AGENT_PROPOSAL_CONFLICT）表示已被其他用户处理；两者文案不同，不能一律
+ * 退回 pending 导致用户反复操作。
  */
 export function classifyProposalFailure(reason: unknown): ProProposalFailure {
   const record = errorRecord(reason)
@@ -354,8 +354,8 @@ export function classifyProposalFailure(reason: unknown): ProProposalFailure {
     }
   }
 
-  // 有明确 code 时不再用 409 兜底：TOTP_USED / TAMPERED 等也可能带 409，
-  // 误报“已被处理”会让用户去刷新而不是换个动态码重试。
+  // 有明确 code 时不再以 409 作为回退判据：TOTP_USED / TAMPERED 等也可能带 409，
+  // 误报“已被处理”会让用户去刷新页面，而不是更换动态码重试。
   if (!code && status === 410) {
     return {
       state: 'expired',

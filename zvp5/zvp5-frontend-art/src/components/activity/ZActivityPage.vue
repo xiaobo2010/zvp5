@@ -118,7 +118,7 @@ async function getInfo() {
     error.value = ''
   } catch (e) {
     // 失败必须有可见占位：否则 activity 为 undefined 时整页连 spinner 都不渲染（白页）。
-    // 只有主数据缺失才算整页失败：成员信息读失败时就地降级，别把已经拿到的详情藏起来。
+    // 只有主数据缺失才算整页失败：成员信息读失败时就地降级，不丢弃已获取的详情。
     if (!activity.value) {
       error.value = resolveErrorMessage(e, 'activity.view.loadFailed')
     }

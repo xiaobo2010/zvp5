@@ -299,7 +299,7 @@ def _no_append_only_purge(monkeypatch):
 def _no_scene_conversation_purge(monkeypatch):
     """只读场景会话（终端 / 文件编辑）的清理走真实会话仓储：本文件不验证它，
     统一桩成「0 条」，让编排仍走完同一段路径（场景窗口由
-    ``tests/test_ai_scene_conversations.py`` 单独钉住）。"""
+    ``tests/test_ai_scene_conversations.py`` 单独覆盖）。"""
 
     async def _none(now=None):
         return {"cutoff": "", "deleted": 0, "scanned": 0, "remaining": 0}

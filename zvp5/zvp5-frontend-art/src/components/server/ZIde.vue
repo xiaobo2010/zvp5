@@ -25,7 +25,7 @@ import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
 
 const MAX_EDIT_BYTES = 512 * 1024
 
-// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 只是预览解码兜底,写回会破坏原始字节。
+// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 仅是预览解码的后备方案,写回会破坏原始字节。
 const EDIT_ENCODINGS = ['utf-8', 'gbk'] as const
 type EditEncoding = (typeof EDIT_ENCODINGS)[number]
 
@@ -389,7 +389,7 @@ async function applyContent(
     ElMessage.error(t('server.files.ide.applyReadonly'))
     return false
   }
-  // 覆盖会吃掉未保存的修改，先确认；插入是叠加，没有可丢的东西
+  // 覆盖会丢失未保存的修改，先确认；插入是叠加，不会丢失内容
   if (mode === 'replace' && dirty.value) {
     try {
       await ElMessageBox.confirm(

@@ -13,7 +13,7 @@ SQLAlchemy 2.0 async Core over the ``DEVICE_CHALLENGES`` table (异设备登录�
 * ``consumed_at`` 让同一挑战不能被用第二次（单次使用）。
 
 并发安全**不靠行锁**：服务层每次都是自己的 ``session_scope()``，锁在返回时就
-随 session 关掉了（假锁比没锁更危险，它让人以为读改写是原子的）。真正兜底的是
+随 session 关闭（假锁比没锁更危险，它让人以为读改写是原子的）。真正的保障是
 两条语句级事实：``UPDATE attempts = attempts + 1`` 在库里是原子的，返回值就是
 「我是第几次」；``used_at IS NULL`` 守卫让同一个码只可能被消费一次。因此两个并
 发请求会拿到不同的计数，只有一个能赢 ``mark_used``。
@@ -159,7 +159,7 @@ class OracleDeviceChallengesRepo:
     ) -> str:
         """落一条挑战（存哈希），返回新 ``_id``。
 
-        ``token_hash`` 的唯一约束是并发兜底：同一明文 token 只会有一行，重复
+        ``token_hash`` 的唯一约束是并发保障：同一明文 token 只会有一行，重复
         插入抛 ``IntegrityError``，由调用方重新生成（概率极低，不在此重试）。
         """
         oid = new_oid()

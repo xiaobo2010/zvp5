@@ -1,7 +1,7 @@
 """agent 工具注册表（**封闭集合**）。
 
 能力限制在工具定义层，而不是靠 prompt：白名单以外的名字一律拒绝，模型说什么
-都不影响。这是「提示词不是安全边界」的直接落地。
+都不影响。这是「提示词不是安全边界」的具体体现。
 
 两条铁律：
 
@@ -74,7 +74,7 @@ DEPARTMENT_TOOL_NAMES = VOLUNTEER_TOOL_NAMES | {PLATFORM_HELP_TOOL}
 # 加一个名字就得改这里，改不动就是定义错误（注册期直接抛）。
 #
 # 只收「封禁/解封」这类**可逆、且只作用于非管理员**的动作：巡检 agent 发现
-# 账号被灌爆时，等一位管理员上线点确认的窗口里攻击已经完成了。真正的护栏不在
+# 账号遭受大量请求时，等待管理员上线确认的时间窗口内攻击已经完成。真正的防护不在
 # 提案层，而在工具实现里（不能碰自己、不能碰 admin、每次现查库、全量审计）。
 DIRECT_WRITE_TOOL_NAMES = frozenset({"user_ban", "user_unban", "device_unban"})
 
@@ -85,7 +85,7 @@ class ToolDef:
 
     ``permission`` 收的是**当前用户**（认证后的 dict），返回 bool：True = 允许
     调用。它比抛异常更好组合——executor 需要对「被拒」写一条 ``denied`` 事件而
-    不是让整个 run 崩掉。
+    不是让整个 run 失败。
 
     三个 v2 字段（全部有默认值，既有 10 个活动域工具的调用点不用改）：
 
@@ -94,7 +94,7 @@ class ToolDef:
         （人读摘要 + 结构化预览）。为 ``None`` 时提案预览回落成
         ``{"kind": "args", "args": {...}}``，确认界面仍然有东西可看。
     ``guard``
-        现查库的权限闸：``await guard(user)``，不通过就抛（``AgentError`` 或任意
+        现查库的权限校验：``await guard(user)``，不通过就抛（``AgentError`` 或任意
         异常）。``permission`` 是**纯函数**、只能做快速否决；「这个人现在是不是
         系统管理员」必须每次查库（``ops_auth.ensure_system_admin``）。
     ``dual_auth_action``
@@ -128,7 +128,7 @@ class ToolDef:
         """这条**具体**提案是否需要另一位管理员的动态码。
 
         工具没有 ``dual_auth_action`` → 不需要；声明了豁免谓词且命中 → 不需要。
-        谓词是普通函数，参数来自解析后的提案 JSON——脏数据/字段缺失不应该把
+        谓词是普通函数，参数来自解析后的提案 JSON——非法数据/字段缺失不应该把
         确认流程变成 500，因此任何异常都回落成「需要」（fail closed）。
         """
         if not self.dual_auth_action:
@@ -145,7 +145,7 @@ def _always(user: dict) -> bool:
     """任何已登录用户：``get_current_user`` 已经挡过未认证请求。
 
     对应 REST 端点（``GET /api/v1/activities``、``GET /api/v1/users/{id}/time``
-    等）在「已登录」之外没有额外角色闸——工具不额外收紧。
+    等）在「已登录」之外没有额外角色校验——工具不额外收紧。
     """
     return True
 
@@ -190,14 +190,14 @@ def _register(tool: ToolDef) -> ToolDef:
     """注册一个工具，并按契约校验 v2 字段的组合是否自洽。
 
     校验写在注册时（import 期）而不是调用时：一个「声明了 TOTP 却没有预览/权限
-    闸」的写工具是**定义错误**，让它跑起来只会把「双人授权」变成一句空话。
+    校验」的写工具是**定义错误**，让它执行起来只会把「双人授权」变成一句空话。
     """
     if tool.kind not in (READ, WRITE):
         raise ValueError(f"tool {tool.name}: kind must be read|write")
     if tool.name in TOOLS:
         raise ValueError(f"tool {tool.name}: duplicate registration")
     if tool.kind == READ:
-        # 读工具自动执行，没有提案：声明预览或 TOTP 只可能是抄错了 kind。
+        # 读工具自动执行，没有提案：声明预览或 TOTP 只可能是写错了 kind。
         if tool.prepare is not None:
             raise ValueError(f"tool {tool.name}: read tools cannot declare prepare")
         if tool.dual_auth_action is not None:
@@ -233,7 +233,7 @@ def _register(tool: ToolDef) -> ToolDef:
                 )
             if tool.dual_auth_action is not None:
                 # direct 与 TOTP 是互斥语义：executor 先看 direct，声明了两者
-                # 会静默跳过双人授权——那是把安全开关写成了摆设。
+                # 会静默跳过双人授权——那会使安全检查失效。
                 raise ValueError(
                     f"tool {tool.name}: direct write cannot declare dual_auth_action"
                 )
@@ -605,8 +605,8 @@ _register(
 # 注册顺序一变（有人把 import 排了个序）整段前缀就失效，全部请求变成未命中。
 #
 # 声明层按角色过滤：``admin`` 拿到全部工具；其余角色（实际只有 ``department``
-# 能过 AI 门禁）只拿到义工管理 + 平台帮助。两份列表**按注册表规模缓存**，同一进程
-# 内只物化一次——每轮重新排序 27 个工具是白花的 CPU，而且每轮都要重新分配一批
+# 能通过 AI 校验）只拿到义工管理 + 平台帮助。两份列表**按注册表规模缓存**，同一进程
+# 内只生成一次——每轮重新排序 27 个工具是浪费的 CPU，而且每轮都要重新分配一批
 # dict，等于把前缀缓存本该省下的东西又花回去。
 _SPECS_CACHE: dict[str, tuple[int, list[dict]]] = {}
 
@@ -638,7 +638,7 @@ def tool_specs(user: dict, *, scene: str | None = None) -> list[dict]:
 
     缓存键除角色外还带注册表规模：注册表是开放集合（``ops_tools`` 在导入时追加），
     测试里也会临时注册/移除工具；只按角色缓存会让「加了工具却看不到」变成一个
-    无法复现的幽灵问题。
+    无法复现的偶发问题。
 
     ``scene`` 非空 = 只读场景会话（终端 / 文件编辑）：只声明 ``kind == READ`` 的
     工具。这是**能力边界**，不是提示词约束——写工具、提案流、``ssh_exec`` 与数据库
@@ -693,7 +693,7 @@ def normalize_tool_name(name: object) -> str | None:
     前缀 → 精确命中 → 大小写不敏感唯一命中 → 别名表（``platformHelp``）。
 
     「唯一命中」是承重条件：注册表里若真出现两个只差大小写的名字，宁可不归一化
-    （返回 ``None``，走拒绝路径），也不能替模型挑一个执行——猜错的代价是副作用。
+    （返回 ``None``，走拒绝路径），也不能替模型挑一个执行——推断错误的代价是副作用。
     """
     if not isinstance(name, str):
         return None
@@ -790,7 +790,7 @@ def _reject_json_constant(token: str) -> Any:
 
     Python 的 ``json`` 默认**接受**这三个非标准字面量（``NaN``、``Infinity``、
     ``-Infinity``），而模型很乐意输出它们。让它们进来等于把「无法比较的浮点」
-    塞进上下界校验（见 :func:`_coerce`），所以在这里就按非法 JSON 拒掉。
+    放入上下界校验（见 :func:`_coerce`），所以在这里就按非法 JSON 拒绝。
     """
     raise ValueError(f"non-finite number {token} is not allowed")
 

@@ -20,8 +20,8 @@ const props = withDefaults(
     /** 挂载时剩余秒数，到点进入消散；0 立即消散。仅读取挂载时的值 */
     autoDismiss?: number
     /**
-     * 预热模式：挂载后不可见、不锁滚动、不抢焦点、不计时消散。
-     * 登录页空闲时用它提前跑一遍首帧渲染成本，真正封禁时不再掉帧。
+     * 预热模式：挂载后不可见、不锁滚动、不抢占焦点、不计时消散。
+     * 登录页空闲时用它提前执行一遍首帧渲染，真正封禁时不再掉帧。
      */
     prewarm?: boolean
   }>(),
@@ -390,7 +390,7 @@ onBeforeUnmount(() => {
   overscroll-behavior: contain;
 }
 
-/* 预热实例：全屏但不可见，仍会走完样式解析与首帧合成，成本提前付掉；
+/* 预热实例：全屏但不可见，仍会完成样式解析与首帧合成，成本已提前产生；
    登录页 1.6s 后随组件卸载，不占常驻内存。 */
 .z-ban.is-prewarm {
   opacity: 0;
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
 }
 
 /* 斜纹单独一层：比条子左右各宽 48px，平移一个周期（24px 沿 45° 方向）
-   时会露出边缘，靠这圈余量吃掉；只动 transform，走合成层。 */
+   时会露出边缘，由这圈余量覆盖；只动 transform，走合成层。 */
 .z-ban__hazard::before {
   content: '';
   position: absolute;
@@ -526,7 +526,7 @@ onBeforeUnmount(() => {
   animation: z-ban-glitch-warning 9s steps(1, end) infinite;
 }
 
-/* 紧贴 WARNING 的过热状态行：单行，过长时省略而不撑破布局 */
+/* 紧贴 WARNING 的过热状态行：单行，过长时省略而不溢出布局 */
 .z-ban__overheat {
   margin-top: -8px;
   max-width: 100%;
@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
 }
 
 /* 故障抖动：只用本页红/白做 CRT 信号错位，不引入青-品红色差。
-   全程 transform 合成层 + 极稀疏的跳帧（90% 时间静止），像设备失控而非装饰。 */
+   全程 transform 合成层 + 极稀疏的跳帧（90% 时间静止），模拟设备异常而非装饰。 */
 @keyframes z-ban-glitch-warning {
   0%,
   88%,

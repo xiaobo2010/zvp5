@@ -6,8 +6,8 @@
 覆盖四类硬约束：
 
 1. 路径安全：绝对路径、``..`` 展开后再判 ``/proc``/``/sys``、路径段匹配
-   （``/procfs`` 不误杀）；``/etc`` 等原黑名单目录已放开。
-2. 鉴权：管理员闸（per + 查库复核）、写操作的双人 TOTP 边界（mkdir/upload/
+   （``/procfs`` 不误判）；``/etc`` 等原黑名单目录已放开。
+2. 鉴权：管理员校验（per + 查库复核）、写操作的双人 TOTP 边界（mkdir/upload/
    rename/chmod 要码，edit/delete 免码）、失败时零副作用。
 3. 文件动作：list 排序/分页、stat、mkdir/rename/delete、upload 原子落盘与上限、
    chmod 拒绝特殊位、download 流式与上限。
@@ -49,7 +49,7 @@ def _make_client():
 
 @pytest.fixture
 def harness(monkeypatch):
-    """管理员客户端；守卫/审计替换为记录器，管理员身份可现场改。"""
+    """管理员客户端；双人授权校验/审计替换为记录器，管理员身份可现场改。"""
     state = {"roles": ["admin"], "per": ["admin"], "banned": False, "reject": False}
 
     async def get_by_oid(oid):
@@ -183,7 +183,7 @@ def test_totp_rejection_has_no_side_effects(harness, tmp_path):
         assert response.json()["detail"] == "动态码无效或已过期"
 
     # delete 已不属于双人码范畴（免审批），因此不进上面的拒绝清单；这里只证明它
-    # 不会顺手删掉真实文件：目标给一个不存在的路径，得到 404，目录树原样不动。
+    # 不会误删真实文件：目标给一个不存在的路径，得到 404，目录树保持不变。
     delete = harness.client.post(
         f"{PREFIX}/delete", json={"path": str(tmp_path / "ghost.txt")}
     )
@@ -195,7 +195,7 @@ def test_totp_rejection_has_no_side_effects(harness, tmp_path):
 
 
 def test_write_endpoints_require_login():
-    # 双人码之前还有登录闸；这里证明上传/重命名/删除/改权限没有被「放开路径」顺带削弱。
+    # 双人码之前还有登录校验；这里证明上传/重命名/删除/改权限没有被「放开路径」连带削弱。
     client = TestClient(_make_client())
     responses = [
         client.post(f"{PREFIX}/mkdir", json={"path": "/tmp/unused"}),
@@ -275,7 +275,7 @@ def test_write_endpoints_still_require_dual_auth(monkeypatch, tmp_path):
     assert not (tmp_path / "d").exists()
     assert not (tmp_path / "a.txt").exists()
 
-    # delete 不需要双人码：同一个客户端（真实守卫、没有有效码）也能删成功，
+    # delete 不需要双人码：同一个客户端（真实双人授权校验、没有有效码）也能删成功，
     # 但审计必须照写，且 detail 里不出现 approver。
     victim = tmp_path / "scratch.txt"
     victim.write_bytes(b"x")
@@ -402,7 +402,7 @@ def tree(tmp_path):
     (tmp_path / "b.txt").write_bytes(b"bbb")
     (tmp_path / "a.txt").write_bytes(b"a")
     # 断言里的 0o644 必须与进程 umask 无关：CI/开发机 umask 0002 时
-    # write_bytes 会落成 0o664，把一条环境差异伪装成功能回归。
+    # write_bytes 会落成 0o664，把一条环境差异误判为功能回归。
     os.chmod(tmp_path / "b.txt", 0o644)
     os.chmod(tmp_path / "a.txt", 0o644)
     os.symlink(tmp_path / "b.txt", tmp_path / "link.txt")

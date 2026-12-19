@@ -287,7 +287,7 @@ function parseLine(line: string): OcrVolunteerRow | null {
   work = work.replace(DATE_RE, ' ').replace(PHONE_RE, '$1 ')
   work = stripClass(work)
 
-  // 先认学号再削行号：`2024 001` 这种被 OCR 插空格的学号，不能被当成「行号 2024」。
+  // 先识别学号再移除行号：`2024 001` 这种被 OCR 插空格的学号，不能被当成「行号 2024」。
   const id = extractStudentId(work)
   if (id) {
     work = work.replace(id.raw, ' ')

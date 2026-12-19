@@ -1,7 +1,7 @@
 """OCR 入队：选引擎、扣两份额度、把活交给后台任务。
 
 只接受**已通过 attachments API 落库**的图片：网关不提供直传通道，否则 OCR 会变成
-一条绕过附件配额与内容审核的旁路。真正的识别由 ``util/attachment_ocr.process_ocr``
+一条绕过附件配额与内容审核的路径。真正的识别由 ``util/attachment_ocr.process_ocr``
 在后台任务里跑，引擎按 ``ai_ocr_engines`` 注册表的 ``priority`` 选。
 
 步骤顺序不能变：先鉴权再扣配额——先扣后拒等于白扣用户额度。两份额度也分先后：
@@ -40,13 +40,13 @@ _logger = logging.getLogger(__name__)
 ALLOWED_MIME = frozenset({"image/jpeg", "image/png", "image/webp"})
 
 # 一次识别最多尝试几个引擎：入队选中的那个 + 最多两次回退。三这个数字是
-# 「覆盖最常见的单点故障（某家 key 失效/额度打满）」与「失败请求的耗时/成本」
+# 「覆盖最常见的单点故障（某家 key 失效/额度耗尽）」与「失败请求的耗时/成本」
 # 的折中——每多试一个就多扣一次站点额度、多等一个上游超时。
 MAX_ENGINE_ATTEMPTS = 3
 
 # 允许指定 ``provider`` 的默认角色集合。入口不同权限就不同：``/api/ai/ocr`` 只给
 # admin，义工登记页（已过密码复核）把「可登记义工的管理者」也放进来——由调用方
-# 显式传入自己的集合，而不是在这里写死。
+# 显式传入自己的集合，而不是在这里固定。
 ADMIN_PROVIDER_ROLES = frozenset({"admin"})
 
 _NO_ENGINE_MESSAGE = "no OCR engine is configured"
@@ -77,7 +77,7 @@ async def enqueue(
     ``engine_kind``：路由层要用它把**同一个**引擎传给后台任务。对外响应会把
     这个内部字段摘掉（见 ``routers/ai_router.request_ocr``）。
     """
-    # 门禁放在最前面：没资格的人拿 provider 试探，不该先泄露附件是否存在。
+    # 权限校验放在最前面：无权限用户拿 provider 试探时，不应先泄露附件是否存在。
     requested = (provider or "").strip().lower() or None
     if requested is not None and not (
         provider_roles & set(user.get("per") or [])
@@ -134,8 +134,8 @@ async def enqueue(
     try:
         engine = await select_engine(engine_kind=engine_kind_filter)
     except RouteError as exc:
-        # 没有可用引擎 / 站点额度打满：也是「一次没成的调用」，落 rejected
-        # （我们自己的闸门，不是上游故障——那才是 busy/error）。
+        # 没有可用引擎 / 站点额度耗尽：也是「一次未成功的调用」，落 rejected
+        # （我们自己的校验，不是上游故障——那才是 busy/error）。
         await _audit_reject(
             user["id"],
             attachment_oid,
@@ -465,7 +465,7 @@ def _requested_kind(provider: str | None) -> str | None:
 
 
 async def _reject_oversized(repo, attachment_oid: str, row: dict) -> None:
-    """体积闸门：大图进 base64 会把内存和上游请求体一起撑爆。
+    """体积限制：大图转成 base64 会使内存和上游请求体一起超出上限。
 
     元数据里的 ``size_bytes`` 是首选口径；缺这个字段时才回落到读一次内容长度
     ——那条路径会物化 BLOB，只在「元数据不完整」的异常数据上走。
@@ -537,7 +537,7 @@ async def select_engine(
         kind = str(row.get("kind") or "")
         if kind not in ocr_engines.ENGINES:
             # DB 的 ck_ai_ocr_engines_kind 已经挡住非法 kind，这里只是不让一行
-            # 脏数据把整条路由打死（运维还能靠其它引擎继续跑）。
+            # 非法数据导致整条路由失败（运维还能靠其它引擎继续运行）。
             continue
         name = _display_name(row, kind)
         if name in tried:

@@ -45,11 +45,11 @@ const DEFAULT_ROOT = '/www/zvp5'
 const QUICK_DIRS = [DEFAULT_ROOT]
 
 // 竖屏判定与 App.vue / UserNav.vue 同阈值(宽高比 ≤ 6/5):
-// 竖屏底部是悬浮药丸导航,左侧目录栏会让表格只剩几十像素,必须改为上下排布。
+// 竖屏底部是悬浮导航,左侧目录栏会让表格只剩几十像素,必须改为上下排布。
 const isPortrait = useMediaQuery('(max-aspect-ratio: 6/5)')
 
 // 宽屏才铺开完整五列并把操作列固定在右侧:
-// 窄屏表格总宽装不下,固定列会像盖子一样压在修改时间上。
+// 窄屏表格总宽超出可用宽度时,固定列会覆盖修改时间列。
 const wideTable = useMediaQuery('(min-width: 1280px)')
 
 const currentPath = ref(DEFAULT_ROOT)
@@ -62,7 +62,7 @@ const loading = ref(false)
 // 目录读取的请求序号：只有最后一次请求的结果才允许落到页面上，
 // 慢的旧响应晚回来时直接丢弃（快速切换目录时最容易触发）。
 let loadSeq = 0
-// 写操作（新建 / 上传 / 改名 / 改权限 / 删除）在飞时锁住入口：
+// 写操作（新建 / 上传 / 改名 / 改权限 / 删除）进行中时锁住入口：
 // 授权框与接口往返期间按钮仍可点会重复提交，也容易让用户以为没生效。
 const busy = ref(false)
 
@@ -218,7 +218,7 @@ function openEntry(entry: FileEntry) {
   }
 }
 
-// 面包屑从白名单根开始,根以上的祖先点不进去,不再渲染成死链
+// 面包屑从白名单根开始,根以上的上级目录不可点击,不再渲染成无效链接
 function crumbs(): { name: string; path: string | null }[] {
   const root = rootOf(currentPath.value)
   const parts = currentPath.value.split('/').filter(Boolean)
@@ -488,7 +488,7 @@ void load()
         <span class="quick-card__title phi-srv-subtitle mb-2 block">{{
           t('server.files.quickDirs')
         }}</span>
-        <!-- 竖屏:256px 竖排菜单会把表格挤没,改成横向可滚动的胶囊行 -->
+        <!-- 竖屏:256px 竖排菜单会挤占表格空间,改成横向可滚动的胶囊行 -->
         <div v-if="isPortrait" class="quick-chips">
           <span class="quick-chips__label phi-srv-subtitle">{{ t('server.files.quickDirs') }}</span>
           <button
@@ -758,7 +758,7 @@ void load()
 </template>
 
 <style scoped>
-/* ---------- 页面骨架 ---------- */
+/* ---------- 页面结构 ---------- */
 .files-page {
   flex: 1 1 auto;
   min-height: 0;
@@ -766,7 +766,7 @@ void load()
 
 /* 横屏沿用既有高度算法,桌面观感不变。
    顶部新增了状态条（六边形徽章约 86px + 上下留白 + 间距），
-   扣减量相应加大，否则表格区会顶出视口。 */
+   扣减量相应加大，否则表格区会超出视口。 */
 .files-layout {
   display: flex;
   align-items: stretch;
@@ -782,7 +782,7 @@ void load()
   gap: var(--yg-space-4);
 }
 
-/* 竖屏:底部是悬浮药丸导航,高度交给 flex 分配;
+/* 竖屏:底部是悬浮导航,高度交给 flex 分配;
    左侧目录栏改为横向胶囊行,表格才有可用宽度。 */
 @media (max-aspect-ratio: 6/5) {
   .files-layout {
@@ -791,8 +791,8 @@ void load()
     min-height: 0;
     flex: 1 1 auto;
     gap: var(--yg-space-3);
-    /* 兜底:即便容器高度算错,也不许高过「视口减去底部让位」,
-       保证表格底边永远在底部悬浮药丸上方。
+    /* 最后保障:即便容器高度算错,也不允许超过「视口减去底部让位」,
+       保证表格底边始终在底部悬浮导航上方。
        底部让位直接引用外壳的 --yg-content-bottom-inset(App.vue 在
        .yg-layout__content 上下发,随 DOM 继承),本页不再写第二份数值。
        视口基准跟外壳一致用 100vh,不混用 100dvh,免得两套基准打架。 */
@@ -812,7 +812,7 @@ void load()
     display: none;
   }
 
-  /* 竖屏:胶囊行贴着卡片内边距走,别让卡片吃掉一屏高度 */
+  /* 竖屏:胶囊行贴着卡片内边距走,避免卡片占满一屏高度 */
   .quick-card :deep(.el-card__body) {
     padding: var(--yg-space-2);
   }
@@ -961,8 +961,8 @@ void load()
 }
 
 /* 表格区加载宿主:EP 的 v-loading 遮罩是 position:absolute + inset:0,
-   这里把宿主钉成 relative 并裁掉溢出,遮罩严格限制在表格区内,
-   绝不越界盖住上面的面包屑或下面的分页按钮。 */
+   这里把宿主设为 relative 并裁掉溢出,遮罩严格限制在表格区内,
+   绝不越界遮挡上面的面包屑或下面的分页按钮。 */
 .files-table-wrap {
   position: relative;
   overflow: hidden;

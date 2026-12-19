@@ -10,7 +10,7 @@ const props = withDefaults(
     active?: boolean
     /**
      * 预热模式：登录页空闲时先挂一个不可见实例，把样式解析、六边形底纹
-     * 的 SVG 路径和合成层创建提前付掉；不启动时间线、不读屏、不抢焦点。
+     * 的 SVG 路径和合成层创建提前完成；不启动时间线、不读屏、不抢占焦点。
      */
     prewarm?: boolean
   }>(),
@@ -59,7 +59,7 @@ function isDesktop(): boolean {
 }
 
 // 粒子只做 transform / opacity 动画。最晚结束时间 = 生成 2020ms + 延迟 80ms + 时长 650ms = 2750ms，
-// 早于 2800ms 的 done，父级卸载时不会把还在飞的粒子硬切掉。
+// 早于 2800ms 的 done，父级卸载时不会截断仍在动画中的粒子。
 function buildParticles(boxes: DOMRect[]): Particle[] {
   const count = isDesktop() ? PARTICLE_COUNT.desktop : PARTICLE_COUNT.mobile
   // 颜色交给主题令牌：浅色幕布上白粒子会消失，必须由 CSS 按主题换成深色碎屑。
@@ -198,7 +198,7 @@ const TOTAL_MS = 2800
 const REDUCED_MS = 1000
 const SLICE_SPAWN_MS = 2000
 const PARTICLE_SPAWN_MS = 2020
-// 碎片动画最晚 2750ms 结束；清理只是兜底（父级没卸载时释放节点），放在全部动画之后。
+// 碎片动画最晚 2750ms 结束；清理只是保底措施（父级未卸载时释放节点），放在全部动画之后。
 const CLEANUP_MS = TOTAL_MS + 200
 
 let doneTimer: number | undefined
@@ -241,7 +241,7 @@ onMounted(() => {
   if (props.prewarm) {
     return
   }
-  // 等待期/首帧后就把文字盒子和随机碎片算好，避免 2000ms 与文字消散抢同一帧。
+  // 等待期/首帧后就把文字盒子和随机碎片算好，避免与 2000ms 的文字消散争用同一帧。
   nextTick(() => cacheDissolve())
   if (props.active) {
     startTimeline()
@@ -826,7 +826,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 稀疏故障：只改 text-shadow，不和组装/退场的 transform 抢属性 */
+/* 稀疏故障：只改 text-shadow，不与组装/退场的 transform 争用属性 */
 @keyframes reveal-brand-glitch {
   0%,
   66%,
@@ -870,7 +870,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 2000ms 文字消散，便宜操作（opacity + clip-path 横向擦除），让切片接住视觉。 */
+/* 2000ms 文字消散，使用开销较低的操作（opacity + clip-path 横向擦除），由切片动画衔接视觉。 */
 @keyframes reveal-user-out {
   to {
     opacity: 0;
@@ -1148,7 +1148,7 @@ html[data-theme='light'] .login-reveal__slice {
   animation: none;
 }
 
-/* 减少动效时氛围层没有信息价值，直接移出渲染树，避免静态用户白付合成成本 */
+/* 减少动效时氛围层没有信息价值，直接移出渲染树，避免静态用户额外承担合成成本 */
 .login-reveal.is-reduced .login-reveal__atmosphere,
 .login-reveal.is-reduced .login-reveal__hud,
 .login-reveal.is-reduced .login-reveal__progress {

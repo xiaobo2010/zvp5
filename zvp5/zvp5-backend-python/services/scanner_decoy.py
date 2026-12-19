@@ -10,7 +10,7 @@
 3. 命中后返回 200 + 管理端配置的纯文本正文。
 
 为什么放在 ``shield_middleware`` 最外层：扫描器的 UA 通常不含 ``Mozilla``，
-如果先走盾牌就会得到 418，看不到诱饵。先判断诱饵，再执行原有的 418 逻辑。
+如果先经过 shield_middleware 就会得到 418，看不到诱饵。先判断诱饵，再执行原有的 418 逻辑。
 
 这里刻意用 ``text/plain`` 而不是 ``text/html``：正文来自在线设置中心，管理端
 可以随便编辑；按纯文本返回，即使正文里带 HTML 也只会被浏览器显示成文字，
@@ -38,10 +38,10 @@ _DICT_PATH = Path(__file__).with_name("scanner_paths.txt")
 
 #: 单条路径的最大长度；再长的直接不匹配（正常扫描字典不会这么长）。
 _MAX_PATH_LEN = 512
-#: 正文上限与 ``settings_runtime`` 的校验保持一致，防止异常值撑爆响应。
+#: 正文上限与 ``settings_runtime`` 的校验保持一致，防止异常值使响应过大。
 _MAX_BODY_CHARS = 16_384
 
-#: 这些路径是公开入口/静态资源，不能因为字典里有同名条目就被诱饵吃掉。
+#: 这些路径是公开入口/静态资源，不能因为字典里有同名条目就被诱饵逻辑拦截。
 _ALLOW_EXACT = frozenset(
     {
         "/",
@@ -337,8 +337,8 @@ def is_canary_request(request: Request) -> bool:
 def should_decoy(request: Request, *, shield_hit: bool = False) -> bool:
     """命中即返回诱饵；所有条件都满足才生效。
 
-    ``shield_hit`` 给旧盾牌中间件用：``SEC_PATTERN`` 命中时不再单独回 418。
-    公开入口/静态资源仍由白名单挡掉；UA / 方法检查仍由盾牌保留兜底。
+    ``shield_hit`` 给旧版 shield_middleware 中间件用：``SEC_PATTERN`` 命中时不再单独回 418。
+    公开入口/静态资源仍由白名单过滤；UA / 方法检查仍由中间件保留处理。
     """
     if request.method.upper() not in {"GET", "HEAD"}:
         return False

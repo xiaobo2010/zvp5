@@ -5,7 +5,7 @@
 「一个人的平台登录态」和「一个自动化客户端的凭据」分开：
 
 * **只在 ``/v1/*`` 生效**：管理面（``/keys``、``/quota``、``/logs`` ...）仍然
-  只认 JWT。key 泄漏的爆炸半径就是「以本人身份对话、花本人的月额度」，不是
+  仅接受 JWT。key 泄漏的影响范围就是「以本人身份对话、花费本人的月额度」，不是
   「平台万能凭证」。
 * **额度按 ``user_oid`` 计**：同一用户的多把 key 共享月额度（钱是同一个人的），
   但每把 key 另有 60 次/分钟的频率上限（见 ``routers.ai_router``），一把失控的
@@ -133,7 +133,7 @@ async def create(user_oid: str, name: object, expires_at: object = None) -> dict
             enabled=True,
             expires_at=clean_expiry,
         )
-    except Exception as exc:  # noqa: BLE001 - 只翻译撞键，其它照抛
+    except Exception as exc:  # noqa: BLE001 - 仅转换键冲突异常，其它照常抛出
         if _is_duplicate(exc):
             raise ApiKeyError(
                 "AI_API_KEY_DUPLICATE", "an api key with this name already exists", 409
@@ -178,7 +178,7 @@ async def update(oid: str, actor: dict, fields: dict) -> dict:
     try:
         if changes:
             await repo.update(oid, **changes)
-    except Exception as exc:  # noqa: BLE001 - 只翻译撞键
+    except Exception as exc:  # noqa: BLE001 - 仅转换键冲突异常
         if _is_duplicate(exc):
             raise ApiKeyError(
                 "AI_API_KEY_DUPLICATE", "an api key with this name already exists", 409
@@ -280,7 +280,7 @@ async def _cached_row(digest: str) -> dict | None:
     """按 hash 取行；命中缓存就不读库。``None`` 不缓存（防探测刷缓存）。
 
     先问 Redis（多 worker / 多机共享同一份校验结果），再退回进程内 dict；写回
-    时 Redis 写成功就不再写本地——两处都写只会让「到底哪份是真相」变成两个答案。
+    时 Redis 写成功就不再写本地——两处都写只会让「到底哪份是权威数据」产生两个答案。
     """
     key = f"{_CACHE_PREFIX}{digest}"
     cached = await state.kv_get(key)
@@ -407,7 +407,7 @@ def _clean_name(value: object) -> str:
 
 
 def _is_duplicate(exc: BaseException) -> bool:
-    """仓储撞唯一键时抛 ``DuplicateApiKey``（按类名判定，避免依赖具体后端）。"""
+    """仓储触发唯一键冲突时抛 ``DuplicateApiKey``（按类名判定，避免依赖具体后端）。"""
     return type(exc).__name__ == "DuplicateApiKey"
 
 

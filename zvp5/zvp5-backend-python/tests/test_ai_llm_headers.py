@@ -1,7 +1,7 @@
-"""LLM 自定义 header / api_path：服务层 + 仓储层（车道 2a）。
+"""LLM 自定义 header / api_path：服务层 + 仓储层（并行任务 2a）。
 
 接非 OpenAI 形状的 token plan（``X-Api-Key``、``/v1/messages`` 之类）需要在凭据
-上多存两样东西，这里钉住四件事：
+上多存两样东西，这里固定四件事：
 
 * **默认不变**：没配 ``api_path``/``headers`` 的存量 provider，地址、``Bearer``
   头、对外行为必须与加列之前逐字节一致；
@@ -11,7 +11,7 @@
 * **入库校验**：非法头名 / CR/LF 注入 / 绝对 URL 式 path 一律 400，不落库。
 
 上游 httpx 全部 stub（不发请求），仓储用内存假实现（不连库）；SQL 形状单独用
-``_insert_stmt``/``_update_values`` 的编译结果钉。
+``_insert_stmt``/``_update_values`` 的编译结果固定。
 """
 
 from __future__ import annotations
@@ -610,7 +610,7 @@ async def test_illegal_headers_are_400_and_not_persisted(repo, headers):
         "v1/messages",  # 缺前导 /
         "//evil.com/v1",  # 协议相对 URL：会绕过 base_url 的主机校验
         "http://evil.com/v1",  # 绝对 URL
-        "/v1/messages?x=1",  # 带 query 拼出来是坏地址
+        "/v1/messages?x=1",  # 带 query 拼接后会得到错误地址
         "/v1/messages\r\nX-Evil: 1",  # CRLF
         "/v1/a b",  # 空白
         "/" + "a" * 200,  # 超过 200 字符

@@ -89,7 +89,7 @@ function fitValue() {
 
   // 量自然字宽：inline-block 的收缩宽度会被可用宽度夹住，
   // 所以临时按 max-content + 基准字号量，量完把内联样式清掉
-  // （字号最终由父级的 fittedFont 决定，内联覆盖会盖掉继承值）
+  // （字号最终由父级的 fittedFont 决定，内联覆盖会覆盖继承值）
   text.style.width = 'max-content'
   text.style.maxWidth = 'none'
   text.style.fontSize = `${meta.font}px`

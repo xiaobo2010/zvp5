@@ -420,7 +420,7 @@ describe('后台执行', () => {
       expect(store.polling).toBe(true)
       mocks.fetchRunDetail.mockClear()
 
-      // 退避到 5 秒后，一个 5 秒窗口最多两拍；关键是别再按 2 秒刷。
+      // 退避到 5 秒后，一个 5 秒窗口最多触发两次；关键是不要再按 2 秒轮询。
       await vi.advanceTimersByTimeAsync(5_000)
       const polls = mocks.fetchRunDetail.mock.calls.length
       expect(polls).toBeGreaterThanOrEqual(1)
@@ -555,7 +555,7 @@ describe('后台执行', () => {
     expect(store.activeRun).toBeNull()
     // 消息是服务端的既成事实：中止执行不清消息。
     expect(store.orderedMessages.map((item) => item.seq)).toEqual([1])
-    // 中止后再调一次也不炸（幂等）。
+    // 中止后再调用一次也不抛错（幂等）。
     expect(() => store.abortAllRuns()).not.toThrow()
   })
 
@@ -803,7 +803,7 @@ describe('回复及时同步', () => {
       expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])
       expect(store.orderedMessages[1]!.content).toBe('第一轮结论')
 
-      // 后端重复回同一条（或下一拍又把它带上）不会再插一遍。
+      // 后端重复返回同一条（或下一次轮询又携带它）不会再次插入。
       await store.refreshRun(run().oid)
       expect(mocks.fetchRunDetail).toHaveBeenLastCalledWith(run().oid, 1, 2)
       expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])

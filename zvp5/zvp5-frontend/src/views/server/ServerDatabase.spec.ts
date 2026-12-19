@@ -33,7 +33,7 @@ const { elementComponents, elMessageSpy } = vi.hoisted(() => {
 })
 
 // vitest.config 把 element-plus 深路径统一 alias 回 barrel（'element-plus'），
-// 深路径 vi.mock 会全部塌到同一模块 id 互相顶掉，必须按 ServerSsh.spec 的
+// 深路径 vi.mock 会全部落到同一模块 id 互相覆盖，必须按 ServerSsh.spec 的
 // 整包口径 mock。
 vi.mock('element-plus', () => ({
   ...elementComponents,

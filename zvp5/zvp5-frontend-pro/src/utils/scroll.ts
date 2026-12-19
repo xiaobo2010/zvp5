@@ -15,7 +15,7 @@ export function distanceFromBottom(metrics: ScrollMetrics): number {
  * 用户是否仍贴着底部。
  *
  * 轮询/刷新只在这个状态下自动滚动；上滑阅读时保持当前位置，由「回到最新」
- * 按钮接管。64px 的容差吸收不同滚轮步进与最后一行高度差。
+ * 按钮负责。64px 的容差用于容纳不同滚轮步进与最后一行高度差。
  */
 export function isNearBottom(
   metrics: ScrollMetrics,

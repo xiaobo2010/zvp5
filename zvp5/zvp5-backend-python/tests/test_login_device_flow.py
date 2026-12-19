@@ -1,14 +1,14 @@
-"""``/api/users/auth`` 三步闸 + ``/api/users/auth/device`` 的离线契约。
+"""``/api/users/auth`` 三步校验 + ``/api/users/auth/device`` 的离线契约。
 
 覆盖设计 §5 的状态机：
 
-1. 设备闸（密码校验前）→ 403 ``DEVICE_BANNED`` + ``X-Ban-*`` 头，**不封账号**；
-2. 凭据校验（打桩，不碰 RSA/bcrypt）；
-3. 主设备闸 → 403 ``DEVICE_NOT_PRIMARY`` + ``challenge``，不发 token、不封禁；
+1. 设备校验（密码校验前）→ 403 ``DEVICE_BANNED`` + ``X-Ban-*`` 头，**不封账号**；
+2. 凭据校验（使用测试桩，不访问 RSA/bcrypt）；
+3. 主设备校验 → 403 ``DEVICE_NOT_PRIMARY`` + ``challenge``，不发 token、不封禁；
 4. 临时密码登入 → 1 小时 token + ``tp`` claim + ``temp_session``；
 5. 临时会话的日志级别下限（contextvar）在请求内生效、请求间不残留。
 
-全部离线（仓储打桩），不连 Oracle。
+全部离线（仓储使用测试桩），不连 Oracle。
 """
 
 from __future__ import annotations
@@ -237,7 +237,7 @@ def env(monkeypatch) -> Env:
         "get_applogs_repo",
         lambda *a, **k: SimpleNamespace(insert=insert_log),
     )
-    # 凭据校验会解密 RSA 密文并查库：本文件只关心三道闸的编排。
+    # 凭据校验会解密 RSA 密文并查库：本文件只关心三步校验的编排。
     async def fake_validate(id, credential, type="long"):
         return "signed-token", False
 
@@ -275,7 +275,7 @@ def _login(client, xuehai_id: str = ""):
 
 
 # ---------------------------------------------------------------------------
-# 主设备闸
+# 主设备校验
 # ---------------------------------------------------------------------------
 
 
@@ -419,7 +419,7 @@ def test_multi_role_hits_exemption(client, env) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 设备闸（在密码校验之前）
+# 设备校验（在密码校验之前）
 # ---------------------------------------------------------------------------
 
 
@@ -484,7 +484,7 @@ def _device_login(client, challenge: str, code: str, xuehai_id: str = OTHER):
 
 
 def _issued_challenge(env, client) -> str:
-    """走一次异设备登录拿到 challenge（真实链路，不打桩内部函数）。"""
+    """走一次异设备登录拿到 challenge（真实链路，不对内部函数使用测试桩）。"""
     env.user["primary_xuehai_id"] = XUEHAI
     response = _login(client, OTHER)
     assert response.status_code == 403
@@ -609,7 +609,7 @@ def test_banned_device_cannot_redeem_temp_password(client, env) -> None:
 
 
 def test_banned_challenge_device_is_checked_without_header(client, env) -> None:
-    """老客户端不带 Xuehai-Id：设备闸退回挑战里绑定的设备号。"""
+    """老客户端不带 Xuehai-Id：设备校验退回挑战里绑定的设备号。"""
     _add_password(env)
     challenge = _issued_challenge(env, client)
     env.device_bans[OTHER] = {"until": None, "reason": "冒用身份"}

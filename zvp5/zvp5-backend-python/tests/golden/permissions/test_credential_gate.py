@@ -1,6 +1,6 @@
 """``util.permission.user.credential_change_forbidden`` 的离线单测。
 
-纯判定函数、不查库：直接喂 ``(actor_oid, target_per, target_oid)`` 三维矩阵，
+纯判定函数、不查库：直接传入 ``(actor_oid, target_per, target_oid)`` 三维矩阵，
 覆盖任务书规定的 F1 口径——本人放行；他人改 admin 级账号 → 拦；其余等级维持
 现状（放行）。不连数据库、不发 HTTP。
 """

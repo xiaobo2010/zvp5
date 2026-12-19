@@ -4,7 +4,7 @@
  *
  * 一句话规则：**只有管理员审核通过（approved）的提示词才会被执行**，
  * 而且用的是任务创建者自己的可用 Key 与本月额度。所以这一页必须把三件事
- * 摆在明面上：审核状态、执行结论（尤其是「为什么跳过」）、以及配额。
+ * 明确展示：审核状态、执行结论（尤其是「为什么跳过」）、以及配额。
  *
  * 与其它 AI 页保持同一套语言：卡片 + 表格 + 抽屉 + ElMessage 错误提示，
  * 窄屏把表格换成卡片，不另起一套样式。
@@ -110,17 +110,17 @@ const loadFailed = ref(false)
 
 /** admin 专用：按 owner oid 看某个人的任务；空 = 全部用户。 */
 const ownerFilter = ref('')
-/** 审核状态过滤：交给服务端（review_status），不在前端假装过滤。 */
+/** 审核状态过滤：交给服务端（review_status），不在前端做过滤。 */
 const reviewFilter = ref<ReviewFilter>('all')
 /** 已加载的条数；「加载更多」用它算 offset。 */
 const offset = ref(0)
-/** 还有下一页：当前页条数打满 limit 才算。 */
+/** 还有下一页：当前页条数达到 limit 上限才算。 */
 const hasMore = ref(false)
 
 /**
  * 管理端视图每页条数。
  *
- * 50 是「加载更多」按钮能一直有意义的上限：后端默认一页 200 条，一口气拉完
+ * 50 是「加载更多」按钮能一直有意义的上限：后端默认一页 200 条，一次拉完
  * 200 行再让人翻页没有意义。
  */
 const PAGE_LIMIT = 50
@@ -187,7 +187,7 @@ async function load() {
 }
 
 async function loadMore() {
-  // 刷新进行中时不许追加：两者的响应序号会互相顶掉，追加会把刚刷新的结果盖掉。
+  // 刷新进行中时不允许追加：两者的响应序号会互相覆盖，追加会覆盖刚刷新的结果。
   if (loadingMore.value || loading.value || !hasMore.value) {
     return
   }
@@ -957,7 +957,7 @@ onMounted(() => {
           </article>
         </div>
 
-        <!-- 管理端视图分页：本页打满 limit 才出现「加载更多」 -->
+        <!-- 管理端视图分页：本页达到 limit 上限才出现「加载更多」 -->
         <div v-if="hasMore" class="ai-schedule__more">
           <ElButton :loading="loadingMore" :disabled="loading" @click="loadMore">
             {{ t('ai.schedule.loadMore') }}

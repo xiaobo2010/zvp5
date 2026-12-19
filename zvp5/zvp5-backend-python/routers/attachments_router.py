@@ -24,6 +24,7 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
@@ -89,7 +90,7 @@ def _valid_temporary_token(token: str, request: Request) -> bool:
     """校验 5 分钟临时凭证：scope 正确、未过期、且与当前登录用户同一个人。
 
     同人校验的意义：临时凭证是「证明你本人刚输入过密码」的票据，如果允许
-    拿 A 的票据给 B 的 access token 解锁，闸门就形同虚设。
+    拿 A 的票据给 B 的 access token 解锁，校验就形同虚设。
     """
     payload = _decode_quietly(token)
     if payload is None:
@@ -116,7 +117,7 @@ def _valid_temporary_token(token: str, request: Request) -> bool:
 
 
 async def require_xuehai_unlock(request: Request) -> None:
-    """学海设备访问媒体库的门禁：无设备头放行，有设备头需要密码解锁。
+    """学海设备访问媒体库的校验：无设备头放行，有设备头需要密码解锁。
 
     放行条件（依次判断）：
     * 请求不带 ``Xuehai-Id``：非学海设备，行为和以前完全一致；
@@ -537,15 +538,15 @@ async def list_attachments(
         # Never trust the client param: gate `all` server-side (design §4 #4).
         if not _is_manager(user):
             raise HTTPException(status_code=403, detail="Permission denied")
-        # ``owner_oid`` 是审计过滤（不是越权入口）：只有过了 manager 闸才会被读。
+        # ``owner_oid`` 是审计过滤（不是越权入口）：只有通过 manager 校验才会被读取。
         owner: str | None = validate_object_id(owner_oid) if owner_oid else None
     else:
-        # scope=mine 一律锁死本人：``owner_oid`` 在这里被忽略，不做「顺手换个
+        # scope=mine 一律固定为本人：``owner_oid`` 在这里被忽略，不做「额外更换
         # owner」的隐式行为，否则同一个参数名会有两套语义。
         owner = user["id"]
 
     if purpose == "agent" and "admin" not in (user.get("per") or []):
-        # agent 图片不向学生会开放（包括「按用途筛出来」这条旁路）。
+        # agent 图片不向学生会开放（包括「按用途筛选」这条绕过路径）。
         raise HTTPException(status_code=403, detail="Permission denied")
     if ocr_status is not None and ocr_status not in OCR_STATUSES:
         raise HTTPException(status_code=400, detail="Invalid ocr_status")
@@ -579,15 +580,17 @@ async def list_attachments(
     oids = [str(row.get("_id") or "") for row in rows]
     with_ocr = await repo.file_oids_with_ocr(oids) if oids else set()
 
-    return {
-        "status": "ok",
-        "code": 200,
-        "data": [
-            _serialize_summary(row, has_ocr=str(row.get("_id") or "") in with_ocr)
-            for row in rows
-        ],
-        "metadata": {"size": total},
-    }
+    return JSONResponse(
+        {
+            "status": "ok",
+            "code": 200,
+            "data": [
+                _serialize_summary(row, has_ocr=str(row.get("_id") or "") in with_ocr)
+                for row in rows
+            ],
+            "metadata": {"size": total},
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +750,7 @@ async def get_attachment_audit(
 
     刻意不复用 ``GET /{oid}/ocr``：那个端点只回 ``lines``（前端画框用），也要
     求登录用户是 owner 或 manager；审核面需要完整文本 + 事件线，且必须是
-    manager 闸，权限与字段都不同，硬复用会把两边都拧歪。
+    manager 校验，权限与字段都不同，直接复用会导致职责混杂。
     """
     _require_manager(user)
     ensure_feature(user, "attachment.manage")

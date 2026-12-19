@@ -63,7 +63,7 @@ async def list_models(user=Depends(get_ai_client)):
     """
     request_id = uuid4().hex
     if not _has_ai_access(user):
-        # OpenAI 兼容面不能抛 detail：客户端只认 {"error": {...}}。
+        # OpenAI 兼容面不能返回 detail：客户端仅接受 {"error": {...}}。
         return _openai_error(
             403, "AI_FORBIDDEN", AI_FORBIDDEN_MESSAGE, request_id=request_id
         )
@@ -76,7 +76,7 @@ async def list_models(user=Depends(get_ai_client)):
     for entry, model, qualified in credentials.catalog_models(entries):
         owners.setdefault(qualified, str(entry.get("name") or ""))
         # 上下文窗口来自凭据里的模型级配置（R4）；没配就是 NULL——「不知道」
-        # 不能用一个猜出来的数字顶替。
+        # 不能用一个推断出的数字顶替。
         contexts.setdefault(qualified, (entry.get("model_contexts") or {}).get(model))
     return {
         "object": "list",
@@ -119,7 +119,7 @@ async def _read_chat_payload(
     """流式读 body 并解析成 dict；超限/非法时返回 OpenAI 错误体。
 
     ``Content-Length`` 只是**第一道**（能让 99% 的超大请求连读都不读）：它由客户端
-    自己声明，分块传输（chunked）时根本没有，撒谎也不会被校验——所以边读边累计
+    自己声明，分块传输（chunked）时根本没有，即使声明不实也不会被校验——所以边读边累计
     实际字节数，再比一次。
     """
     limit = ai_config.chat_max_body_bytes()
@@ -210,8 +210,8 @@ def _last_user_text(messages: object) -> str:
     """OpenAI ``messages`` 里最后一条 user 的纯文本。
 
     multimodal 数组只拼 ``text`` 段（图片没有用户文本可审）；找不到 user 消息时
-    返回空串，调用方据此跳过安全认证——判定一个空请求没有意义，而拒绝它会让
-    「只带 system 的合规调用」被误伤。
+    返回空串，调用方据此跳过安全认证——判定空请求没有意义，拒绝它则会
+    误伤「只带 system 的合规调用」。
     """
     if not isinstance(messages, list):
         return ""
@@ -272,14 +272,14 @@ async def _screen_chat_request(
 ) -> JSONResponse | None:
     """chat 面的内容审核：放行返回 ``None``，拒绝返回 OpenAI 错误体。
 
-    内容安全**只有一道判据**：``safety_guard.screen``——用当前会话的模型（``model``
-    即本次请求声明的模型，作为 ``model_hint``）在调上游之前判一次「是否属于平台
-    事务」，无关即拒绝并记违规/首档封号。规则词表不参与门禁（词表本体保留在
-    :mod:`services.ai.moderation` 备查）；过去的关键词层对所有角色生效，现在同一
-    口径交给 LLM 判定，不再有「正则与模型各判一半」的分裂。
+    内容安全**只有一类判据**：``safety_guard.screen``——使用当前会话的模型（``model``
+    即本次请求声明的模型，作为 ``model_hint``）在调用上游之前判定一次「是否属于平台
+    事务」，无关即拒绝并记录违规/首档封号。规则词表不参与拦截（词表本身保留在
+    :mod:`services.ai.moderation` 备查）；过去的关键词层对所有角色生效，现在统一
+    口径交给 LLM 判定，不再有「正则与模型各自判定一部分」的分裂。
 
-    位置固定在「角色/开关门禁之后、候选选择与频控/额度之前」：被拒请求不能花掉
-    上游调用，也不该占用用户或 API key 的分钟窗口。
+    位置固定在「角色/开关校验之后、候选选择与频控/额度之前」：被拒请求不能消耗
+    上游调用，也不应占用用户或 API key 的分钟窗口。
 
     判定跑不起来（无凭据/超时/上游失败/坏 JSON）时只拒绝本次回答、不写证据：
     对外同一个 403 + ``AI_SAFETY_REJECTED`` + 固定文案，攻击者无法按差异调参。
@@ -339,7 +339,7 @@ async def chat_completions(
     scene_roles = audit.roles_snapshot(user.get("per"))
 
     # 体积/结构上限必须在读 body 之前定下来：``Body(...)`` 的形式里 FastAPI 会先把
-    # 整个请求体读进内存再解析，一个 500MB 的 body 就是「一个请求打满单 worker 的
+    # 整个请求体读进内存再解析，一个 500MB 的 body 就是「单个请求占满单 worker 的
     # 内存」。这里改成自己流式读，边读边比上限。**不落审计**：这是解析前的拒绝，
     # 落审计等于给「拿垃圾 body 刷 413」开了个写库放大器。
     payload, limit_error = await _read_chat_payload(request, request_id)
@@ -351,8 +351,8 @@ async def chat_completions(
 
     # prompt 受控留存（AI_PROMPT_AUDIT）：只在这里挂一次，覆盖 chat 与
     # markdown-assistant 两种 Scene（OCR 没有 prompt，不涉及）。是否真的留、留
-    # 多少、怎么脱敏都由 services.ai.prompt_audit 决定，且它是旁路——任何失败
-    # 都不会改变本请求的返回。放在门禁之前是有意的：被拒的请求同样可能带着
+    # 多少、怎么脱敏都由 services.ai.prompt_audit 决定，且它属于独立辅助路径——任何失败
+    # 都不会改变本请求的返回。放在校验之前是有意为之：被拒的请求同样可能带着
     # 需要复核的正文（「这个人反复尝试问什么」本身就是治理信号）。
     audit_oid = await prompt_audit.capture(
         user=user,
@@ -395,7 +395,7 @@ async def chat_completions(
             503, "AI_DISABLED", "ai gateway is disabled", request_id=request_id
         )
 
-    # 灰区闸门：department 的「无关 + 破坏性」请求在选路/频控/额度之前挡掉。
+    # 灰区校验：department 的「无关 + 破坏性」请求在选路/频控/额度之前拦截。
     # 被拒时这里已经落过审计行（``_reject_http`` 写 status=rejected）。
     safety_error = await _screen_chat_request(
         user=user,
@@ -463,8 +463,8 @@ async def chat_completions(
     upstream_model = resolved.model
     candidates = route.candidates
 
-    # 分钟级频控：月额度防长期滥用，这一层防「一个用户在一分钟内把单 worker 打满」。
-    # 位置在配额预检之前、角色门禁之后——被门禁拒掉的请求不计数。
+    # 分钟级频控：月额度防止长期滥用，这一层防止「一个用户在一分钟内占满单 worker」。
+    # 位置在配额预检之前、角色校验之后——被校验拒绝的请求不计数。
     # 独立 API key 另有「每把 key」的维度（默认 60 次/分钟）：先查更细的那层，
     # 这样一把失控的客户端不会提前消耗同一个人的用户级窗口。
     try:
@@ -478,7 +478,7 @@ async def chat_completions(
         await rate_limit.check(user_oid, "chat")
     except rate_limit.RateLimitError as exc:
         # 被自家频控挡下也是「有一次调用没成」：落 rejected，http_status 记 429。
-        # 上游限流才是 busy —— 两者混起来会让「我们挡的」看起来像「上游挂了」。
+        # 上游限流才是 busy —— 两者混淆会让本地限流看起来像上游故障。
         await _reject_http(
             user_oid=user_oid,
             model=model,
@@ -518,7 +518,7 @@ async def chat_completions(
                 },
             )
 
-    # 上游只认裸模型名：``provider/model`` 是我们自己的命名空间，``provider``
+    # 上游仅接受裸模型名：``provider/model`` 是我们自己的命名空间，``provider``
     # 也只是网关选路字段。这里用浅拷贝改写，避免把内部字段发往上游。
     upstream_payload = {**payload, "model": upstream_model}
     upstream_payload.pop("provider", None)

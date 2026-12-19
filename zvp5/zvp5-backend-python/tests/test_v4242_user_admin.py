@@ -15,10 +15,10 @@
   ``db.repos.oracle.users.archive_and_delete_user`` 语句——替身把写入先落在
   staged 副本上、只在 ``commit()`` 时并回调用方持有的字典，因此「失败 ⇒ 未
   commit ⇒ 一行都没落库」可以直接断言；
-* 本机没有 aiosqlite，也没有生产库访问权限，所以这里不跑真 SQLite/Oracle
+* 本机没有 aiosqlite，也没有生产库访问权限，所以这里不运行真实 SQLite/Oracle
   （见报告「未决项」）。
 
-跑法：``.venv/bin/python -m pytest tests/test_v4242_user_admin.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_v4242_user_admin.py -q``
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def _params(stmt):
 def _valid_student_id(seat: int) -> str:
     """当前学年起点的「平台常见格式」学号，只用来给替身用户造互不冲突的编号。
 
-    学号格式闸已经移除（改学号端点与建号共用轻校验），这里保留这个形状只是让
+    学号格式校验已经移除（改学号端点与建号共用轻校验），这里保留这个形状只是让
     用例数据看起来像真的学号；唯一性仍是必须满足的条件。
     """
     now = datetime.now()
@@ -188,7 +188,7 @@ def test_admin_cannot_change_other_admin_roles(env):
 
 
 def test_admin_cannot_change_own_roles(env):
-    """自我提权 / 自我降级（自锁）都在同一条闸下被拒，且不落库、不写审计。"""
+    """自我提权 / 自我降级（自锁）都在同一条校验规则下被拒，且不落库、不写审计。"""
     for roles in (["admin"], ["student"], ["admin", "department"]):
         response = env.client.put(f"/api/v1/users/{SELF}/roles", json={"roles": roles})
         assert response.status_code == 403
@@ -240,7 +240,7 @@ def test_student_id_success_writes_audit(env):
 
 
 def test_student_id_unusual_format_is_accepted(env):
-    """学号格式闸已移除：非常规形状（非 8 位 / 2019 年段 / 含字母）都放行。
+    """学号格式校验已移除：非常规形状（非 8 位 / 2019 年段 / 含字母）都放行。
 
     班级内建号的编号规则由班级自定，改学号端点必须与建号口同口径——否则会
     「建得出来却改不回去」。
@@ -286,7 +286,7 @@ def test_student_id_too_long_is_400(env):
     assert response.json()["detail"] == "学号长度不能超过 32 个字符"
     assert env.repo.set_business_id_calls == []
 
-    # 边界：正好 32 字符是列宽上限，必须放行（否则等于把 33 的错算到 32 头上）。
+    # 边界：正好 32 字符是列宽上限，必须放行（否则等于把 33 字符的错误算到 32 字符上）。
     response = env.client.put(
         f"/api/v1/users/{OTHER}/student-id", json={"id": "b" * 32}
     )
@@ -455,7 +455,7 @@ class FakeSession:
         self.log.append((kind, table))
 
         if kind == "textclause":
-            # schema 漂移探测：仓库真实实现会先问 user_tables 有哪些子表。
+            # schema 不一致探测：仓库真实实现会先问 user_tables 有哪些子表。
             sql = str(stmt)
             if "USER_TABLES" not in sql.upper():
                 raise AssertionError(f"unexpected text statement: {sql}")
@@ -689,7 +689,7 @@ def test_delete_cascade_clears_ban_records_before_the_users_row(install_fake_ses
 
 
 def test_delete_cascade_skips_tables_missing_from_the_live_schema(install_fake_session):
-    """schema 漂移回归：线上缺表（实测缺 user_device_bindings）不能让删除整条挂掉。"""
+    """schema 不一致回归：线上缺表（实测缺 user_device_bindings）不能让删除操作整体失败。"""
     db = _fake_db()
     db.pop("user_device_bindings")
     session = install_fake_session(db=db)
@@ -705,7 +705,7 @@ def test_delete_cascade_skips_tables_missing_from_the_live_schema(install_fake_s
     payload = json.loads(db["user_trash"][0]["payload"])
     assert payload["skipped_tables"] == ["user_device_bindings"]
     assert "user_device_bindings" not in payload["related"]
-    # 其余子表照常归档，不被缺表连坐。
+    # 其余子表仍归档，不受缺表影响。
     assert payload["related"]["user_time"][0]["on_campus_raw"] == 8.5
     assert payload["related"]["activity_members"][0]["member_oid"] == OTHER
 
@@ -882,7 +882,7 @@ def test_gc_stops_at_max_batches(gc_env):
 
 
 def test_gc_failure_is_swallowed(gc_env, monkeypatch):
-    """坏库/瞬时错误不能把调度器带崩（与 retention 同一约定）。"""
+    """数据库故障/瞬时错误不能导致调度器崩溃（与 retention 同一约定）。"""
     gc_env([])
 
     async def boom(cutoff, batch_size):

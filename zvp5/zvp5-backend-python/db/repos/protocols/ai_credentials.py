@@ -116,7 +116,7 @@ class DuplicateOcrEngine(Exception):
     """``name`` 已存在（``ux_ai_ocr_engines_name`` → Oracle -1）。
 
     与 :class:`db.repos.oracle.ai_credentials.DuplicateCredential` 同形：带上
-    撞了的 ``name``，服务层才能把 409 写成「哪个名字重复了」而不是一句「冲突」。
+    冲突的 ``name``，服务层才能把 409 写成「哪个名字重复了」而不是一句「冲突」。
     放在协议文件里而不是 oracle 实现里，是因为调用方（服务层）不该为了捕获它而
     依赖具体后端。
     """
@@ -210,8 +210,8 @@ class AIOcrEnginesRepo(Protocol):
 class DuplicateApiKey(Exception):
     """``(user_oid, name)`` 或 ``token_hash`` 已存在（唯一索引 → Oracle -1）。
 
-    与 :class:`DuplicateOcrEngine` / ``DuplicateCredential`` 同形：带上撞了的
-    ``name``，服务层才能把 409 写成「哪个名字重复了」。名字撞与哈希撞用同一个
+    与 :class:`DuplicateOcrEngine` / ``DuplicateCredential`` 同形：带上冲突的
+    ``name``，服务层才能把 409 写成「哪个名字重复了」。名称冲突与哈希冲突用同一个
     异常：两者对调用方都是「这条记录已经有了」，区分它们只会泄露哈希的存在性。
     """
 

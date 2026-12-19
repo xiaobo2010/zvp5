@@ -2,19 +2,19 @@
 
 ``main.py`` 从 886 行的混合体拆成 ``app_setup`` / ``socket_events`` /
 ``scheduler`` / ``meta_routes`` / ``error_handlers``。拆分要求「对外行为与路由
-表逐条不变」，这里把三条最容易在后续重构里被无意破坏的性质钉住：
+表逐条不变」，这里固定三条在后续重构中最容易被无意破坏的性质：
 
 * 路由条数与关键顺序（``ai_quota_requests`` 必须先于 ``ai_router``；单数 →
-  复数重定向层已在 v1 收口时退役；``/api/version`` 是最后一条业务路由）；
+  复数重定向层已在 v1 统一清理时退役；``/api/version`` 是最后一条业务路由）；
 * 中间件栈顺序（418 / 503 / CORS / 耗时统计的组合行为全靠它）；
-* ``main`` 上的兼容名字（运维脚本与既有测试按 ``main.<name>`` 取实例/打桩）。
+* ``main`` 上的兼容名字（运维脚本与既有测试按 ``main.<name>`` 取实例或使用测试桩）。
 
 拆分前的路由 dump 是 262 条（含 V053 站内通知已读、Agent 实时事件路由与 V054
-Agent 警示已确认的 GET/POST）。逐条真相源是 ``tests/test_route_snapshot.py``；
-这里只钉总数：当前 225 条（262 → 删 mcp 10 条 / amalgamation 1 条 / 两条失效
-legacy 重定向，+2 条 agent ack；v1 收口时 users/groups 四份 router 合并为
-单文件、legacy_redirects 整模块退役，净减 18 条；2026-11-19 死端点清理再减
-12 条；2026-11-21 主题端点再 +4；2026-11-23 主题入口再 +1；服务器时间端点再 +1）。新增路由时把这里的数字一起改（并跑一次
+Agent 警示已确认的 GET/POST）。逐条事实来源是 ``tests/test_route_snapshot.py``；
+这里只固定总数：当前 225 条（262 → 删 mcp 10 条 / amalgamation 1 条 / 两条失效
+legacy 重定向，+2 条 agent ack；v1 统一清理时 users/groups 四份 router 合并为
+单文件、legacy_redirects 整模块退役，净减 18 条；2026-11-19 废弃端点清理再减
+12 条；2026-11-21 主题端点再 +4；2026-11-23 主题入口再 +1；服务器时间端点再 +1）。新增路由时把这里的数字一起改（并执行一次
 ``tests/test_api_metrics.py`` 之类的路由相关用例）。
 """
 
@@ -38,7 +38,7 @@ def test_middleware_stack_order_is_unchanged() -> None:
         for middleware in main.app.user_middleware
     ]
     assert names == [
-        "BaseHTTPMiddleware",  # shield_middleware（最外层：非 Mozilla UA 先吃 418）
+        "BaseHTTPMiddleware",  # shield_middleware（最外层：非 Mozilla UA 先返回 418）
         "BaseHTTPMiddleware",  # security_headers_middleware
         "BaseHTTPMiddleware",  # maintenance_middleware（503 会带基线安全头）
         "ApiMetricsMiddleware",  # 维护中间件内侧：503 不计入耗时统计
@@ -63,7 +63,7 @@ def test_meta_routes_sit_around_the_router_table() -> None:
     assert paths.index("/api/v1/users") < paths.index("/api/")
     assert paths.index("/api/") < paths.index("/api/version")
     assert paths[-1] == "/api/version"
-    # 单数 → 复数重定向层已退役：仓库里不再有这两条兜底路由。
+    # 单数 → 复数重定向层已退役：仓库里不再有这两条兼容路由。
     assert "/api/user/{path:path}" not in paths
     assert "/api/group/{path:path}" not in paths
 

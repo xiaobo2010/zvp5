@@ -1,20 +1,20 @@
 """A-H1：一轮的工具事件攒起来，与消息**同一个事务**落库。
 
 背景：ADB 上一次 ``commit`` 是 0.5~0.95s。原来每个工具事件都是自己的写事务，
-一个「3 轮 × 2 工具」的 run 就是 ~18 次提交，光等 commit 就把 run 拖成秒级。
-事件是审计旁路，没有「必须先于消息可见」的业务要求，所以：
+一个「3 轮 × 2 工具」的 run 就是 ~18 次提交，仅等待 commit 就会让 run 耗时达到秒级。
+事件属于审计辅助记录，没有「必须先于消息可见」的业务要求，所以：
 
 * 有 ``on_round``（会话路径）→ 本轮事件先进内存，轮收尾随 ``append_round`` 一起写；
-* 没有 ``on_round``（裸执行器）→ 保持**逐条即时写**，否则没人负责落库，审计会整段
+* 没有 ``on_round``（未配置 on_round 的执行器）→ 保持**逐条即时写**，否则无人负责落库，审计会整段
   消失；
 * ``proposed`` 行不进缓冲：它由 ``proposal.propose`` 立刻写（前端要拿 oid 轮询），
   而且必须单行可见；
 * 事件时间戳是**工具完成时**，不是轮收尾刷盘时——否则一轮里 5 个工具会被压成同一
   个瞬间；
 * 轮询快照（``run_cache``）仍然即时追加：亚秒级的时间线不受影响；
-* 事件写失败只 warning，消息与会话累加照旧提交（嵌套 savepoint 兜住）。
+* 事件写失败只 warning，消息与会话累加仍提交（由嵌套 savepoint 保证）。
 
-离线：上游 ``providers.chat_completion`` 脚本化，仓储全打桩。
+离线：上游 ``providers.chat_completion`` 脚本化，仓储全部使用测试桩。
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _entry() -> dict:
 
 
 class FakeEventsRepo:
-    """只实现本车道用到的三个写口（逐条 / 批量 / 作废）。"""
+    """只实现本测试用到的三个写接口（逐条 / 批量 / 作废）。"""
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
@@ -230,7 +230,7 @@ async def test_events_are_buffered_into_the_round_payload(monkeypatch, repos) ->
     # 会话路径：executor 一条事件都不写（落库是 on_round 的事）。
     assert events.rows == []
     assert events.inserts == 0
-    # 但事件照常出现在这一轮的载荷里，顺序 = 工具调用顺序。
+    # 但事件仍出现在这一轮的载荷里，顺序 = 工具调用顺序。
     buffered = rounds[0]["events"]
     assert [item["status"] for item in buffered] == ["executed", "executed"]
     assert [item["tool_name"] for item in buffered] == [
@@ -272,7 +272,7 @@ async def test_events_keep_the_tool_completion_timestamp(monkeypatch, repos) -> 
 
 @pytest.mark.asyncio
 async def test_without_on_round_events_are_written_immediately(monkeypatch, repos) -> None:
-    """裸执行器没有落库方：必须逐条即时写，审计不能因为少接一根线就消失。"""
+    """未配置 on_round 的执行器没有落库方：必须逐条即时写，审计不能因缺少该回调而消失。"""
     events = repos
     _two_tool_run(monkeypatch)
 
@@ -328,7 +328,7 @@ async def test_proposed_rows_never_enter_the_buffer(monkeypatch, repos) -> None:
 async def test_proposal_rows_stay_out_of_the_buffer_in_a_real_write_round(
     monkeypatch, repos
 ) -> None:
-    """真实写工具轮：提案行由 proposal.propose 立刻写，缓冲里只有旁路事件。"""
+    """真实写工具轮：提案行由 proposal.propose 立刻写，缓冲里只有附加审计事件。"""
     from services.agent import tools
 
     events = repos
@@ -542,7 +542,7 @@ async def test_event_failure_leaves_the_message_write_intact(
         events=[{"oid": "e1", "status": "executed", "created_at": CAPTURED_AT}],
     )
 
-    # 消息照常落库、照常提交：审计是旁路，不能决定业务数据可不可用。
+    # 消息仍正常落库、正常提交：审计属于附加记录，不能决定业务数据可不可用。
     assert [row["oid"] for row in inserted] == ["m1"]
     assert len(messages.batches) == 1
     assert session.commits == 1

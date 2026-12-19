@@ -31,7 +31,7 @@ beforeEach(() => {
   // 进程内缓存是模块级状态，不清理会让相邻用例互相命中。
   clearMemoryCache()
   resetUserInteractionCacheBypass()
-  // 在途合并的航班表同样是模块级状态。
+  // 在途合并表同样是模块级状态。
   clearFlights()
 })
 afterEach(() => { vi.unstubAllGlobals() })
@@ -51,7 +51,7 @@ const failingAdapter = (status: number, data: unknown): AxiosAdapter => async (c
 
 /**
  * jsdom 26 的 Blob 没有实现 text()/arrayBuffer()(真实浏览器均有;jsdom 的 Blob 只暴露了
- * slice),直接 new Blob([...]) 会让被测代码拿到不存在的方法而回落兜底。这里把全局 Blob
+ * slice),直接 new Blob([...]) 会让被测代码拿到不存在的方法而走回退分支。这里把全局 Blob
  * 换成 node:buffer 的规范实现,使被测代码走的是生产环境真实存在的 .text() 分支。
  */
 const useSpecCompliantBlob = () => vi.stubGlobal('Blob', NodeBlob)
@@ -143,7 +143,7 @@ it('keeps cache entries isolated per account', async () => {
   expect(keys).toHaveLength(2)
   expect(keys[0]).toContain('/v1/users/self')
   expect(keys[0]).not.toBe(keys[1])
-  // 键里只留 token 指纹，不能出现凭证原文。
+  // 键里只留 token 哈希值，不能出现凭证原文。
   expect(keys.join('|')).not.toContain('alice-session-token')
   expect(keys.join('|')).not.toContain('bob-session-token')
 })
@@ -484,8 +484,8 @@ it('ends the merged flight when the shared request throws a non-axios error', as
   ])
 
   expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
-  // 航班必须结束：跟随者换掉了 axios 自带 adapter（连带丢掉请求超时），
-  // 航班不结束跟随者就会一直挂着。
+  // 在途请求必须结束：跟随者换掉了 axios 自带 adapter（连带丢掉请求超时），
+  // 在途请求不结束，跟随者就会一直挂起。
   expect(pendingFlightCount()).toBe(0)
   expect(elMessageMock).toHaveBeenCalledTimes(1)
 })

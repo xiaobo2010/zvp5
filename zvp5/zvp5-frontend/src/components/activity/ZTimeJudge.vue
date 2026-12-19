@@ -61,7 +61,7 @@ const percentage = computed(() => {
 
 // 圆环交给 ElProgress 内置的 `stroke-dasharray 0.6s ease` 过渡：这里只在挂载后
 // 写一次真实值完成扫入，之后每次数据变化直接改 prop，由 EP 从当前进度平滑过渡。
-// 自己用 rAF 逐帧改 percentage 会让那条 CSS transition 每帧重启，圆环永远追不上。
+// 自己用 rAF 逐帧改 percentage 会让那条 CSS transition 每帧重启，圆环进度始终无法同步。
 // 数字计数器与 EP 的 0.6s 圆环同步收尾
 const REAL_TWEEN_DURATION = 600
 

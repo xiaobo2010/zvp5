@@ -11,7 +11,7 @@ import { formatTokens, relativeTimeParts } from './conversationSession'
 /**
  * 会话栏（桌面固定在左侧，移动端放进抽屉）。
  *
- * 这一层只负责「长得像列表」与「把意图抛出去」：重命名与删除的确认框
+ * 这一层只负责列表展示与事件派发：重命名与删除的确认框
  * 在父级（对话页）里处理，所以这里没有弹层，也不直接调接口。
  */
 
@@ -59,7 +59,7 @@ const viewOptions = computed<{ label: string; value: 'active' | 'archived' }[]>(
 
 /**
  * 会话/归档切换器：自绘滑块。
- * Element 的分段控件切换时会有一段时间的尺寸抖动，把整条会话栏的高度带跑；
+ * Element 的分段控件切换时会有一段时间的尺寸抖动，带动整条会话栏的高度变化；
  * 这里用一个绝对定位的滑块，按钮高度固定，切换时只移动滑块，布局不会变化。
  */
 const switchRef = ref<HTMLElement | null>(null)

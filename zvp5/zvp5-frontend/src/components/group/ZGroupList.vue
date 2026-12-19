@@ -77,7 +77,7 @@ async function refresh() {
   try {
     const res = await api.group.read_v2(page.value, perpage.value, search.value)
     groups.value = []
-    // 空响应也必须收掉 loading：提前 return 会留下永久转圈的表格
+    // 空响应也必须结束 loading：提前 return 会留下永久转圈的表格
     if (!res) return
     groups.value.push(...res.groups)
     total.value = res.size

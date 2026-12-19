@@ -1,13 +1,13 @@
 """A-H3：压缩的上游调用也要落在 run 的截止时间里。
 
 一次 run 有 wall-clock 上限（``AI_AGENT_RUN_TIMEOUT_SECONDS``），主循环的上游调用
-早就有 ``asyncio.wait_for`` 兜着，**压缩调用没有**：run 已经跑了 299 秒、轮收尾发现
-越了水位，压缩还能再花一整次跨洋往返，于是「超时」这件事对用户表现为「还要再等」。
+早就有 ``asyncio.wait_for`` 限制，**压缩调用没有**：run 已经运行 299 秒、轮收尾发现
+超过时限，压缩还能再执行一整次远程请求，于是「超时」对用户表现为「还要再等」。
 
-这里钉住四条：
+这里覆盖四条行为：
 
 * ``deadline`` 已经过期 → 压缩一次上游都不调，直接走既有的降级（硬截断）；
-* 压缩调用超时 → 先走既有的重试（换候选），仍失败才是降级；降级结果照旧是
+降级结果仍是
   ``degraded=True`` + 硬截断后的对话；
 * 手动压缩（``compact_messages``）没有 run 上下文 → 不传 ``deadline``，行为不变；
 * ``run`` → ``_maybe_compact`` → ``compact_history`` → ``_summarize_history`` 这根线
@@ -66,7 +66,7 @@ def _conversation(turns: int = 4) -> list[dict]:
 
 
 class _CallSpy:
-    """替换 ``executor._call_upstream``：记录调用次数，按剧本返回或抛错。"""
+    """替换 ``executor._call_upstream``：记录调用次数，按预设序列返回或抛错。"""
 
     def __init__(self, *, delay: float = 0.0, error: BaseException | None = None) -> None:
         self.calls: list[dict] = []
@@ -177,7 +177,7 @@ async def test_expired_deadline_skips_the_upstream_call_and_degrades(monkeypatch
 
 @pytest.mark.asyncio
 async def test_expired_deadline_still_attempts_both_candidates(monkeypatch) -> None:
-    """降级是**重试之后**的结论：两次尝试都过不了 deadline 闸，才截断。"""
+    """降级是**重试之后**的结论：两次尝试都过不了 deadline 限制，才截断。"""
     attempts: list[str] = []
     original = executor._summarize_history
 

@@ -7,8 +7,8 @@
   ``--workers 4`` 之后还以为限额没变；
 * ``cooldown_scope`` 缺失 → 把某个 worker 的熔断当成全局状态。
 
-``settings.AI_ROUTES`` 是死配置，已从响应里删掉：回显一个不生效的开关比不显示
-更糟。离线：凭据目录打桩，不连库、不出网。
+``settings.AI_ROUTES`` 是已废弃配置，已从响应里删掉：回显一个不生效的开关比不显示
+更糟。离线：凭据目录使用测试桩，不连库、不出网。
 """
 
 from __future__ import annotations

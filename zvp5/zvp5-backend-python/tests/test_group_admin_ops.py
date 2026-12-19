@@ -6,7 +6,7 @@
    指标删除失败时既不影响成员绑定也不提交；
 2. 群组列宽校验：``name`` 128 / ``description`` 1000 在 v1、v3 全部入口都是 400，
    NUL 字符同样 400（不静默截断）；
-3. v3 删班的凭据闸门：长会话 token 进不去（401），临时 token 才落到 204；
+3. v3 删班的凭据校验：长会话 token 进不去（401），临时 token 才落到 204；
 4. 分页/搜索下推：v1 ``/user`` 把 page/size 传下去、v2 ``/time`` 认 ``search`` 别名。
 """
 
@@ -218,7 +218,7 @@ def _install(monkeypatch, groups_repo=None, time_repo=None):
         )
     if time_repo is not None:
         monkeypatch.setattr(backends, "get_time_repo", lambda *a, **k: time_repo)
-    # 日志文案里的显示名走 users 仓储；离线用例统一打桩，避免连库。
+    # 日志文案里的显示名走 users 仓储；离线用例统一使用测试桩，避免连库。
     async def _display_name(oid):
         return oid
 
@@ -254,7 +254,7 @@ def test_v3_delete_is_gated_by_a_temporary_credential(monkeypatch):
     assert denied.status_code == 401
     assert repo.cascade_calls == []
 
-    # 临时 token 闸门本身仍然放行（依赖替身代表校验通过）。
+    # 临时 token 校验本身仍然放行（依赖替身代表校验通过）。
     app.dependency_overrides[compulsory_temporary_token] = lambda: ADMIN
     allowed = TestClient(app).delete(f"/api/v1/groups/{GROUP}")
     assert allowed.status_code == 204

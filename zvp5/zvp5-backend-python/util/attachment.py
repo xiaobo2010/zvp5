@@ -71,7 +71,6 @@ def image_concurrency() -> int:
 _image_semaphore = asyncio.Semaphore(image_concurrency())
 
 _ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP"}
-_MIME_BY_FORMAT = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 _EXT_BY_MIME = {
     "image/jpeg": "jpg",
     "image/png": "png",
@@ -81,7 +80,7 @@ _EXT_BY_MIME = {
 }
 
 # MP4/MOV 容器都用 ISO BMFF 的 ``ftyp`` 头；只接受常见视频 brand，
-# 把 HEIC/AVIF 这类同容器图片挡在视频分支之外。
+# 把 HEIC/AVIF 这类同容器图片排除在视频分支之外。
 _MP4_VIDEO_BRANDS = frozenset({
     b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6",
     b"mp41", b"mp42", b"avc1", b"M4V ", b"dash", b"msdh", b"msix",
@@ -128,8 +127,8 @@ _AES_KEY_PATH = platform_key.resolve_path() or platform_key.legacy_path()
 def _load_sign_secret(path: Path) -> bytes:
     """读平台密钥；缺失或为空即启动失败，绝不退化成可预测的密钥。
 
-    旧实现用相对 cwd 的 ``open("aes_key.txt")`` 并吞掉 ``OSError``：进程从别的
-    目录启动（systemd ``WorkingDirectory`` 漂移、pytest、cron）时密钥悄悄变成
+    旧实现用相对 cwd 的 ``open("aes_key.txt")`` 并捕获忽略 ``OSError``：进程从别的
+    目录启动（systemd ``WorkingDirectory`` 漂移、pytest、cron）时密钥静默变为
     ``b""``，于是 ``_SIGN_KEY = sha256(b"filesign")`` 人人可算，附件签名 URL 能被
     任意伪造。密钥与 ``rsa_*.pem`` 同层放在后端根，路径按 ``__file__`` 锚定，
     与 cwd 无关。空文件与缺失等价——空串同样推导出可预测的签名键。
@@ -383,7 +382,7 @@ def _today() -> str:
 
 
 def _prune_quota(today: str) -> None:
-    """按日切换时丢掉过期 key：只保留当天与前 1 天。"""
+    """按日切换时丢弃过期 key：只保留当天与前 1 天。"""
     global _quota_day
     if _quota_day == today:
         return
@@ -408,7 +407,7 @@ def effective_daily_limits(user_oid: str | None = None) -> tuple[int, int]:
     from services import settings_runtime
 
     files, total_bytes = settings_runtime.effective_daily_limits(user_oid)
-    # 注册表默认值就是下面两个常量；这里再兜一次「库/配置给出非法值」的情况。
+    # 注册表默认值就是下面两个常量；这里再作为后备处理「库/配置给出非法值」的情况。
     files = files if isinstance(files, int) and files >= 0 else DAILY_MAX_FILES
     total_bytes = (
         total_bytes

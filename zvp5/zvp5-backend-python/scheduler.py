@@ -180,7 +180,7 @@ async def startup_event():
     # 在线设置中心：每 5 秒把 SYSTEM_SETTINGS / USER_QUOTA_OVERRIDES 读进进程内
     # 快照。同步读取点（AI 配置视图、上下文窗口、上传配额）直接读内存，调用方
     # 签名不变；``PUT /api/system/settings`` 会立刻改写快照，本任务只负责把**别的
-    # worker** 的修改在 5 秒内带过来。读库失败由 refresh() 内部吞掉并回落默认值。
+    # worker** 的修改在 5 秒内同步过来。读库失败由 refresh() 内部捕获忽略并回退到默认值。
     scheduler.add_job(
         settings_runtime.refresh,
         "interval",
@@ -192,7 +192,7 @@ async def startup_event():
     )
 
     # 角色功能开关与额度（V043）：每 5 秒把 ROLE_FEATURES / ROLE_QUOTAS 读进快照。
-    # 功能闸（util.permission.features.has_feature）与额度预检都是同步判定，不刷
+    # 功能校验（util.permission.features.has_feature）与额度预检都是同步判定，不刷
     # 就会一直按代码默认值判；管理页保存后也只对处理该请求的 worker 生效。
     scheduler.add_job(
         role_policy.refresh,
@@ -214,7 +214,7 @@ async def startup_event():
     except Exception:  # noqa: BLE001 - 启动阶段的库不可用由 health 报告
         _logger.exception("ai run queue startup recovery failed")
 
-    # run 心跳 watchdog：心跳早于 AI_RUN_STALE_SECONDS 的 running 判僵尸并掐掉
+    # run 心跳 watchdog：心跳早于 AI_RUN_STALE_SECONDS 的 running 判定为失联并终止
     # 对应协程（阈值下限 max(360, run_timeout+60)，见 run_queue.stale_seconds）。
     scheduler.add_job(
         run_queue.watchdog_tick,

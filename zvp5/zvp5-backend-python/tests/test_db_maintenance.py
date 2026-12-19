@@ -21,8 +21,8 @@ from sqlalchemy.exc import DatabaseError
 from db import cache
 from services import db_maintenance
 
-# 用「此刻」而不是写死的日期：stats_stale 的阈值是 30 天，写死就会随时间
-# 自然腐坏（USERS/BIG_NO_INDEX 从“新鲜”变成“过期”），与代码无关地让 CI 变红。
+# 使用「此刻」而不是固定日期：stats_stale 的阈值是 30 天，固定日期会随时间
+# 自然过期（USERS/BIG_NO_INDEX 从“新鲜”变成“过期”），与代码无关地导致 CI 失败。
 NOW = datetime.now().replace(microsecond=0)
 
 TABLES_ROWS = [
@@ -540,7 +540,7 @@ async def test_warm_cache_refreshes_snapshots_after_flush(monkeypatch, audit_row
 
 @pytest.mark.asyncio
 async def test_refresh_snapshots_always_forces_reload(monkeypatch):
-    """版本闸在版本号没变时会跳过；显式刷新必须 force=True 才真的回源。"""
+    """版本校验在版本号没变时会跳过；显式刷新必须 force=True 才真的回源。"""
     calls: list[tuple[str, bool | None]] = []
 
     async def fake_refresh(*, force: bool = False):

@@ -12,7 +12,7 @@ import { primaryDeviceErrorMessage, primaryDeviceGateMode } from './primaryDevic
 /**
  * 存量用户的主设备强制门。
  *
- * 后端对未绑定用户登录是 fail-open 放行（锁死等于全站不可用），强制绑定只能由
+ * 后端对未绑定用户登录是 fail-open 放行（强制拦截会导致全站不可用），强制绑定只能由
  * 前端补上：登录后读一次设备状态，未绑定就弹一个不可关闭的窗，本机是学海设备
  * 就直接绑定，否则只能退出登录换设备。
  *

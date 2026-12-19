@@ -31,8 +31,8 @@ const router = useRouter()
 const userStore = useUserStore()
 const { t } = useI18n()
 
-// 角色可能比页面晚一拍就绪（持久化恢复 / 登录后补权限）：用 computed 让管理员
-// 分区跟着权限出现，而不是在 setup 时拍一张快照就再也不更新。
+// 角色可能比页面稍晚就绪（持久化恢复 / 登录后补权限）：用 computed 让管理员
+// 分区随权限出现，而不是在 setup 时保存一份快照后不再更新。
 const isAdmin = computed(() => userStore.position.includes('admin'))
 const canUseAi = computed(
   () => isAdmin.value || userStore.position.includes('department')

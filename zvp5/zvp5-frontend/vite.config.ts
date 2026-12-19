@@ -5,7 +5,6 @@ import { createRequire } from 'node:module'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
-// import basicSsl from '@vitejs/plugin-basic-ssl'
 import UnoCSS from 'unocss/vite'
 import legacy from '@vitejs/plugin-legacy'
 import vueDevtools from 'vite-plugin-vue-devtools'
@@ -109,10 +108,6 @@ function traceElementPlusBarrel(): Plugin {
       return null
     }
   }
-}
-
-function kebabCase(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 }
 
 /**
@@ -242,7 +237,6 @@ export const viteBaseConfig = {
       ],
       polyfills: ['es.promise', 'es.symbol', 'es.string.replace-all']
     }),
-    // basicSsl(),
     UnoCSS(),
     vueDevtools(),
     // CSP 整改：必须注册在 pwa 之前——closeBundle 按数组顺序执行，先搬移

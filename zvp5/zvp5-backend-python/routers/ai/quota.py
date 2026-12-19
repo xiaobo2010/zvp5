@@ -45,7 +45,7 @@ async def _target_roles(oid: str) -> list[str] | None:
     """取目标用户的 ``roles``（只读窄投影，不搬 ``past``/``eligibility`` 两个 CLOB）。
 
     查不到用户回 ``None``：管理端此时展示全局默认额度，并由 ``source`` 标明
-    ``global_default``。用空列表假装「这个人没有角色」也能得到同样的数值，但
+    ``global_default``。用空列表表示为「这个人没有角色」也能得到同样的数值，但
     ``None`` 让「用户不存在」与「角色为空」在服务层保持可区分，便于以后细分口径。
     """
     row = await backends.get_users_repo().get_for_auth(oid)
@@ -105,12 +105,12 @@ async def my_quota_usage(
     """本人某个自然月的用量统计：总数 + 按 provider / model 分解。
 
     **只统计自己**：没有 ``user_oid`` 入参，条件里写死 ``user["id"]``。admin 想看
-    别人的用量走 ``/api/ai/logs``（那条是审计面，带门禁与脱敏口径），这里是用户
+    别人的用量走 ``/api/ai/logs``（那条是审计面，带权限校验与脱敏口径），这里是用户
     自助面——两张报表的服务对象不同，就不该共用一个参数。
 
     注册顺序有要求：本路由必须排在 ``/quota/{user_oid}``（admin 视角）**之前**，
     否则 ``GET /api/ai/quota/usage`` 会被动态段先匹配，``user_oid="usage"`` 再
-    撞上 oid 形状校验变成 422/400。
+    触发 oid 形状校验变成 422/400。
 
     口径（与 ``ai_call_logs`` 的列语义一一对应）：
 

@@ -17,16 +17,16 @@
   **自检隔离生效**（``_db_path()`` 必须落在临时目录），绝不碰生产的
   ``system_state.db``；用例前后 ``invalidate_cache()``，避免进程内 TTL 缓存
   跨用例串味。
-* **盾牌 UA 陷阱**：``main.shield_middleware`` 要求 UA 含 ``Mozilla``，否则
-  418。任何 HTTP 冒烟都必须带 Mozilla UA，否则会把 418 误判成失败 —— 用例
-  ``test_non_mozilla_ua_is_rejected_by_shield_before_guard`` 专门钉住这一点。
+* **shield UA 限制**：``main.shield_middleware`` 要求 UA 含 ``Mozilla``，否则
+  418。任何 HTTP 冒烟测试都必须带 Mozilla UA，否则会把 418 误判成失败 —— 用例
+  ``test_non_mozilla_ua_is_rejected_by_shield_before_guard`` 专门覆盖这一点。
 * **TTL 缓存陷阱**：准入层走 ``is_enabled_fresh()`` 绕过 ~2s 缓存。用例
   ``test_guard_bypasses_ttl_cache_when_state_flips_out_of_band`` 证明「缓存仍是
   旧值时握手已被拒」。
 
 离线机制：用 ``TestClient`` 在进程内直接打 ASGI，socket.io 走手写 Engine.IO
-长轮询帧，因此「已建立的连接」就是一个 sid，不用起端口、不连真 ADB / Mongo。
-只为「非被测」的外围打桩（当前用户 dependency、system_admin 的查库复核、显示
+长轮询帧，因此「已建立的连接」就是一个 sid，无需启动端口、不连真 ADB / Mongo。
+只为「非被测」的外围使用测试桩（当前用户 dependency、system_admin 的查库复核、显示
 名查询、日志注入）；被测路径全是真实的：状态层、维护中间件、socket 准入中间
 件、connect 处理器与 ``disconnect_all_clients``。
 
@@ -61,7 +61,7 @@ from routers import system_router  # noqa: E402
 from typings.log import inject_log  # noqa: E402
 from util.object_id import get_current_user  # noqa: E402
 
-# 盾牌中间件要求 UA 含 Mozilla，否则 418 —— 所有请求都带，别把 418 误判成失败。
+# shield 中间件要求 UA 含 Mozilla，否则 418 —— 所有请求都带，别把 418 误判成失败。
 MOZ = {"User-Agent": "Mozilla/5.0 (regression harness)"}
 ADMIN_OID = "64b7f0c2e1a3b4c5d6e7f801"
 
@@ -73,7 +73,7 @@ DISABLE_URL = "/api/system/maintenance/disable"
 
 
 class _FakeLog:
-    """替身日志：不落库，只吞掉 with_text / insert_log 调用。"""
+    """替身日志：不落库，仅忽略 with_text / insert_log 写入。"""
 
     def with_text(self, *args, **kwargs):
         return self
@@ -107,7 +107,7 @@ async def _accept_any_token(token, scope, exception=True, request=None) -> dict:
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch) -> TestClient:
-    """隔离状态库 + 打桩外围 + 返回进程内 TestClient（不进 lifespan）。"""
+    """隔离状态库 + 使用测试桩外围 + 返回进程内 TestClient（不进 lifespan）。"""
     state_db = tmp_path / "system_state.db"
     monkeypatch.setenv("ZVP5_SYSTEM_DB", str(state_db))
     system_state.invalidate_cache()
@@ -124,7 +124,7 @@ def client(tmp_path, monkeypatch) -> TestClient:
     monkeypatch.setattr(system_router, "get_user_permissions", _fake_permissions)
     monkeypatch.setattr(system_router, "get_user_display_name", _fake_display_name)
 
-    # 不进入 context manager ⇒ 不跑 lifespan ⇒ 不连 ADB / Mongo。
+    # 不进入 context manager ⇒ 不执行 lifespan ⇒ 不连 ADB / Mongo。
     test_client = TestClient(main.app)
     yield test_client
     test_client.close()
@@ -140,7 +140,7 @@ def namespace_connect(client: TestClient, sid: str):
     """发 socket.io CONNECT(40) 并取回 CONNECT ack。
 
     匿名连接已被 ``connect`` 拒绝，所以这里显式带 ``auth.token``；本文件的
-    ``_authenticate`` 打桩为「任何 token 即管理员」，被测的是维护模式行为。
+    ``_authenticate`` 替换为「任何 token 即管理员」，被测的是维护模式行为。
     """
     post = client.post(
         f"{POLLING_URL}&sid={sid}",
@@ -266,7 +266,7 @@ def test_guard_bypasses_ttl_cache_when_state_flips_out_of_band(
     assert system_state.is_enabled() is False  # 带缓存读仍是陈旧的 False
     assert system_state.is_enabled_fresh() is True  # 绕缓存读到新值
 
-    rejected = handshake(client)  # 准入层用 fresh ⇒ 不吃缓存
+    rejected = handshake(client)  # 准入层使用 fresh 版本 ⇒ 不读取缓存
     assert rejected.status_code == 503
     assert rejected.json()["maintenance"] is True
 
@@ -274,7 +274,7 @@ def test_guard_bypasses_ttl_cache_when_state_flips_out_of_band(
 def test_non_mozilla_ua_is_rejected_by_shield_before_guard(
     client: TestClient,
 ) -> None:
-    """盾牌 UA 陷阱：无 Mozilla UA 的握手被外层盾牌 418，而非 socket 守卫 503。"""
+    """shield UA 限制：无 Mozilla UA 的握手由外层 shield 返回 418，而非 socket 准入校验的 503。"""
     enable(client)
 
     no_ua = handshake(client, headers={})  # httpx 默认 UA 不含 Mozilla

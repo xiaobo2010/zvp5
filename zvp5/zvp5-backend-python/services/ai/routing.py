@@ -1,10 +1,10 @@
-"""供应商路由、熔断与全局并发闸门。
+"""供应商路由、熔断与全局并发限制。
 
 **熔断状态的位置**：``settings.REDIS_URI`` 配置了就写 Redis（``db.state`` 的
 KV 原语），此时「失败 3 次熔断 60 秒」是全局事实 —— 多 worker / 多机部署下各
 进程看到同一份冷却表。Redis 未配置、或任一原语失败（连接断了 / 超时）时回退到
 进程内的两个 dict，语义与改造前完全一致：单 worker 下就是全局状态，多 worker
-且无 Redis 时各算各的，最坏结果是多打几次失败的上游，不会放大成雪崩。
+且无 Redis 时各自计算，最坏结果是多向上游发起几次失败请求，不会放大成级联故障。
 
 键约定（``route:`` 前缀）：
 
@@ -92,7 +92,7 @@ async def mark_failure(key: str) -> None:
 async def _in_cooldown(key: str) -> bool:
     """冷却中返回 True。
 
-    Redis 说「有冷却」就是有；说「没有」时还要再看一眼本地表 —— ``kv_ttl`` 对
+    Redis 说「有冷却」就是有；说「没有」时还需查询本地表 —— ``kv_ttl`` 对
     「键不存在」和「Redis 不可用」都回 0，分不开。本地表在 Redis 健康时是空的，
     多这一次判断不会误熔。
     """
@@ -160,9 +160,9 @@ def _local_cooldown_state() -> dict[str, float]:
 
 
 def reset_state() -> None:
-    """仅供测试：清熔断状态与并发闸门。
+    """仅供测试：清熔断状态与并发限制。
 
-    闸门也要清：``asyncio.Semaphore`` 的等待者 future 会绑在创建/首次等待时的
+    限制状态也要清：``asyncio.Semaphore`` 的等待者 future 会绑在创建/首次等待时的
     event loop 上，``pytest-asyncio`` 每个用例一个新 loop，留着旧的会拿到已关闭
     loop 的 future。
 
@@ -367,34 +367,13 @@ async def select_route_from_entries(
     )
 
 
-async def select_route(
-    user_oid: str,
-    model: object,
-    *,
-    forced: str | None = None,
-    allow_default: bool = False,
-    lock_qualified: bool = False,
-    max_attempts: int = 2,
-) -> SelectedRoute:
-    """加载用户可见目录并完成选路。"""
-    entries = await credentials.catalog(user_oid)
-    return await select_route_from_entries(
-        entries,
-        model,
-        forced=forced,
-        allow_default=allow_default,
-        lock_qualified=lock_qualified,
-        max_attempts=max_attempts,
-    )
-
-
 def _get_semaphore() -> asyncio.Semaphore:
-    """按 (size, loop) 复用并发闸门。
+    """按 (size, loop) 复用并发限制。
 
     为什么要认 loop：``Semaphore`` 的等待者 future 绑在等待它的 event loop 上，
     跨 loop 复用一个已经用过的信号量，会把 future 交给一个已关闭/不属于当前
     loop 的对象。进程内正常只有一个 loop（uvicorn 单 worker），但测试每个用例
-    一个新 loop、未来也可能出现多 loop 宿主——loop 变了就当缓存失效重建。
+    一个新 loop、未来也可能出现多 loop 运行环境——loop 变了就当缓存失效重建。
     """
     global _semaphore, _semaphore_size, _semaphore_loop
     size = config.max_concurrency()
@@ -408,7 +387,7 @@ def _get_semaphore() -> asyncio.Semaphore:
 
 @asynccontextmanager
 async def slot():
-    """全局并发闸门：等 2s 拿不到就快速失败，别把请求堆在事件循环里。"""
+    """全局并发限制：等待 2s 未获取到就快速失败，避免请求堆积在事件循环中。"""
     semaphore = _get_semaphore()
     try:
         await asyncio.wait_for(semaphore.acquire(), SLOT_TIMEOUT_SECONDS)

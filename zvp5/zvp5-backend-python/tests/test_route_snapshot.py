@@ -1,6 +1,6 @@
 """路由表冻结快照（router 拆分/重构的回归护栏）。
 
-本文件把 ``main.app`` 的路由表逐条写死：路径 + 排序后的 HTTP 方法。
+本文件把 ``main.app`` 的路由表逐条固定：路径 + 排序后的 HTTP 方法。
 任何 router 拆分、include_router 顺序调整、prefix 变更都必须让这张表
 逐条不变 —— 一旦增删或方法变化，本用例失败并列出差异项。
 
@@ -21,8 +21,8 @@ import main
 from tests.route_utils import iter_leaf_routes
 
 # 展开 FastAPI 的 included-router 容器后，224 个叶子路由 = 222 条带 methods 的
-# 路由（included-router 的条目经 ``_EffectiveRouteContext`` 包装 + main 自挂的
-# 裸 ``APIRoute``）+ 1 个 socket.io Mount + 1 个 WebSocket 路由。
+# 路由（included-router 的条目经 ``_EffectiveRouteContext`` 包装 + main 自行注册的
+# 未包装的 ``APIRoute``）+ 1 个 socket.io Mount + 1 个 WebSocket 路由。
 # 文档路由不计入：``docs_url`` / ``openapi_url`` 都是 None（见
 # tests/test_cert_endpoint.py）。
 TOTAL_ROUTE_OBJECTS = 225
@@ -295,7 +295,7 @@ def test_route_table_matches_frozen_snapshot():
         ],
     ]
     if not added and not removed:
-        # 集合相同，只有排序不同：多半是比较函数被改坏了。
+        # 集合相同，只有排序不同：多半是比较函数被改错了。
         for index, (got, want) in enumerate(zip(runtime, FROZEN_ROUTES)):
             if got != want:
                 lines.append(f"首个顺序差异 at {index}: {got} != {want}")

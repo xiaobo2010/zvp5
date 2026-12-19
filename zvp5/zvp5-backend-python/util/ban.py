@@ -1,10 +1,10 @@
 """封禁状态的唯一判定口径 + 对外错误契约。
 
-**为什么不能只看 ``banned``**：``USERS.BANNED`` 是「有没有被落下封禁」的闸门，
-而不是「此刻是否处于封禁中」。到期封禁没有后台任务去把它翻回 0（翻页任务在
+**为什么不能只看 ``banned``**：``USERS.BANNED`` 是「是否被写入过封禁」的标志，
+而不是「此刻是否处于封禁中」。到期封禁没有后台任务去把它改回 0（翻页任务在
 多 worker 下必然漏/重），所以 ``banned=1`` + ``ban_until`` 已过期是**正常
-存量状态**。任何判定都必须走 :func:`ban_is_active`，只读 ``banned`` 会把已经
-刑满的用户永久锁在门外。
+存量状态**。任何判定都必须走 :func:`ban_is_active`，只读 ``banned`` 会让封禁
+已到期的用户永久无法登录。
 
 对外契约：403 + ``detail="USER_BANNED"``，原因与到期时间放在响应头
 （``X-Ban-Reason`` / ``X-Ban-Until``）里。``detail`` 是机器可读标记，前端不得
@@ -21,13 +21,13 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 
-# 封禁原因缺失时的兜底文案：老数据（V013 之前的封禁）没有原因列，
+# 封禁原因缺失时的默认文案：旧数据（V013 之前的封禁）没有原因列，
 # 不能让前端展示空白警告。
 DEFAULT_BAN_REASON = "违反平台使用规定"
 
 # 审核分类 code → 中文名。写入侧与读侧共用同一份映射：写侧据此生成原因，
 # 读侧据此翻译历史数据里残留的英文 code。未登记的 code 原样返回（见
-# :func:`humanize_ban_reason`）——宁可露出一个陌生 code，也不要把原因吞成空白。
+# :func:`humanize_ban_reason`）——宁可显示一个陌生 code，也不要把原因变成空白。
 CATEGORY_LABELS: dict[str, str] = {
     "sexual": "色情内容",
     "violence": "暴力伤害",
@@ -48,7 +48,7 @@ _FALLBACK_HEADLINE = "AI 安全认证命中违规内容"
 
 # 不能用 ``json.loads`` 解历史原因：写入侧曾把 ``json.dumps(evidence)`` 截到
 # 120 字再拼进原因，库里大量是**半截非法 JSON**，``json.loads`` 会直接抛异常
-# 而丢掉整条原因。所以按字段名做正则提取，允许缺右引号/缺右括号。
+# 而丢弃整条原因。所以按字段名做正则提取，允许缺右引号/缺右括号。
 _RULE_RE = re.compile(r'"rule"\s*:\s*"([^"]*)"?')
 _INPUT_RE = re.compile(r'"input"\s*:\s*"([^"]{0,%d})' % REASON_EXCERPT_CHARS)
 # 证据 JSON 的两个键名：判据是「这段看起来像 JSON 且带证据键」，避免把用户
@@ -60,7 +60,7 @@ BAN_UNTIL_HEADER = "X-Ban-Until"
 
 
 def _as_until(value) -> datetime | None:
-    """``ban_until`` 只认 datetime；其它（缺失/NULL）一律视为永久。"""
+    """``ban_until`` 仅接受 datetime；其它（缺失/NULL）一律视为永久。"""
     return value if isinstance(value, datetime) else None
 
 
@@ -152,7 +152,7 @@ def _json_fragment_bounds(text: str) -> tuple[int, int] | None:
     start = min(starts)
     end = max(text.rfind("}"), text.rfind("]")) + 1
     if end <= start:
-        # 半截 JSON：从起始符一直吃到字符串末尾。
+        # 不完整 JSON：从起始符一直截取到字符串末尾。
         end = len(text)
     if not any(key in text[start:end] for key in _EVIDENCE_KEYS):
         return None
@@ -160,7 +160,7 @@ def _json_fragment_bounds(text: str) -> tuple[int, int] | None:
 
 
 def humanize_ban_reason(text) -> str:
-    """把历史封禁原因里的证据 JSON 翻成可读中文。
+    """把历史封禁原因里的证据 JSON 转换为可读中文。
 
     三种形态都要能处理：
 
@@ -168,7 +168,7 @@ def humanize_ban_reason(text) -> str:
     * 整段是被 120 字截断的非法 JSON（缺右引号/右括号）——这条是主力路径；
     * JSON 片段夹在中文里：``详情：{"rule": ...}``，只替换片段，前后中文保留。
 
-    非 JSON 文本原样返回；空值返回 ``""``，由调用方决定兜底文案（403 头要的是
+    非 JSON 文本原样返回；空值返回 ``""``，由调用方决定默认文案（403 头要的是
     :data:`DEFAULT_BAN_REASON`，列表接口要的是「没有原因」）。
     """
     if text is None:
@@ -210,7 +210,7 @@ def ban_headers(doc: dict | None) -> dict[str, str]:
     """403 响应头：原因（URL 编码，UTF-8）与到期 epoch 秒。
 
     原因必须 ``quote(..., safe="")``：HTTP 头是 latin-1，中文原样写入会直接
-    在 ASGI 层炸掉；百分号编码后前端 ``decodeURIComponent`` 即可还原。
+    在 ASGI 层抛出异常；百分号编码后前端 ``decodeURIComponent`` 即可还原。
     永久封禁时 ``X-Ban-Until`` 是空串——空值比「缺头」更利于前端统一判断
     （``Number(value)`` 的 NaN 也能识别，但不能靠 key 是否存在区分）。
     """

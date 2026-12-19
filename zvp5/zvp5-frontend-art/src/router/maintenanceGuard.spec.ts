@@ -47,7 +47,7 @@ it('always allows /user/login while maintenance is enabled (admin entry point)',
   mockStatus(true)
   useUserStore().position = ['student']
 
-  // 维护页「管理员入口」依赖这个放行:登录页是管理员唯一入口,不能被兜回维护页
+  // 维护页「管理员入口」依赖这个放行:登录页是管理员唯一入口,不能被回退到维护页
   await expect(maintenanceGuard({ path: '/user/login' })).resolves.toBe(true)
 })
 

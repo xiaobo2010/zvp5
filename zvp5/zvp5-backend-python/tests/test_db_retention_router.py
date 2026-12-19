@@ -190,7 +190,7 @@ def _no_append_only_purge(monkeypatch):
 def _no_scene_conversation_purge(monkeypatch):
     """只读场景会话（终端 / 文件编辑）的清理走真实会话仓储：本文件不验证它，
     统一桩成「0 条」，让编排仍走完同一段路径（场景窗口由
-    ``tests/test_ai_scene_conversations.py`` 单独钉住）。"""
+    ``tests/test_ai_scene_conversations.py`` 单独覆盖）。"""
 
     async def _none(now=None):
         return {"cutoff": "", "deleted": 0, "scanned": 0, "remaining": 0}
@@ -399,7 +399,7 @@ def test_preview_deletes_nothing(client, repos):
 
 
 def test_preview_ai_count_failure_degrades_to_null(client, repos, caplog):
-    """AI 表查不了只降级成 ``deletable: null``（只读诊断不能整页挂）。"""
+    """AI 表查不了只降级成 ``deletable: null``（只读诊断不能让整页失败）。"""
     http, _ = client
     logs, tasks, ai = repos
     logs.deletable = 7
@@ -429,7 +429,7 @@ def test_run_starts_a_background_job_and_audits_the_actor(client, repos, monkeyp
     """POST /retention/run 立刻给作业句柄；结果通过进度端点取（不再同步返回）。"""
     http, _ = client
     logs, tasks, ai = repos
-    logs.delay = 0.2  # 响应返回时作业仍在跑
+    logs.delay = 0.2  # 响应返回时作业仍在执行
     logs.rowcounts = [3]  # one short batch
     tasks.rowcounts = [0]  # nothing expired
 
@@ -548,7 +548,7 @@ def test_run_failure_is_surfaced_in_progress_without_internal_details(client, re
     assert terminal["result"] is None
     assert terminal["maintenance"]["enabled"] is False
     assert system_state.get_state()["enabled"] is False
-    # 只有发起行；没跑成功就没有结果审计行。
+    # 只有发起行；未执行成功就没有结果审计行。
     assert len(logs.inserted) == 1
     assert "启动" in logs.inserted[0]["data"]
 

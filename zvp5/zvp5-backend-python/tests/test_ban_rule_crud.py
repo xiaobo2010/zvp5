@@ -2,14 +2,14 @@
 
 为什么单独一个文件：规则的写路径是**管理端唯一能扩大封禁口径**的入口，写错
 一个字段（漏 ``trigger``、两列时间不同源、删了内置规则）都不会报错，只会在
-几天后表现成「策略突然不生效」。这里把四件事钉住：
+几天后表现为「策略突然不生效」。这里固定四件事：
 
 * ``insert`` 返回 24 位 hex ``oid``，``created_at`` 与 ``updated_at`` 同源；
 * ``delete_by_code`` 返回 rowcount（``0`` ⇒ 规则不存在，调用方转 404）；
 * ``get_by_trigger`` 只按 trigger 过滤（求值入口的唯一键）；
 * ``update_by_code`` 能改名，且不会把没传的列写成 NULL。
 
-DDL 侧钉住 V016 的补齐动作与「旧的多设备规则不再被种子塞回来」。
+DDL 侧固定 V016 的补齐动作与「旧的多设备规则不再被种子数据写回」。
 
 全部离线：会话是假对象，语句只编译不执行。
 """
@@ -47,7 +47,7 @@ def _sql(stmt) -> str:
 
 
 class _RowProxy:
-    """模拟 SQLAlchemy ``Row``：实现只吃 ``row._mapping``。"""
+    """模拟 SQLAlchemy ``Row``：实现只使用 ``row._mapping``。"""
 
     def __init__(self, mapping: dict | None) -> None:
         self._mapping = mapping
@@ -204,7 +204,7 @@ def test_get_by_trigger_filters_on_the_trigger_column():
     sql = _sql(session.statements[0])
     assert "WHERE ban_rules.trigger_code = 'foreign_device_login'" in sql
     # 谓词只能落在 trigger 上：求值入口不能退化成「按 code 找」，
-    # 否则管理员一改名，入口就失联了
+    # 否则管理员改名后入口就无法匹配
     assert "WHERE" in sql
     assert sql.split("WHERE", 1)[1].strip().startswith("ban_rules.trigger_code =")
 
@@ -258,7 +258,7 @@ def test_ban_rules_trigger_is_uniquely_indexed():
 
 
 # ---------------------------------------------------------------------------
-# DDL：V016 补齐 + 旧规则不再被种子塞回来
+# DDL：V016 补齐 + 旧规则不再被种子数据写回
 # ---------------------------------------------------------------------------
 
 
@@ -287,7 +287,7 @@ def test_v015_creates_violations_table_and_counting_index():
 
 
 def test_v015_swallows_already_exists_errors():
-    """幂等：重跑一次迁移必须什么都不炸。"""
+    """幂等：重跑一次迁移不得抛出任何错误。"""
     text = V016_PATH.read_text(encoding="utf-8")
     assert "IF SQLCODE != -1430 THEN RAISE; END IF;" in text  # 列已存在
     assert "IF SQLCODE != -955 THEN RAISE; END IF;" in text  # 表已存在
@@ -301,7 +301,7 @@ def test_v015_deletes_the_legacy_multi_device_rule():
 
 
 def test_neither_v001_nor_v015_seeds_the_legacy_rule():
-    """旧规则只能被删，不能被任何种子重新插回来（否则迁移白做）。"""
+    """旧规则只能被删除，不能被任何种子重新插入（否则迁移失效）。"""
     for path in (V001_PATH, V016_PATH):
         text = path.read_text(encoding="utf-8")
         seed = [
@@ -316,7 +316,7 @@ def test_neither_v001_nor_v015_seeds_the_legacy_rule():
 
 @pytest.mark.parametrize("path", [V001_PATH, V016_PATH])
 def test_seeded_foreign_device_rule_matches_the_registry(path: Path) -> None:
-    """种子行必须自带 trigger 和 {threshold} 配置，否则设备闸读不到上限。"""
+    """种子行必须包含 trigger 和 {threshold} 配置，否则设备校验读不到上限。"""
     text = path.read_text(encoding="utf-8")
     assert "''foreign_device_login'', ''非主学海设备登录''" in text or (
         "'foreign_device_login', '非主学海设备登录'" in text
@@ -347,7 +347,7 @@ def test_v019_seeds_platform_misuse_rule():
     assert "'platform_misuse'" in ddl
     assert '"threshold":3,"window_hours":24' in ddl
     assert "[1,3,7]" in ddl
-    # 种子必须带 trigger：上报闸按 trigger 取规则，没有它就等于「只记录不封」。
+    # 种子必须包含 trigger：上报校验按 trigger 取规则，缺失时等同于「只记录不封」。
     assert "platform_misuse" in ddl.split("VALUES", 1)[1]
 
 
@@ -419,7 +419,7 @@ def test_risk_seeds_penalties_follow_the_mode(path: Path) -> None:
     """alert 模式的规则不封人：penalties 落空数组，ban 模式给梯度。
 
     ``ai_chat_burst`` 用 ``[]`` 而不是 ``null``：Oracle 的 ``IS JSON`` 只接受对象/
-    数组，标量 ``null`` 会撞 ``ck_ban_rules_penalties_json``（生产实测 ORA-02290）。
+    数组，标量 ``null`` 会违反 ``ck_ban_rules_penalties_json``（生产实测 ORA-02290）。
     """
     ddl = _ddl(path)
 
@@ -453,7 +453,7 @@ def test_v020_has_no_ddl_changes():
 
 
 def test_risk_seed_defaults_match_the_service_registry() -> None:
-    """DDL 与 ``services.risk_monitor.TRIGGERS`` 是同一份默认值，不许漂移。"""
+    """DDL 与 ``services.risk_monitor.TRIGGERS`` 是同一份默认值，不得发生变化。"""
     from services import risk_monitor
 
     # V020 的七条 + V033 的 ai_chat_burst：少一条 = 规则永远不会被评估；

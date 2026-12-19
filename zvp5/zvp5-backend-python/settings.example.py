@@ -1,7 +1,3 @@
-SECRET_KEY = ""  # Secret Key
-IMGBED_SECRET_KEY = ""  # Imagebed Secret Key
-IMGBED_SERVER = ""  # Imagebed server
-BLOCKED_USERS = [] # Blocked users
 LANGUAGE = "zh-CN"  # util/calculate.py generate_description language
 
 # Oracle Autonomous Database (ADB) - see db/oracle/README.md.
@@ -24,7 +20,7 @@ ORACLE_TEST_WALLET_PASSWORD = ""  # test: wallet password
 REDIS_URI = ""
 
 # AI gateway (services/ai). 密钥不写在这里：api_key_env 指向环境变量名，
-# 值走进程环境（settings 同名属性只作为测试兜底）。
+# 值通过进程环境提供（settings 同名属性仅作为测试后备）。
 AI_ENABLED = True
 # name -> {"kind":"openai_compat","base_url":"https://...","api_key_env":"ZVP5_AI_XXX_KEY",
 #          "models":["..."],"timeout":{"connect":5,"read":120}}
@@ -49,8 +45,8 @@ AI_ROLE_QUOTA = {
 }
 # AI 调用日志保留天数（tasks/retention.py 读取，缺省 90）。
 AI_CALL_LOGS_RETENTION_DAYS = 90
-# 会话上下文窗口（token）。AI_DEFAULT_CONTEXT_LIMIT 是所有模型的兜底；
-# AI_MODEL_CONTEXT_LIMITS 按模型名覆盖，其中的 "*" 键是该字典的通配兜底。
+# 会话上下文窗口（token）。AI_DEFAULT_CONTEXT_LIMIT 是所有模型的默认值；
+# AI_MODEL_CONTEXT_LIMITS 按模型名覆盖，其中的 "*" 键是该字典的通配默认值。
 # 压缩阈值 AI_CONTEXT_COMPACT_RATIO 默认 0.80，即 200000 窗口下约 160K 触发摘要
 # （也可在「系统设置」里按运行期键 ai.context_compact_ratio 覆盖）。
 # 注意：生产 settings.py 不随 rsync 同步，改窗口要手改服务器上的配置，或者改
@@ -62,7 +58,7 @@ AI_CALL_LOGS_RETENTION_DAYS = 90
 # AI_MODEL_PROBE_TIMEOUT_SECONDS = 2
 # 智能体：单次 run 的轮数上限与累计 token 预算（防死循环烧钱）。每一轮都是一次
 # 独立计费的上游调用，所以最坏成本 ≈ 轮数 × 单轮 token。预算低于上下文窗口时，
-# agent 会在窗口填满之前先被预算掐断，所以默认值与窗口对齐（200000）。
+# agent 会在窗口填满之前先触发预算上限，所以默认值与窗口对齐（200000）。
 # AI_AGENT_MAX_ITERATIONS = 10
 # AI_AGENT_TOKEN_BUDGET = 200000
 # 单次 agent run 的 wall-clock 上限（秒）；超时返回已有结果并标 stop_reason=timeout。
@@ -87,16 +83,16 @@ AI_CALL_LOGS_RETENTION_DAYS = 90
 # cache_control 断点（只有会翻译这个标记的兼容层能用）。
 AI_PROMPT_CACHE = "auto"
 # prompt_cache_key 的 host 白名单（追加到默认的 api.openai.com）。host 写错只是
-# 不生效；但把「不认识该字段」的上游加成 "*" 会让请求被上游 400。
+# 不生效；但把「不支持该字段」的上游设为 "*" 会让请求被上游返回 400。
 AI_PROMPT_CACHE_HOSTS = []
 # cache_control 断点的 host 白名单（默认空）。给 OpenRouter / LiteLLM 这类兼容层
 # 用；直连 OpenAI 官方端点加进来会被未知字段校验挡下。
 AI_PROMPT_CACHE_BREAKPOINT_HOSTS = []
-# prompt_cache_key 的前缀（只留 [A-Za-z0-9_-]，最长 24）。太长会把指纹挤出 64 上限。
+# prompt_cache_key 的前缀（只留 [A-Za-z0-9_-]，最长 24）。太长会使哈希超出 64 字符上限。
 AI_PROMPT_CACHE_KEY_PREFIX = "zvp"
 
 # SiliconFlow 公开渠道的免费模型白名单（运维维护，misc/seed_channel.py 读取）。
-# 只有列在这里的模型会被写进 shared 凭据；留空 = 该渠道拒绝上线，脚本不会去猜。
+# 只有列在这里的模型会被写进 shared 凭据；留空 = 该渠道拒绝上线，脚本不进行推断。
 # 口径（2026-10-25 核对，均已在线的常规免费档）：
 #   - 只收支持 function calling 的通用模型：agent 模式会带 tools，选到不支持的模型
 #     上游直接报错，宁可不上架；

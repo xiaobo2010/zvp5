@@ -10,7 +10,7 @@ ZVP5（镇海中学义工管理平台）的全部源码与随仓文档。仓库�
 | `zvp5-backend-python/` | FastAPI 后端（见其 [README](zvp5-backend-python/README.md)） |
 | `zvp5-frontend/` | Vue 3 + Vite 前端（见其 [README](zvp5-frontend/README.md)） |
 | `docs/` | 设计、契约、运维文档，索引见 [docs/README.md](docs/README.md) |
-| `deployment/` | 生产部署配置：systemd / nginx / GitHub Actions / 预览 Worker，索引见 [deployment/README.md](deployment/README.md) |
+| `deployment/` | 生产部署配置：systemd / nginx / GitHub Actions，索引见 [deployment/README.md](deployment/README.md) |
 
 ## 简要说明
 

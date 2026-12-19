@@ -863,7 +863,6 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --el-table-bg-color: var(--yg-bg-surface);
   --el-table-tr-bg-color: var(--yg-bg-surface);
   --el-table-header-bg-color: var(--yg-bg-surface-sunken);
-  --el-table-footer-bg-color: var(--yg-bg-surface);
   --el-table-border-color: var(--yg-border-subtle);
   --el-table-header-text-color: var(--yg-text-tertiary);
   --el-table-text-color: var(--yg-text-primary);
@@ -954,7 +953,6 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --yg-focus-ring-color: var(--phi-accent);
 
   --el-bg-color: var(--yg-bg-surface);
-  --el-bg-color-page: var(--yg-bg-page);
   --el-bg-color-overlay: var(--yg-bg-surface-raised);
   --el-fill-color: var(--yg-bg-surface-sunken);
   --el-fill-color-light: var(--yg-bg-surface-sunken);
@@ -974,7 +972,6 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --el-card-border-radius: 0;
   --el-dialog-border-radius: 0;
   --el-messagebox-border-radius: 0;
-  --el-button-border-radius: 0;
   --el-tag-border-radius: 0;
   --el-color-primary: var(--phi-accent);
   --el-color-primary-light-3: color-mix(in srgb, var(--phi-accent) 65%, var(--yg-bg-surface));
@@ -1045,7 +1042,6 @@ html[data-theme='light'] .yg-phi {
   --phi-shadow: rgba(5, 6, 8, 0.2);
 
   --el-bg-color: #ffffff;
-  --el-bg-color-page: #eef2f4;
   --el-bg-color-overlay: #ffffff;
   --el-fill-color: #f2f5f6;
   --el-fill-color-light: #f2f5f6;
@@ -1849,7 +1845,6 @@ html[data-theme='light'] .yg-phi .el-switch.is-checked .el-switch__core {
   --el-table-bg-color: var(--phi-panel);
   --el-table-tr-bg-color: var(--phi-panel);
   --el-table-header-bg-color: var(--phi-panel-hi);
-  --el-table-footer-bg-color: var(--phi-panel);
   --el-table-border-color: var(--phi-line);
   --el-table-header-text-color: var(--phi-ink-3);
   --el-table-text-color: var(--phi-ink);
@@ -1938,19 +1933,6 @@ html[data-theme='light'] .yg-phi .el-switch.is-checked .el-switch__core {
 .yg-phi .el-skeleton {
   --el-skeleton-color: var(--phi-panel-hi);
   --el-skeleton-to-color: var(--phi-accent-soft);
-}
-
-.yg-phi .el-empty {
-  --el-empty-fill-color-0: var(--phi-panel);
-  --el-empty-fill-color-1: var(--phi-panel-hi);
-  --el-empty-fill-color-2: var(--phi-panel-hi);
-  --el-empty-fill-color-3: var(--phi-line);
-  --el-empty-fill-color-4: var(--phi-panel-hi);
-  --el-empty-fill-color-5: var(--phi-panel);
-  --el-empty-fill-color-6: var(--phi-panel-hi);
-  --el-empty-fill-color-7: var(--phi-panel);
-  --el-empty-fill-color-8: var(--phi-panel-hi);
-  --el-empty-fill-color-9: var(--phi-panel);
 }
 
 .yg-phi .el-empty__description p {

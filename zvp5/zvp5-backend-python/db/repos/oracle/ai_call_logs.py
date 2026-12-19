@@ -322,7 +322,7 @@ def _total_stmt(conds: list[Any]):
 
 # 分组小计最多回多少行。provider/model 的数量由配置决定（十几个量级），但
 # purpose 是开放集合、model 也可能随供应商改版膨胀；给一个上限保证「打开统计
-# 面板」不会因为某天有人塞了 500 个模型名而变成一页一万行。
+# 面板」不会因为某天有人填入 500 个模型名而变成一页一万行。
 STATS_GROUP_LIMIT = 50
 
 
@@ -453,7 +453,7 @@ def _stats_cache_stmt(conds: list[Any]):
 def _usage_group_stmt(conds: list[Any]):
     """按 ``(provider, model)`` 分组的个人用量小计，给 ``GET /api/ai/quota/usage``。
 
-    一条查询同时喂两个维度：``by_model`` 直接用行本身，``by_provider`` 在调用方
+    一条查询同时提供两个维度：``by_model`` 直接使用行本身，``by_provider`` 在调用方
     按 ``provider`` 再汇总（provider/model 的基数只有十几个量级，多跑第二条
     ``GROUP BY provider`` 只会让两张表有机会落在不同快照上）。
 
@@ -676,7 +676,7 @@ class OracleAICallLogsRepo:
         不变式的写入侧。
 
         ``cache_read_tokens`` / ``cache_write_tokens`` 是**归一后**的 prompt 前缀
-        缓存用量：上游报了就填实际值，没报 / 没注入就是 ``None``。别用 0 顶替——
+        缓存用量：上游报了就填实际值，没报 / 没注入就是 ``None``。不要用 0 代替——
         0 会让「没观测到」在命中率里读成「真的没命中」。``cache_key`` 是稳定前缀
         哈希（sha256 前 16 位，形如 ``zvp:1a2b3c4d5e6f7890``，不含用户内容）。
         """

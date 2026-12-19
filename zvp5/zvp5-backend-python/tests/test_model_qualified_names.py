@@ -1,15 +1,15 @@
 """合格模型 ID（``provider/model``）：同名模型必须能被分别寻址。
 
-改造前所有入口都按**裸模型名**去 ``entry["models"]`` 里找渠道，于是「两个渠道都有
-``gpt-4o-mini``」时只有目录里排在前面的那个能被调到，另一个永远是死配置。这里钉住
+改造前所有入口都按**无前缀模型名**去 ``entry["models"]`` 里找渠道，于是「两个渠道都有
+``gpt-4o-mini``」时只有目录里排在前面的那个能被调用，另一个永远不会被使用。这里固定
 四件事：
 
 * 解析规则（``credentials.resolve_model``）与它的三种结果：命中 / 无 / 歧义；
-* 裸名兼容：**唯一**命中时老数据继续可用，多个命中时**不给**别名（否则又变成
+* 无前缀模型名兼容：**唯一**命中时历史数据继续可用，多个命中时**不给**别名（否则又变成
   「先出现者胜」）；
 * ``GET /v1/models`` 每个 provider 的每个模型都出现，``id`` 是合格 ID；
 * 每个选模型的入口（``/v1/chat/completions``、会话 chat、textgen）都按合格 ID
-  选到**正确的** entry，并且发给上游的仍是裸模型名。
+  选到**正确的** entry，并且发给上游的仍是无前缀模型名。
 
 上游 / 凭据 / 配额 / 仓储全部内存桩：不连库、不出网。
 """
@@ -129,7 +129,7 @@ def test_resolve_model_id_that_itself_contains_a_slash():
     assert qualified is not None
     assert qualified.entry["name"] == "siliconflow"
     assert qualified.model == "Qwen/Qwen2.5-7B-Instruct"
-    # 第一段不是 provider 名 → 整串当裸名，仍然能命中（模型 id 自带 / 很常见）。
+    # 第一段不是 provider 名 → 整串当作无前缀模型名，仍然能命中（模型 id 自带 / 很常见）。
     assert bare is not None
     assert bare.model == "Qwen/Qwen2.5-7B-Instruct"
 
@@ -138,7 +138,7 @@ def test_route_candidates_puts_the_requested_provider_first():
     resolved = credentials.resolve_model(DUPLICATE, "openai/gpt-4o-mini")
 
     assert resolved is not None and resolved.locked is False
-    # 默认（非锁定）qualified 只作为首选，允许回退到同裸名的其他渠道。
+    # 默认（非锁定）qualified 只作为首选，允许回退到同一无前缀模型名的其他渠道。
     assert [
         entry["name"]
         for entry in credentials.route_candidates(list(DUPLICATE), resolved)
@@ -163,7 +163,7 @@ def test_route_candidates_puts_the_requested_provider_first():
 
 
 # ---------------------------------------------------------------------------
-# allowed_models_for：合格 ID 全量 + 唯一裸名别名
+# allowed_models_for：合格 ID 全量 + 唯一无前缀模型名别名
 # ---------------------------------------------------------------------------
 
 
@@ -200,10 +200,10 @@ async def test_allowed_models_has_no_alias_for_ambiguous_bare_name(monkeypatch):
         "siliconflow/gpt-4o-mini",
         "siliconflow/glm-4",
         "openai/gpt-4o-mini",
-        # glm-4 只有一家提供 → 保留裸名别名给老数据。
+        # glm-4 只有一家提供 → 保留无前缀模型名别名给历史数据。
         "glm-4",
     }
-    # 同名两家 → 不给裸名别名，否则又变回「先出现者胜」。
+    # 同名两家 → 不提供无前缀模型名别名，否则又变回「先出现者胜」。
     assert "gpt-4o-mini" not in mapping
     assert mapping["openai/gpt-4o-mini"] == "shared:" + "b" * 24
 
@@ -327,7 +327,7 @@ def test_chat_qualified_id_reaches_the_provider_listed_last(
 
     assert response.status_code == 200
     assert [call["entry"]["name"] for call in upstream["calls"]] == ["openai"]
-    # 上游只认裸模型名；合格 ID 只存在于网关的对外协议与审计里。
+    # 上游只认无前缀模型名；合格 ID 只存在于网关的对外协议与审计里。
     assert upstream["calls"][0]["payload"]["model"] == "gpt-4o-mini"
     assert [row["model"] for row in audit_repo.rows] == ["openai/gpt-4o-mini"]
 
@@ -349,7 +349,7 @@ def test_chat_bare_name_with_two_providers_is_400_model_ambiguous(
 
 
 def test_chat_old_bare_name_still_works_when_unique(monkeypatch, upstream, audit_repo):
-    """老会话/老脚本里存的是裸名：只要只有一家提供它，就继续能调到。"""
+    """历史会话/历史脚本里存的是无前缀模型名：只要只有一家提供它，就仍然可以调用。"""
     _install_catalog(monkeypatch, DUPLICATE)
     _resolve_key(monkeypatch)
 
@@ -381,7 +381,7 @@ def test_chat_known_provider_without_that_model_is_404_and_does_not_fall_back(
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "model_not_found"
-    # 关键：不能退化成裸名去 siliconflow 里跑。
+    # 关键：不能退化成无前缀模型名到 siliconflow 中执行。
     assert upstream["calls"] == []
 
 
@@ -492,12 +492,12 @@ def test_models_endpoint_reports_the_context_window_per_model(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# R5：无状态链路的回答侧留存（markdown 助手挂在同一个入口上）
+# R5：无状态链路的回答侧留存（markdown 助手注册在同一个入口上）
 # ---------------------------------------------------------------------------
 
 
 def _audit_recorder(monkeypatch, *, oid="f" * 24) -> dict:
-    """把 capture / record_outcome 换成记录器：验证入口挂了什么，不验证 SQL。"""
+    """把 capture / record_outcome 换成记录器：验证入口注册了什么，不验证 SQL。"""
     state = {"captured": [], "outcomes": []}
 
     async def capture(**kwargs):
@@ -520,7 +520,7 @@ def test_blocking_chat_records_the_answer_text(monkeypatch, audit_repo, upstream
         {"choices": [{"message": {"role": "assistant", "content": "已为你查到"}}]}
     )
 
-    # 合格 ID：同名模型在两家的裸名是歧义的（这里要的是入口挂点，不是选路）。
+    # 合格 ID：同名模型在两家的无前缀模型名是歧义的（这里要的是入口挂载点，不是选路）。
     response = _chat(model="siliconflow/gpt-4o-mini")
 
     assert response.status_code == 200, response.text
@@ -529,7 +529,7 @@ def test_blocking_chat_records_the_answer_text(monkeypatch, audit_repo, upstream
 
 
 def test_safety_rejection_marks_the_row_as_refused(monkeypatch, audit_repo) -> None:
-    """被灰区闸门拒掉的请求：留存行上 refused=1，发过警告则 warned=1。"""
+    """被灰区判定拒绝的请求：留存行上 refused=1，发过警告则 warned=1。"""
     from services import violation_guard
     from services.ai import safety_guard
 

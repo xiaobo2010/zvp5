@@ -167,7 +167,7 @@ watch(open, () => {
 </template>
 
 <style scoped>
-/* 全屏弹窗：正文铺满并留出统一呼吸空间，垂屏/横屏一致 */
+/* 全屏弹窗：正文铺满并留出统一内边距，竖屏/横屏一致 */
 .yg-attachment-dialog {
   display: flex;
   flex-direction: column;
@@ -196,7 +196,7 @@ watch(open, () => {
   gap: var(--yg-space-1);
 }
 
-/* 全屏下拖拽区留足高度，避免空态缩成一条 */
+/* 全屏下拖拽区留足高度，避免空态压缩成一行 */
 .yg-attachment-dialog :deep(.yg-upload__drag) {
   min-height: calc(var(--yg-space-9) * 4);
 }

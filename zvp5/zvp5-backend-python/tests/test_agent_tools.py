@@ -8,7 +8,7 @@
 * **权限镜像**：读工具与对应 REST 端点同口径（登录即可），写工具与
   ``util.permission.volunteer_member`` 的成员写校验同条件。
 
-参数收敛（``prepare_arguments``）是第二道闸：模型给的 ``arguments`` 是不可信
+参数收敛（``prepare_arguments``）是第二道校验：模型给的 ``arguments`` 是不可信
 输入，类型/枚举/上下界在这里收，未知参数一律拒绝（静默忽略会让模型以为过滤
 条件生效了）。
 """
@@ -48,12 +48,12 @@ EXPECTED_WRITE = {"update_member_duration", "set_member_status"}
 
 
 def test_activity_domain_ten_tools_are_registered() -> None:
-    """活动域 10 个工具必须在注册表里，且 kind 不漂移。
+    """活动域 10 个工具必须在注册表里，且 kind 不发生变化。
 
     v2 起注册表是**开放**的（运维工具由 ``services.agent.ops_tools`` 追加注册），
     所以这里断言的是「这 10 个仍然在、分类没变、总数不少于 10」，而不是「集合
-    恰好等于 10 个」——后者会让每加一个工具都要改这条测试，变成无意义的仪式。
-    白名单封闭性由 :func:`test_unknown_tool_names_are_refused` 单独守着。
+    恰好等于 10 个」——后者会让每新增一个工具都要修改这条测试，形成无意义的重复维护。
+    白名单封闭性由 :func:`test_unknown_tool_names_are_refused` 单独验证。
     """
     assert EXPECTED_READ | EXPECTED_WRITE <= set(tools.TOOLS)
     assert len(tools.TOOLS) >= 10
@@ -116,7 +116,7 @@ def test_every_tool_declares_a_description_and_schema() -> None:
         assert tool.description, tool.name
         assert tool.params["type"] == "object", tool.name
         assert isinstance(tool.params.get("properties"), dict), tool.name
-        # 参数说明是给模型看的：缺 description 的 schema 会让它瞎猜。
+        # 参数说明是给模型看的：缺 description 的 schema 会让模型无法准确判断。
         for key, spec in tool.params["properties"].items():
             assert spec.get("description"), f"{tool.name}.{key}"
 
@@ -193,7 +193,7 @@ def test_list_activity_members_mirrors_the_rest_reader_rule() -> None:
 
 
 def test_activity_statistics_mirrors_the_rest_reader_rule() -> None:
-    """统计读取是「团支书及以上」：镜像 ``activity_statistics_router``。"""
+    """统计读取是「团支书及以上」：与 ``activity_statistics_router`` 保持一致。"""
     tool = tools.TOOLS["activity_statistics"]
 
     assert tools.run_allowed(tool, STUDENT) is False
@@ -274,7 +274,7 @@ def test_numeric_strings_are_coerced() -> None:
         '{"query": "x", "limit": NaN}',
         '{"query": "x", "limit": Infinity}',
         '{"query": "x", "limit": -Infinity}',
-        # 有限的字面量但溢出成 inf：parse_constant 看不到，靠 _coerce 兜。
+        # 有限的字面量但溢出成 inf：parse_constant 无法识别，由 _coerce 处理。
         '{"query": "x", "limit": 1e999}',
         {"query": "x", "limit": float("nan")},
         {"query": "x", "limit": float("inf")},
@@ -284,7 +284,7 @@ def test_nan_and_infinity_are_refused(arguments) -> None:
     """``NaN`` 能骗过 ``minimum``/``maximum``（``NaN < 0`` 是 False），必须拒。
 
     这条不是洁癖：``limit=NaN`` 一路走到 SQL 的 ``LIMIT``/``ROWNUM`` 比较，最终
-    以驱动异常收场，而模型只会看到「工具坏了」。
+    以驱动异常收场，而模型只会看到「工具异常」。
     """
     with pytest.raises(AgentError) as excinfo:
         tools.prepare_arguments(_tool("search_activities"), arguments)
@@ -303,14 +303,14 @@ def test_float_nan_is_refused_for_number_fields() -> None:
 
 
 def test_tool_specs_are_sorted_by_name() -> None:
-    """前缀缓存的稳定性：``tools`` 数组的字节不能随注册/import 顺序漂移。"""
+    """前缀缓存的稳定性：``tools`` 数组的字节不能随注册/import 顺序变化。"""
     for user in (ADMIN, DEPARTMENT):
         names = [spec["function"]["name"] for spec in tools.tool_specs(user)]
         assert names == sorted(names), user["per"]
 
 
 def test_tool_specs_are_cached_per_role() -> None:
-    """每请求重新排序/分配 27 个 dict 是白花的 CPU：缓存住，调用方拿浅拷贝。"""
+    """每请求重新排序/分配 27 个 dict 会浪费 CPU：缓存住，调用方拿浅拷贝。"""
     first = tools.tool_specs(ADMIN)
     second = tools.tool_specs(ADMIN)
 
@@ -361,7 +361,7 @@ def test_read_tools_cannot_declare_prepare_or_dual_auth() -> None:
 
 
 def test_dual_auth_write_tool_needs_prepare_and_guard() -> None:
-    """声明了 TOTP 却没有预览/权限闸 = 把双人授权做成一句空话。"""
+    """声明了 TOTP 却没有预览/权限校验 = 把双人授权做成一句空话。"""
     with pytest.raises(ValueError):
         tools._register(_write_tool(dual_auth_action="fs_write"))
     with pytest.raises(ValueError):

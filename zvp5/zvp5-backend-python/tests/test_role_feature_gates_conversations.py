@@ -1,4 +1,4 @@
-"""会话 / run 入口的角色功能开关（V043 ``ROLE_FEATURES``）闸门。
+"""会话 / run 入口的角色功能开关（V043 ``ROLE_FEATURES``）校验。
 
 ``routers/ai_conversations_router`` 是 AI 的**会话主入口**：``/v1/chat/completions``
 与 ``/agent/run`` 早就接了开关，但「建会话 → 提交 run」这条路之前只过角色白名单。
@@ -11,7 +11,7 @@
 * 关掉 → 403 且**零副作用**：不建会话、不写 ``AI_CALL_LOGS``、不入 run 队列；
 * 开着（``department`` 默认开）→ 行为与改造前逐条一致；
 * ``admin`` 在策略层恒真（开关关掉也不影响管理员）；
-* 存量 ``chat`` 会话仍可读取/删除，但不能建新的、也不能跑 run（409）。
+* 存量 ``chat`` 会话仍可读取/删除，但不能建新的、也不能执行 run（409）。
 
 错误体是平台自有信封（``{"error": {"code", "message"}}``，不是 ``detail``），所以
 这里断言 ``error.code == "AI_FORBIDDEN"`` 与开关层文案。
@@ -243,7 +243,7 @@ def env(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(backends, "get_ai_messages_repo", lambda session=None: msgs)
     monkeypatch.setattr(backends, "get_ai_call_logs_repo", lambda session=None: audit)
 
-    # run 队列：``submit`` / ``kick`` 只用来证明「有没有走到入队」，不跑真泵。
+    # run 队列：``submit`` / ``kick`` 只用来证明「有没有走到入队」，不启动真实任务泵。
     submit = Recorder({"run_id": RUN_ID, "message_oid": "m" * 32, "status": "queued"})
     kick = Recorder(None)
     list_active = Recorder([])
@@ -319,7 +319,7 @@ def test_unknown_mode_is_still_a_400(env, monkeypatch):
 
 
 def test_list_is_not_filtered_by_mode(env, monkeypatch) -> None:
-    """存量 chat 会话照常出现在列表里：数据还得让人收拾。"""
+    """存量 chat 会话仍出现在列表里：数据还得让人收拾。"""
     env.conv.seed(CHAT_OID, mode="chat")
     env.conv.seed(AGENT_OID, mode="agent")
 
@@ -422,7 +422,7 @@ def test_run_endpoints_still_work_when_only_chat_is_off(env, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# admin 短路：全部开关关掉也照旧
+# admin 短路：全部开关关闭时也不变
 # ---------------------------------------------------------------------------
 
 
@@ -459,7 +459,7 @@ def test_department_defaults_keep_ai_agent_on(env):
 
 
 def _count_gets(monkeypatch, env) -> list[dict]:
-    """给会话仓储的 ``get`` 装一个计数器（归属闸就落在它上面）。"""
+    """给会话仓储的 ``get`` 装一个计数器（归属校验就依赖它）。"""
     reads: list[dict] = []
     original = env.conv.get
 
@@ -472,7 +472,7 @@ def _count_gets(monkeypatch, env) -> list[dict]:
 
 
 def test_get_messages_reads_the_conversation_once(env, monkeypatch) -> None:
-    """路由先过归属闸，服务层复用那一行：同一条会话只读一次。
+    """路由先过归属校验，服务层复用那一行：同一条会话只读一次。
 
     这个接口是前端 1 秒轮询的，重复读一次就是轮询 IO 翻倍（还多一次跨洋往返）。
     """

@@ -4,14 +4,14 @@
  *
  * 以前这里是全屏模态弹窗（ElDialog），登录后一出现就挡住整页、还要排队点掉。
  * 现在改成页面顶部的非模态消息框：
- *   - 不遮罩、不锁滚动、不抢焦点（没有 autofocus，也没有焦点陷阱）；
+ *   - 不遮罩、不锁滚动、不抢占焦点（没有 autofocus，也没有焦点陷阱）；
  *   - Esc 可以收起；
  *   - 内容区可滚动，操作按钮始终可点。
  *
  * 队列：服务端返回的未读通知逐条展示，头部给出「第 N / M 条」与分段刻度。
  * 「已读」写穿服务端（乐观更新 + 失败回滚），「不再显示」只落本地。
  *
- * 退场与计数只是展示层状态：收起 / 消化掉最后一条时，面板先播完反向动画
+ * 退场与计数只是展示层状态：收起 / 处理完最后一条时，面板先播完反向动画
  * 再从 DOM 摘除；N / M 记的是本次会话实际展示过几条、最多见过几条。
  * 两者都不触碰队列取数、已读写穿与本地落库的语义。
  */
@@ -43,9 +43,9 @@ import ZNotificationContent from './ZNotificationContent.vue'
 const INITIAL_DELAY_MS = 10_000
 /** 两次主动检查之间的最小间隔：路由切换 / 可见性变化都走这个节流。 */
 const MIN_CHECK_INTERVAL_MS = 60_000
-/** 退场动画 300ms 播完后留 40ms 余量再摘 DOM，避免尾帧被掐掉。 */
+/** 退场动画 300ms 播完后留 40ms 余量再从 DOM 移除，避免尾帧被截断。 */
 const LEAVE_MS = 340
-/** 队列刻度最多画几枚：超长队列由「第 N / M 条」文本兜底，不无限占宽。 */
+/** 队列刻度最多画几个：超长队列改为显示「第 N / M 条」文本，不无限占宽。 */
 const MAX_TICKS = 9
 
 const { t } = useI18n()
@@ -74,7 +74,7 @@ const current = computed<NotificationRecord | null>(() =>
 const total = computed(() => queue.value.length)
 
 const advancing = ref(false)
-/** 最近一次「已读」写失败：横幅给出轻量重试入口，而不是静默吞错。 */
+/** 最近一次「已读」写失败：横幅提供轻量重试入口，而不是静默忽略错误。 */
 const readError = ref(false)
 /** 用户主动收起横幅：本次会话内不再自动弹出（下次检查仍然会重新评估）。 */
 const dismissed = ref(false)
@@ -215,7 +215,7 @@ let heightObserver: ResizeObserver | null = null
 
 /**
  * 面板随 v-if 挂载/摘除，高度观察也要跟着面板走：
- * 出现时挂上（markdown 是异步组件，正文晚到也能跟上高度），隐藏时拆掉。
+ * 出现时挂载监听（markdown 是异步组件，正文晚到也能跟上高度），隐藏时移除。
  */
 function attachHeightObserver() {
   if (heightObserver || typeof ResizeObserver === 'undefined' || !panelRef.value) {
@@ -261,7 +261,7 @@ watch(
   }
 )
 
-// 队列推进只做展示层的两件事：计数 + 退场快照。写穿与落库逻辑一字未动。
+// 队列推进只做展示层的两件事：计数 + 退场快照。写穿与落库逻辑未改动。
 watch(current, (notice, prev) => {
   if (notice) {
     clearLeave()
@@ -287,7 +287,7 @@ function onVisibilityChange() {
   }
 }
 
-/** Esc 收起横幅（不抢焦点：只有横幅可见时才拦这个键）。 */
+/** Esc 收起横幅（不抢占焦点：只有横幅可见时才拦截这个按键）。 */
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !current.value) {
     return
@@ -302,7 +302,7 @@ onMounted(() => {
 
 /**
  * 横幅出现时把内容区往下推一条横幅的高度：
- * 顶部消息框不该长期压住页面标题（页头、切角面板都会被盖住半截）。
+ * 顶部消息框不应长期遮挡页面标题（页头、切角面板都会被遮住一部分）。
  * 让位跟着「看得见的那块面板」走：退场动画期间内容保持让位，
  * 面板真正摘除后才平滑收回，避免正文在动画半途就顶上来。
  */
@@ -550,7 +550,7 @@ onBeforeUnmount(() => {
   gap: 0;
 }
 
-/* 头部沉底信息条：计数、刻度、收起聚在一层浅坑里，和正文拉开层级。 */
+/* 头部信息条：计数、刻度、收起集中在浅色背景块中，和正文拉开层级。 */
 .zn-banner__head {
   display: flex;
   align-items: center;
@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
-/* ---- 正文：独立滚动区，长 markdown 压不扁操作 ---- */
+/* ---- 正文：独立滚动区，长 markdown 不会压缩操作区 ---- */
 .zn-banner__swap {
   position: relative;
   min-height: 0;

@@ -309,7 +309,7 @@ const primaryDevice = computed(() => {
 })
 
 // 签发/清绑走 aiRequest：错误体可能是字符串 detail（权限不足），此时
-// AiRequestError 的 message 为空、code 就是整句中文，展示两者兜底。
+// AiRequestError 的 message 为空、code 就是整句中文，展示时以两者作为回退。
 function describeDeviceError(error: unknown, fallbackKey: string): string {
   const aiError = aiErrorOf(error)
   return aiError?.message || aiError?.code || t(fallbackKey)
@@ -357,7 +357,7 @@ async function copyTempPassword() {
   await copyToClipboard(code).catch(() => {})
 }
 
-// 明文只该留在这一次弹窗里：关闭后立即从组件态抹掉，避免它跟着页面驻留。
+// 明文只该留在这一次弹窗里：关闭后立即从组件状态中清除，避免它随页面常驻内存。
 function forgetTempPassword() {
   tempPasswordIssued.value = null
 }

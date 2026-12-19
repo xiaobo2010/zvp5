@@ -8,14 +8,14 @@
 
 * **入队是「用户消息 + run」的同一事务**。run 进入 ``running`` 之前唯一的持久化
   就是那条用户消息（§4.5），所以崩溃的 running 不会重跑扣费、queued 重跑零重复。
-* **活跃唯一性有两道闸**。应用层的锁 + 检查是第一道；``uq_ai_runs_active_conv`` /
+* **活跃唯一性有两道校验**。应用层的锁 + 检查是第一道；``uq_ai_runs_active_conv`` /
   ``uq_ai_runs_active_owner`` 两个函数唯一索引是第二道。``insert_queued`` 把
   ORA-00001 翻译成 :class:`ActiveRunConflict`，并且**先回滚**——冲突的提交不允许
   留下一条孤儿用户消息。
-* **``client_msg_id`` 幂等**：撞 ``uq_ai_runs_client_msg`` 时返回已存在的 run
+* **``client_msg_id`` 幂等**：触发 ``uq_ai_runs_client_msg`` 时返回已存在的 run
   （``created=False``），不新增消息、不重复计费。
 * **状态迁移全部 CAS**（``WHERE status = <预期>``）。``finish`` 返回 ``False``
-  意味着这一轮已经作废（watchdog 判了僵尸），调用方必须丢弃本轮而不是把结果
+  意味着这一轮已经作废（watchdog 已判定失联），调用方必须丢弃本轮而不是把结果
   写在终态行上——那会让「已扣费、已执行工具」的事实与 run 记录脱钩。
 
 Session ownership mirrors the other repos: with no injected session each method
@@ -169,7 +169,7 @@ def _claim_candidate_stmt():
     with DISTINCT, GROUP BY, etc.），而 ``FOR UPDATE`` 也不能与 ``ROWNUM`` 过滤写在
     同层。抢占的原子性由紧接着的 ``_claim_cas_stmt``（``WHERE oid = :id AND status =
     'queued'``）承担：两个泵同时读到同一行时只有一个 CAS 会命中，另一个 rowcount=0
-    并交给下一轮 pump。单 worker 部署下不存在竞争，多 worker 下最坏是各多一次空转。
+    并交给下一轮 pump。单 worker 部署下不存在竞争，多 worker 下最坏是各多一次无效尝试。
     """
     tbl = ai_runs_tbl
     return (
@@ -182,7 +182,7 @@ def _claim_candidate_stmt():
 
 
 def _claim_cas_stmt(run_id: str, at: datetime):
-    """``queued → running`` 的 CAS：行锁已在手，这一步同时写开始时间与心跳。"""
+    """``queued → running`` 的 CAS：已持有行锁，这一步同时写开始时间与心跳。"""
     return (
         update(ai_runs_tbl)
         .where(
@@ -209,7 +209,7 @@ def _get_owned_stmt(run_id: str, owner_oid: str):
 
 
 def _heartbeat_stmt(run_id: str, at: datetime):
-    """只写 ``heartbeat_at``，且只对 running 行：终态行上的心跳是噪声。"""
+    """只写 ``heartbeat_at``，且只对 running 行：终态行上的心跳没有意义。"""
     return (
         update(ai_runs_tbl)
         .where(ai_runs_tbl.c.oid == run_id, ai_runs_tbl.c.status == "running")
@@ -268,7 +268,7 @@ def _request_cancel_stmt(run_id: str, owner_oid: str):
 
 
 def _cancel_if_queued_stmt(run_id: str, at: datetime):
-    """``queued → cancelled``：还没开跑的不必等 worker 在轮边界看到标志。"""
+    """``queued → cancelled``：尚未开始执行的不必等 worker 在轮边界看到标志。"""
     return (
         update(ai_runs_tbl)
         .where(ai_runs_tbl.c.oid == run_id, ai_runs_tbl.c.status == "queued")
@@ -281,7 +281,7 @@ def _cancel_queued_requested_stmt(at: datetime):
 
     正常路径 :meth:`OracleAIRunsRepo.request_cancel` 之后紧跟着
     :meth:`mark_cancelled_if_queued`。进程在两步之间退出、或第二步抛错时，这一行
-    同时满足两个坏条件：``claim_next`` 跳过 ``cancel_requested=1`` 永不领取，
+    同时满足两个异常条件：``claim_next`` 跳过 ``cancel_requested=1`` 永不领取，
     watchdog 又只看 ``running``——它就以活跃行身份永久占住
     ``uq_ai_runs_active_*``，该用户/会话之后每次提交都是 409。
     启动收敛与 watchdog 各调一次，保证这种半取消必然进终态。
@@ -309,7 +309,7 @@ def _list_recent_stmt(owner_oid: str, limit: int):
     """本人最近 ``limit`` 条 run（不分状态），``created_at`` 倒序。
 
     个人首页只读「最近发生了什么」：不按状态过滤，失败/取消的 run 同样要出现，
-    否则用户点了取消之后首页会像什么都没发生过。同毫秒的两行再用 ``oid`` 兜底，
+    否则用户点击取消后首页会像什么都没发生过。同毫秒的两行再用 ``oid`` 作为后备排序键，
     排序才是确定的（分页语义不依赖它，但测试与人工排查依赖）。
     """
     return (
@@ -507,7 +507,7 @@ class OracleAIRunsRepo:
             claimed = await session.execute(_claim_cas_stmt(str(run_id), now))
             if not claimed.rowcount:
                 # 行锁在手还可能为 0 只可能是同事务里有别的写入抢先迁移了状态；
-                # 交给下一轮 pump，不在这里猜测。
+                # 交给下一轮 pump，不在此处推断。
                 return None
             row = (await session.execute(_get_stmt(str(run_id)))).first()
             if owns:

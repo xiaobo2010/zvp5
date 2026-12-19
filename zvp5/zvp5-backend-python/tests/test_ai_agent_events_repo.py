@@ -1,6 +1,6 @@
 """``AI_AGENT_EVENTS`` 的轮读口：``after_round`` 过滤与轻量投影。
 
-不连真库：SQL 编译后断言形状。两件事在这里钉死——
+不连真库：SQL 编译后断言形状。两件事在这里固定——
 
 * ``after_round > 0`` 时轮次过滤下推到 SQL（默认 0 的旧行为逐字不变）；
 * 轮询用的投影**不选** ``args_payload`` / ``args_hash``（前者是 CLOB），

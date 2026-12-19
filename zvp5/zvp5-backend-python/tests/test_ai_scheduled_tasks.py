@@ -3,17 +3,17 @@
 三块内容，各自证明一件不同的事：
 
 * **DDL 与模型一致**。``db.ddl_check`` 只比对 V001（基线镜像），V040 是存量实例
-  的补丁——它漂了不会有任何自动化报警，只能在这里钉住。顺带断言 V040 里确实
+  的补丁——它与模型不一致时不会有任何自动化报警，只能在这里固定。同时断言 V040 里确实
   有 ``ALTER TABLE ai_runs ADD (task_oid ...)``：新列漏了的话，``ai_runs`` 的
-  插入会在 Oracle 上直接失败，而单测用的是打桩仓储，根本发现不了。
+  插入会在 Oracle 上直接失败，而单测中的仓储使用测试桩，根本发现不了。
 * **仓储的 SQL 形状**。``claim`` 必须是带 ``next_run_at <=`` 与 ``last_run_at =``
-  的 CAS；``mark_result`` 必须推进 ``next_run_at``（漏了会让坏任务被每个 tick
+  的 CAS；``mark_result`` 必须推进 ``next_run_at``（漏了会让异常任务被每个 tick
   重试）。这两条一旦写错是静默事故——不会抛异常，只会重复执行/永不执行。
 * **HTTP 与调度行为**。配额矩阵、审核门、422 校验、tick 的四个跳过分支，全部
-  用打桩仓储跑（不连 Oracle）。
+  用桩替换仓储运行（不连 Oracle）。
 
 ``claim_due`` 的并发语义用「同一份快照被两次 claim」证明（真实仓储的 CAS 由上面
-的 SQL 断言钉住，这里钉住调用方确实按快照里的 ``last_run_at`` 去争）。
+的 SQL 断言固定，这里验证调用方确实按快照里的 ``last_run_at`` 去竞争）。
 
 不连库：所有 SQL 只编译不执行。
 """
@@ -108,7 +108,7 @@ def test_v040_adds_task_oid_to_ai_runs():
 
 
 def test_models_review_and_schedule_checks():
-    """两个枚举必须是 CHECK，不是自由文本：拼错的状态会让任务悄悄永不执行。"""
+    """两个枚举必须是 CHECK，不是自由文本：拼错的状态会导致任务静默不执行。"""
     from db import models
 
     cks = {
@@ -269,7 +269,7 @@ async def test_claim_due_drops_the_loser():
     repo = _LosingRepo(rows)
     claimed = await repo.claim_due(NOW)
     assert [row["_id"] for row in claimed] == ["0" * 24]
-    # 两条都尝试过，且期望值都来自快照（从未跑过 = None）
+    # 两条都尝试过，且期望值都来自快照（从未执行过 = None）
     assert repo.attempts == [("0" * 24, None), ("1" * 24, None)]
 
 
@@ -307,7 +307,7 @@ def _task_row(oid="0" * 24, owner=ADMIN, **over) -> dict:
 class FakeRepo:
     """与 :class:`OracleAiScheduledTasksRepo` 同形的内存实现。
 
-    ``claim`` 的两条守卫（``next_run_at <= now`` 与 ``last_run_at == expected``）与
+    ``claim`` 的两条校验（``next_run_at <= now`` 与 ``last_run_at == expected``）与
     真实 SQL 一一对应——并发用例靠它们成立。
     """
 
@@ -497,7 +497,7 @@ def runs():
 
 @pytest.fixture
 def api(monkeypatch, repo):
-    """HTTP 面：注入当前用户 + 打桩仓储（不连 Oracle）。"""
+    """HTTP 面：注入当前用户 + 使用测试桩的仓储（不连 Oracle）。"""
     state = {"user": {"id": ADMIN, "per": ["admin"]}}
 
     monkeypatch.setattr(runner, "_repo", lambda: repo)
@@ -623,8 +623,8 @@ def test_review_is_admin_only(api):
 def test_list_scoped_to_owner(api):
     _as(api, ADMIN, ["admin"])
     oid = _create(api).json()["data"]["oid"]
-    # 用 department（不是 student）当「另一个用户」：`ai.schedule` 开关落地后 student
-    # 默认全关，list 会在角色之后先吃 403，那样就测不到 owner 隔离了。
+    # 用 department（不是 student）当「另一个用户」：`ai.schedule` 开关生效后 student
+    # 默认全关，list 会在角色检查之后先触发 403，那样就测不到 owner 隔离了。
     _as(api, OTHER, ["department"])
     assert api.get(PREFIX).json()["data"] == []
     forbidden = api.get(PREFIX, params={"owner_oid": ADMIN})
@@ -949,7 +949,7 @@ async def test_tick_ignores_quota_when_owner_has_a_personal_key(env, monkeypatch
 
 @pytest.mark.asyncio
 async def test_tick_still_bills_shared_or_server_keys(env):
-    """共享/服务端凭据花的是平台额度：AF 用尽照旧 skip。"""
+    """共享/服务端凭据消耗平台额度：AF 用尽时仍然 skip。"""
     task = _seed(env.repo)
     env.catalog[:] = [
         {"name": "team", "scope": "shared", "models": ["m1"], "enabled": True},
@@ -968,7 +968,7 @@ async def test_tick_still_bills_shared_or_server_keys(env):
 async def test_tick_does_not_exempt_a_disabled_personal_key(env):
     """disabled 的 personal 不进生效目录（``catalog`` 已滤掉），只剩 shared：
 
-    这种 owner 执行期会扣平台额度，预检照旧要挡。
+    这种 owner 执行期会扣平台额度，预检仍然要拦截。
     """
     task = _seed(env.repo)
     env.catalog[:] = [
@@ -1109,11 +1109,11 @@ def test_status_constants_fit_the_column():
 async def test_reserved_prefix_task_model_never_becomes_a_provider_lock(
     env, monkeypatch, owner_oid
 ) -> None:
-    """任务模型字面写成 ``lock:openai``：只丢记录，不落成 provider 约束。
+    """任务模型字面写成 ``lock:openai``：只丢弃记录，不落成 provider 约束。
 
     定时任务的模型名是用户写的，解析不了会「原样保留」进 ``AI_RUNS.MODEL``；
     而该列现在承载显式 provider 的锁编码。若不拦，非 admin owner 的每次计划执行
-    都会在执行期 ``provider_forbidden``，admin owner 则被悄悄钉到某一家。
+    都会在执行期触发 ``provider_forbidden``，admin owner 则会被静默固定到某一家。
     """
     async def _allowed(*_args, **_kwargs):
         return SimpleNamespace(allowed=True, category=None, unavailable=False)

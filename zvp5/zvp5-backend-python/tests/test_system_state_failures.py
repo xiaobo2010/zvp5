@@ -4,7 +4,7 @@
 
 1. 读函数**永不抛异常**：``sqlite3.Error`` / ``OSError`` 一律回落 ``DEFAULT_STATE``
    （未维护，fail-open），否则本地锁库 / 只读盘 / 磁盘满会全站 500；
-2. 同类故障只告警一次（状态库坏了会命中每个请求，逐请求告警 = 日志风暴）；
+2. 同类故障只告警一次（状态库故障时会命中每个请求，逐请求告警 = 日志风暴）；
 3. 准入复核（``is_enabled_fresh``）走 ≤1s 的短缓存，本进程 ``set_state`` 主动
    失效 —— 每请求不再直读 SQLite，而管理员开关仍在 1s 内生效；
 4. ``busy_timeout`` 不长时间阻塞事件循环线程。
@@ -33,7 +33,7 @@ ACTOR = "64b7f0c2e1a3b4c5d6e7f801"
 
 @pytest.fixture(autouse=True)
 def _reset_caches_and_warnings(monkeypatch):
-    # 「同类只告一次」的集合是进程级的：用例间清空，否则断言次数随执行顺序漂移。
+    # 「同类只告一次」的集合是进程级的：用例间清空，否则断言次数随执行顺序变化。
     monkeypatch.setattr(system_state, "_warned_failures", set())
     system_state.invalidate_cache()
     yield
@@ -78,7 +78,7 @@ def test_oserror_is_tolerated_too(monkeypatch):
 
 
 def test_admission_checks_fail_open_and_stay_total(broken_db):
-    # 直读 + 缓存读两条路径都不得抛：中间件与登录闸都在事件循环上调用它们。
+    # 直读 + 缓存读两条路径都不得抛：中间件与登录校验都在事件循环上调用它们。
     for _ in range(3):
         assert system_state.is_enabled() is False
         assert system_state.is_enabled_fresh() is False

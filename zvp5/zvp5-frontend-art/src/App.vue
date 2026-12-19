@@ -56,7 +56,7 @@ if ('serviceWorker' in navigator) {
 }
 
 // 退出/右键都走 addEventListener：直接占用 window.onbeforeunload / oncontextmenu
-// 会顶掉挂在同一槽位上的其它监听，且卸载时无痕可清。
+// 会覆盖同一槽位上注册的其它监听，且卸载时无法清理。
 function handleBeforeUnload(e: BeforeUnloadEvent) {
   if (location.pathname.startsWith('/activity/create/') || location.pathname.endsWith('/modify')) {
     e.preventDefault()
@@ -199,8 +199,8 @@ watch(
 )
 
 // 登录揭示：登录成功瞬间就挂一层不透明覆盖，先挡住 nav/topbar；
-// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“幕布等待”，
-// 不会先闪一下导航。等待超过 6s 兜底撤掉，避免卡死。
+// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“等待揭示动画”，
+// 不会先闪现导航。等待超过 6s 后强制移除覆盖层，避免卡死。
 const loginRevealPending = ref(false)
 const loginRevealVisible = ref(false)
 const loginRevealStarted = ref(false)
@@ -314,7 +314,7 @@ const banCountdown = ref(0)
 const banLocked = computed(() => userStore.bannedNoticeAt > 0)
 const banFinalizing = ref(false)
 
-// 原因来自 403 响应头(X-Ban-Reason);后端偶发不带时用兜底原因,不让文案出现空洞。
+// 原因来自 403 响应头(X-Ban-Reason);后端偶发不带时使用默认原因,避免文案空缺。
 // 期限:banUntil === 0(含空串头)按永久呈现,否则按本地时区格式化到分钟。
 const banReasonText = computed(() => userStore.banReason || t('nav.banned.reasonFallback'))
 const banUntilText = computed(() =>
@@ -352,7 +352,7 @@ function updateBanCountdown() {
   const left = BAN_NOTICE_SECONDS - (Date.now() - userStore.bannedNoticeAt) / 1000
   banCountdown.value = Math.max(0, Math.ceil(left))
   // 到点后由 ZBanScreen 先播完粒子消散，再 emit ack 调 finalizeBan；
-  // 这里不能提前卸载遮罩，否则粒子动画会被硬切掉。
+  // 这里不能提前卸载遮罩，否则粒子动画会被强制截断。
 }
 
 watch(
@@ -386,7 +386,7 @@ watch(
 )
 
 // 客户端违规检测(iframe / 学海桥缺失 / devtools)只在已登录且不在登录页时巡检,
-// 登录页自身没有 token 也没有业务页面,巡检只会白跑;登出或组件卸载立即停机。
+// 登录页自身没有 token 也没有业务页面,巡检没有实际作用;登出或组件卸载立即停机。
 // 所有检测键按账号 oid 隔离:登录时注入账号,登出(由登录态切回否)时清掉
 // 当前账号的键,同机切换账号不会把上一人的节流状态带过来。
 function syncPlatformGuard(_newState: [boolean, string], oldState?: [boolean, string]) {
@@ -493,7 +493,7 @@ const VIEW_FAMILY: Record<string, string> = {
 const viewKey = computed(() => {
   const name = route.name?.toString() ?? ''
   // 学生详情头部滑块（info/activity/modify/logs）只切路由末段，外壳必须常驻；
-  // 按学生 id 归族，既避免每次点滑块整页重挂载，也不会和 `/user` 首页撞 key。
+  // 按学生 id 归族，既避免每次点滑块整页重挂载，也不会与 `/user` 首页的 key 冲突。
   if (name === 'user-page' || name === 'user-action') {
     return `/user/${route.params.id ?? ''}`
   }

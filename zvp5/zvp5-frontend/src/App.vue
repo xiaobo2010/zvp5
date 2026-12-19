@@ -58,7 +58,7 @@ if ('serviceWorker' in navigator) {
 }
 
 // 退出/右键都走 addEventListener：直接占用 window.onbeforeunload / oncontextmenu
-// 会顶掉挂在同一槽位上的其它监听，且卸载时无痕可清。
+// 会覆盖挂在同一槽位上的其它监听，且卸载时可完整清理。
 function handleBeforeUnload(e: BeforeUnloadEvent) {
   if (location.pathname.startsWith('/activity/create/') || location.pathname.endsWith('/modify')) {
     e.preventDefault()
@@ -201,8 +201,8 @@ watch(
 )
 
 // 登录揭示：登录成功瞬间就挂一层不透明覆盖，先挡住 nav/topbar；
-// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“幕布等待”，
-// 不会先闪一下导航。等待超过 6s 兜底撤掉，避免卡死。
+// 等路由真正离开登录页后再启动 2.8s 时间线。这样慢接口只表现为“覆盖层等待”，
+// 不会先闪一下导航。等待超过 6s 时作为最后保障自动撤掉，避免卡死。
 const loginRevealPending = ref(false)
 const loginRevealVisible = ref(false)
 const loginRevealStarted = ref(false)
@@ -313,7 +313,7 @@ const banCountdown = ref(0)
 const banLocked = computed(() => userStore.bannedNoticeAt > 0)
 const banFinalizing = ref(false)
 
-// 原因来自 403 响应头(X-Ban-Reason);后端偶发不带时用兜底原因,不让文案出现空洞。
+// 原因来自 403 响应头(X-Ban-Reason);后端偶发不带时使用默认原因,不让文案出现空缺。
 // 期限:banUntil === 0(含空串头)按永久呈现,否则按本地时区格式化到分钟。
 const banReasonText = computed(() => userStore.banReason || t('nav.banned.reasonFallback'))
 const banUntilText = computed(() =>
@@ -351,7 +351,7 @@ function updateBanCountdown() {
   const left = BAN_NOTICE_SECONDS - (Date.now() - userStore.bannedNoticeAt) / 1000
   banCountdown.value = Math.max(0, Math.ceil(left))
   // 到点后由 ZBanScreen 先播完粒子消散，再 emit ack 调 finalizeBan；
-  // 这里不能提前卸载遮罩，否则粒子动画会被硬切掉。
+  // 这里不能提前卸载遮罩，否则粒子动画会被直接截断。
 }
 
 watch(
@@ -385,7 +385,7 @@ watch(
 )
 
 // 客户端违规检测(iframe / 学海桥缺失 / devtools)只在已登录且不在登录页时巡检,
-// 登录页自身没有 token 也没有业务页面,巡检只会白跑;登出或组件卸载立即停机。
+// 登录页自身没有 token 也没有业务页面,巡检不会产生有效结果;登出或组件卸载立即停机。
 // 所有检测键按账号 oid 隔离:登录时注入账号,登出(由登录态切回否)时清掉
 // 当前账号的键,同机切换账号不会把上一人的节流状态带过来。
 function syncPlatformGuard(_newState: [boolean, string], oldState?: [boolean, string]) {
@@ -441,7 +441,7 @@ locale.value = 'zh-CN'
 
 const { width, height } = useWindowSize()
 
-// 竖屏（窄高比）时 UserNav 自带底部悬浮药丸导航，App 外壳只需给底部 dock 让位；
+// 竖屏（窄高比）时 UserNav 自带底部悬浮导航，App 外壳只需给底部 dock 让位；
 // 横屏时 UserNav 走左侧玻璃栏。折叠/抽屉状态已随旧侧边栏一并移除。
 const verticalMode = ref<boolean>(width.value < height.value * 1.2)
 
@@ -509,7 +509,7 @@ const VIEW_FAMILY: Record<string, string> = {
 const viewKey = computed(() => {
   const name = route.name?.toString() ?? ''
   // 学生详情头部滑块（info/activity/modify/logs）只切路由末段，外壳必须常驻；
-  // 按学生 id 归族，既避免每次点滑块整页重挂载，也不会和 `/user` 首页撞 key。
+  // 按学生 id 分组，既避免每次点滑块整页重挂载，也不会和 `/user` 首页的 key 冲突。
   if (name === 'user-page' || name === 'user-action') {
     return `/user/${route.params.id ?? ''}`
   }
@@ -664,7 +664,7 @@ onUnmounted(() => {
 }
 
 /* 全局蜂窝底纹：固定在视口上，负 z-index 落在内容区底色之上、卡片之下。
-   内容区自身有 isolation + overflow，这里必须 fixed 才不会被滚动内容带跑。 */
+   内容区自身有 isolation + overflow，这里必须 fixed 才不会被滚动内容带动。 */
 .yg-page-hex {
   position: fixed;
   inset: 0;
@@ -681,7 +681,7 @@ onUnmounted(() => {
   font-size: 1.2rem;
 }
 
-/* 竖屏底部 dock（UserNav 悬浮药丸）让位：药丸 56px(--yg-header-height 令牌同值)
+/* 竖屏底部 dock（UserNav 悬浮导航）让位：悬浮导航 56px(--yg-header-height 令牌同值)
    + 离底 12px(--yg-space-3) + 手势/刘海安全区 + 内容自身 16px 留白(--yg-space-4)。
    抽成 --yg-content-bottom-inset 是为了让页面（如服务器页）算自身高度时引用同一份
    数值，不必各自硬编码 96px；横屏不挂 is-portrait，padding 仍是 base.css 的 24px。 */

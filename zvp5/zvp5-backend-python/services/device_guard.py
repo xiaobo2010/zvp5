@@ -2,11 +2,11 @@
 
 **为什么把「设备」当成独立主体**：账号密码正确也可能来自一台不属于本人的
 设备（借来的平板、被人抄走的学号+密码）。旧的 observe-only 绑定只记日志不拦，
-等于把「设备是身份的一部分」这条事实丢掉。这里的设备闸与账号闸**互不代替**：
+等于忽略「设备是身份的一部分」这条事实。这里的设备校验与账号校验**互不代替**：
 
-* 设备闸（:func:`device_ban_status`）判的是「这台机器还能不能登」，
+* 设备校验（:func:`device_ban_status`）判的是「这台机器还能不能登」，
   命中时**绝不封当前账号**——同一台机器可能马上有别人来登；
-* 账号闸仍由 ``util.ban`` / ``services.ban_rules`` 负责。
+* 账号校验仍由 ``util.ban`` / ``services.ban_rules`` 负责。
 
 **为什么不物理同步账号封禁与设备封禁**：只有「临时密码连错」这一类证据能确认
 「有人在这台机器上冒用身份」，才写显式 ``BANNED_DEVICES`` 行；而且只封**这台
@@ -46,7 +46,7 @@ DEVICE_CHALLENGE_TTL_MINUTES = 5
 MAX_TEMP_ATTEMPTS = 3
 # 一次登录最多 bcrypt 比对几条有效临时密码。签发新码时会作废该用户此前的未用码，
 # 正常情况下窗口里只有 1 条；上限留宽到 20 是为了应付「作废失败/并发签发」的
-# 残留——3 条会把用户手里仍然有效的旧码挡在扫描之外，正确密码被判错。
+# 残留——3 条会把用户手里仍然有效的旧码排除在扫描范围之外，正确密码被判错。
 MAX_TEMP_PASSWORDS_SCANNED = 20
 # 跨挑战累计失败上限：换一张挑战就重置 attempts，等于每次都有 3 次机会无限穷举。
 # 24 小时窗口内的失败总次数才是「有人在冒用」的证据。
@@ -57,7 +57,7 @@ RULE_CODE_FOREIGN_DEVICE = "foreign_device_login"
 # 但「封这台机器多久」是另一个梯度，与账号处罚分开演进。
 RULE_CODE_DEVICE_TEMP_PASSWORD = "device_temp_password_abuse"
 
-# 团支书及以上：不受「必须学海设备」与主设备闸约束，可自由换设备登入。
+# 团支书及以上：不受「必须学海设备」与主设备校验约束，可自由换设备登入。
 PRIVILEGED_ROLES = frozenset({"admin", "department", "secretary"})
 
 DEVICE_BANNED_MESSAGE = "这台设备由于违规使用，已被限制平台访问。"
@@ -103,7 +103,7 @@ class DeviceBanned(Exception):
 def has_privileged_role(roles: Any) -> bool:
     """``roles`` 缺失 / ``None`` / 坏类型一律按学生处理（无豁免）。
 
-    登录路径上不能用异常表达未知角色：一条脏数据只能让本人走学生口径，
+    登录路径上不能用异常表达未知角色：一条非法数据只能让本人按学生口径处理，
     不能把登录打成 500。
     """
     if not isinstance(roles, (list, tuple, set, frozenset)):
@@ -112,10 +112,10 @@ def has_privileged_role(roles: Any) -> bool:
 
 
 def has_admin_role(roles: Any) -> bool:
-    """只认 ``admin``：设备封禁豁免的边界比主设备闸窄。
+    """仅允许 ``admin``：设备封禁豁免的边界比主设备校验窄。
 
     ``PRIVILEGED_ROLES`` 里的团支书/部门管理员仍可能被设备规则拦下——
-    设备豁免是「管理员的平板被别人的封禁波及」的兜底，不是通用特权。
+    设备豁免用于「管理员的平板被别人的封禁波及」的情况，不是通用特权。
     """
     if not isinstance(roles, (list, tuple, set, frozenset)):
         return False
@@ -150,7 +150,7 @@ async def hash_temp_password_async(code: str) -> str:
 
 
 def generate_temp_password() -> str:
-    """8 位纯数字：人工念得出来，熵由「单次 + 30 分钟 + 3 次尝试」兜底。"""
+    """8 位纯数字：便于人工输入，安全性由「单次 + 30 分钟 + 3 次尝试」保障。"""
     return "".join(str(secrets.randbelow(10)) for _ in range(TEMP_PASSWORD_CODE_LEN))
 
 
@@ -164,7 +164,7 @@ def _to_local_naive(value: datetime | None) -> datetime | None:
     库里所有封禁时间列（``BANNED_DEVICES.UNTIL`` / ``BAN_RECORDS.EXPIRES_AT`` /
     ``USERS.BAN_UNTIL``）都是 ``TIMESTAMP``（无时区），判定端一律用
     ``datetime.now()``（本地 naive）比较。客户端 ``toISOString()`` 送来的是
-    aware UTC，直接绑定到 naive 列时驱动只会丢掉 ``tzinfo``、**保留 UTC 墙钟**：
+    aware UTC，直接绑定到 naive 列时驱动只会丢弃 ``tzinfo``、**保留 UTC 墙钟**：
     东八区下「封 24 小时」被读成「已过去 8 小时」，实际只封 16 小时。
 
     所以所有接受外部 ``until`` 的写入口都必须先过这里：aware → 本地时区 →
@@ -203,7 +203,7 @@ def _invalid_temp_password(remaining: int) -> HTTPException:
 
 
 # ---------------------------------------------------------------------------
-# 设备闸
+# 设备校验
 # ---------------------------------------------------------------------------
 
 
@@ -375,11 +375,11 @@ def _rule_max_attempts(rule: Any) -> int:
 async def _temp_attempt_policy() -> tuple[int, bool, dict]:
     """``(尝试上限, 规则是否启用, 规则配置)``。
 
-    按**检查项**取规则（``foreign_device_login``）：设备闸关心的是「这台机器
+    按**检查项**取规则（``foreign_device_login``）：设备校验关心的是「这台机器
     能不能登」，与管理员给规则起的名字无关；同一检查项最多一条规则，所以
     取到的配置是确定的。
 
-    读规则失败 → ``(默认上限, True, {})``：配置读不到是运维问题，不能顺手把封禁
+    读规则失败 → ``(默认上限, True, {})``：配置读不到是运维问题，不能一并把封禁
     也关掉（fail-open 到产品默认值）。规则**存在但停用** → ``(上限, False, cfg)``，
     调用方据此只拒绝本次登入、不封禁。
     """
@@ -571,8 +571,8 @@ async def verify_temp_password(
 
     await _log_temp_failure(request_url, user_oid, xuehai_id, attempts, limit, at)
 
-    # 正确密码在上面已经放行：累计判定只看真正的失败，避免「手里有有效码却因为
-    # 之前手抖几次被锁死」。
+    # 正确密码在上面已经放行：累计判定只看真正的失败，避免「持有有效码却因为
+    # 此前的数次输错而被锁定」。
     await _reject_on_cumulative_failures(
         request_url, user_oid, xuehai_id, config, rule_enabled, at
     )
@@ -700,7 +700,7 @@ def _record_usable(record: Row, at: datetime) -> bool:
 
 
 def _match_temp_password(records: list[Row], code: str, at: datetime) -> Row | None:
-    """整批候选一次跑完：逐个 ``to_thread`` 只会换来一串线程池往返。
+    """整批候选一次执行完：逐个 ``to_thread`` 只会换来一串线程池往返。
 
     bcrypt cost 12 每次约 250ms，CPU 该花还是要花，但整批只应占用事件
     循环一次切换；扫描顺序与判定口径与原来的 for 循环逐条等价。
@@ -758,7 +758,7 @@ async def _device_owned_by_other(xuehai_id: str, user_oid: str) -> bool:
     """该设备号是否是**别人**的主设备（``xuehai_id`` 由客户端自报，可伪造）。
 
     判定失败按 ``True`` 处理：宁可少封一台机器，也不能因为查库失败把受害者的
-    主设备锁死。
+    主设备被锁定。
     """
     try:
         return await backends.get_users_repo().primary_owned_by_other(
@@ -900,7 +900,7 @@ async def _set_rule_ban_if_stronger(
 
     与 :func:`services.ban_rules.set_ban_unless_stronger` 同一语义，区别只在于
     必须复用调用方的 session：档位计数、``USERS`` 写入与流水必须是同一个事务，
-    否则并发两批会各自读到同一档位（跳档）或出现「已封但无流水」。
+    否则并发两批会各自读到同一档位（越级）或出现「已封但无流水」。
     """
     repo = backends.get_users_repo(session)
     effective = await repo.set_ban_if_stronger(
@@ -993,7 +993,7 @@ async def apply_account_ban(
     **档位与写入在同一个事务里**（真实仓储提供 ``ban_unit``）：先
     ``SELECT ... FOR UPDATE`` 锁住目标用户行，再数历史流水定档，最后写
     ``USERS`` 与 ``BAN_RECORDS`` 并只 commit 一次。并发两批同规则封禁因此
-    串行化——否则两边都读到 ``count = N``，各写一条流水，梯度直接跳一档。
+    串行化——否则两边都读到 ``count = N``，各写一条流水，梯度直接越级。
     """
     at = _to_local_naive(now) or datetime.now()
     reason = _clip_reason(reason)

@@ -121,7 +121,7 @@ def test_state_persists_after_cache_is_cleared(state_db: Path) -> None:
 def test_ttl_cache_returns_stale_value_until_invalidated(
     state_db: Path, monkeypatch
 ) -> None:
-    # TTL 调大：保证「未失效」这一断言不与真实 2s 窗口赛跑。
+    # TTL 调大：保证「未失效」这一断言不与真实 2s 窗口竞争。
     monkeypatch.setattr(system_state, "CACHE_TTL", 60.0)
     system_state.set_state(True, "演练", None, ACTOR)
     assert system_state.is_enabled() is True  # 预热缓存

@@ -9,12 +9,12 @@
   数据库 DML/DDL 都不存在；
 * 场景会话不出现在普通会话列表里（``AI_CONVERSATIONS.SCENE IS NULL`` 过滤）。
 
-门禁分两层：第一层是 AI 面的角色白名单（``_has_ai_access``，admin + department），
+权限校验分两层：第一层是 AI 面的角色白名单（``_has_ai_access``，admin + department），
 第二层是**场景级角色门槛**（``conversations.SCENE_MIN_ROLES``）。终端 / 文件编辑 /
 义工分析仍只有 admin 能进，部门角色拿不到；活动分析面向单个活动的公开信息，对
 学生会的 ``department`` 开放。映射缺省一律按「仅 admin」收紧，未知场景谁都不放行。
 
-门禁顺序固定：角色白名单 → 场景枚举（400）→ 场景级角色（403，**落审计**）→
+校验顺序固定：角色白名单 → 场景枚举（400）→ 场景级角色（403，**落审计**）→
 功能开关 ``ai.agent``。枚举先于角色与开关，是因为「场景名拼错」是参数错误，不是
 「没权限」也不是「能力被关掉」：三者混成一个码，运维会去查权限或开关配置，而问题
 其实在 URL 里。
@@ -172,7 +172,7 @@ async def _dispatch(
     user: dict,
     scene: str | None,
 ) -> JSONResponse:
-    """跑一次场景请求，协议壳统一（``action`` 收到本次 request_id 以便自行落审计）。"""
+    """执行一次场景请求，协议壳统一（``action`` 收到本次 request_id 以便自行落审计）。"""
     request_id = uuid4().hex
     if not _has_ai_access(user):
         await _audit(
@@ -190,7 +190,7 @@ async def _dispatch(
         return _error(
             exc.status_code, exc.code, exc.message, request_id=request_id
         )
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是可解析的形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是可解析的形状
         _logger.exception("ai scene request failed")
         await _audit(
             user,
@@ -222,7 +222,7 @@ async def submit_scene_run(
 ):
     """提交一次只读场景 run：立刻 202，用既有 ``GET /ai/runs/{run_id}`` 轮询。
 
-    门禁顺序：角色白名单（``_dispatch`` 里）→ 场景枚举 → 场景级角色 → 功能开关 →
+    校验顺序：角色白名单（``_dispatch`` 里）→ 场景枚举 → 场景级角色 → 功能开关 →
     入队。枚举先于角色，是因为「场景名拼错」是参数错误（400），不是「场景进不去」
     （403）；角色先于开关，是因为「这个场景不给你」与「这项能力被关掉」是两件事，
     后者是管理员的配置，不该盖住前者。

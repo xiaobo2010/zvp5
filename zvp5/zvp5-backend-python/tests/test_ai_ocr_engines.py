@@ -1,9 +1,9 @@
 """OCR 引擎适配器 / 注册表 / 仓储 / 站点额度的离线契约。
 
-三块各自钉一件事，都是「写错了不会报错、只会在生产上静默出错」的形状：
+三块各自固定一件事，都是「写错了不会报错、只会在生产上静默出错」的形状：
 
 * **归一化**：上层只依赖 ``text`` / ``lines`` / ``engine`` / ``raw``，所以置信度
-  必须统一到 ``0..1``（腾讯给 0-100，除错一次不会有人发现，只会让排序悄悄坏掉）、
+  必须统一到 ``0..1``（腾讯给 0-100，换算错误不会有人察觉，只会让排序静默出错）、
   ``box`` 允许 ``None``、空结果算成功而不是异常。SDK 层用 monkeypatch 替换
   ``_load_*_sdk``（延迟导入的那一层），断言**入参组装**（base64 无前缀、
   ``LanguageType=zh``、阿里 body 是二进制）与出参归一化。
@@ -11,7 +11,7 @@
   ``SHARED_OWNER_OID`` + ``ocr_<engine>``，非白名单 kind 必须拒绝（拼错 = 额度记到
   一行永远不会被查的记录上，等于没扣）。
 * **仓储**：SQL 形状按 ``literal_binds`` 编译后断言——排序键、enabled 过滤、
-  「``None`` = 不改」的 UPDATE 语义，以及崩溃式错误（撞名）必须抛而不是吞。
+  「``None`` = 不改」的 UPDATE 语义，以及冲突类错误（重名）必须向上抛出而不是忽略。
 
 不连库、不建引擎、不碰网络：所有上游都是假对象。
 """
@@ -320,7 +320,7 @@ def test_aliyun_request_sends_raw_bytes_and_sets_timeout(monkeypatch) -> None:
     )
 
     client = holder["client"]
-    # body 二选一时走 body：不吃「上游要能公网抓到图」的隐性前提。
+    # body 二选一时选择 body：避免依赖「上游能公网抓取图片」的隐性前提。
     assert client.request.body == PNG
     assert client.request.url is None
     assert client.runtime.read_timeout == ocr_engines.DEFAULT_TIMEOUT
@@ -358,7 +358,7 @@ def test_aliyun_non_json_data_is_an_empty_result(monkeypatch) -> None:
 
 
 def test_registry_covers_every_ddl_kind() -> None:
-    # 两处都写死五元组：只断言 ``set(ENGINES) == set(ENGINE_KINDS)`` 时，两边
+    # 两处都固定五元组：只断言 ``set(ENGINES) == set(ENGINE_KINDS)`` 时，两边
     # 一起漏掉同一个 kind 会静默通过——那正好是「DDL 拒收新 kind」的前置条件。
     expected_kinds = {
         ocr_engines.KIND_TENCENT,
@@ -413,7 +413,7 @@ class _FakeQuotaRepo:
 def test_site_kinds_are_the_engine_whitelist() -> None:
     assert quota.SITE_KIND_PREFIX == "ocr_"
     # 白名单必须由注册表**派生**：只把字面量从 3 个换成 5 个，会让「新增引擎但
-    # 忘了同步额度口径」继续通过；这里同时钉住派生关系与具体五元组。
+    # 忘了同步额度口径」继续通过；这里同时固定派生关系与具体五元组。
     assert quota.SITE_KINDS == tuple(
         f"{quota.SITE_KIND_PREFIX}{kind}" for kind in ocr_engines.ENGINE_KINDS
     )
@@ -451,7 +451,7 @@ def test_site_consume_books_against_the_shared_owner(monkeypatch) -> None:
     assert kind == "ocr_aliyun"
     assert amount == 2
     # 传给仓储的 default_limit 必须是**站点口径**：回落到用户额度（100）会让站点
-    # 额度一建就满，几十个用户一天打满、之后全站 OCR 503（2026-10-24 上线实测）。
+    # 额度一建就满，几十个用户一天就会耗尽额度、之后全站 OCR 503（2026-10-24 上线实测）。
     assert default_limit == quota._default_limit("ocr_aliyun")
     assert default_limit != DEFAULT_QUOTA["af"]
 
@@ -624,7 +624,7 @@ def test_config_dict_survives_lob_and_garbage() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 仓储：session 归属 + 撞名
+# 仓储：session 归属 + 重名冲突
 # ---------------------------------------------------------------------------
 
 

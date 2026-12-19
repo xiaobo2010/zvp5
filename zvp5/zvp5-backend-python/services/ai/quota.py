@@ -32,7 +32,7 @@ V051 起 OCR 与对话共用一个 AF 池：一次识别折 ``AI_OCR_AF_COST`` �
 
 
 class QuotaError(Exception):
-    """额度参数错误；``code`` 直接回给客户端（路由层翻成 HTTP）。"""
+    """额度参数错误；``code`` 直接回给客户端（路由层转换为 HTTP）。"""
 
     def __init__(self, code: str, message: str, status_code: int = 400) -> None:
         super().__init__(message)
@@ -74,11 +74,11 @@ def period_now(now: datetime | None = None) -> str:
 def _default_limit(kind: str) -> int:
     """默认月额度。
 
-    站点级 ``ocr_*`` 走**站点口径**（``settings.AI_SITE_QUOTA`` → 兜底
+    站点级 ``ocr_*`` 走**站点口径**（``settings.AI_SITE_QUOTA`` → 默认
     ``AI_DEFAULT_SITE_OCR_MONTHLY_UNITS``），**不**回落到用户的
-    ``DEFAULT_QUOTA["af"]``：后者是「一个用户每月能用多少 AF」，前者是「平台愿意
-    为全站垫多少上游调用」，两者不是同一个维度。回落会让几十个用户一天打满站点
-    额度，之后全站 OCR 一起 503（2026-10-24 上线实测 limit=100 就是这个坑）。
+    ``DEFAULT_QUOTA["af"]``：后者是「一个用户每月可用多少 AF」，前者是「平台愿意
+    为全站承担多少上游调用」，两者不是同一维度。回退会让几十个用户一天耗尽站点
+    额度，之后全站 OCR 一起返回 503（2026-10-24 上线实测 limit=100 即此问题）。
 
     用户侧只有 ``af`` 一个 kind，没有「按前缀回落到大类」这回事了（V051 之前的
     ``ocr`` / ``chat`` 已归并）。
@@ -129,7 +129,7 @@ def default_limit_for(roles: list[str] | None, kind: str) -> int:
 
     **只影响新建行/新月份**：``limit_count`` 是写进库的事实，行一旦存在就按库
     里的值走（管理端 ``PUT /api/ai/quota/{oid}`` 可改）。所以这里不做「每次调用
-    重算上限」——那会让管理员手调的值被下一次调用悄悄覆盖。
+    重算上限」——那会让管理员手动调整的值被下一次调用静默覆盖。
 
     ``ocr_*`` 站点级 kind 与 ``_default_limit`` 一样回落到大类（站点额度没有角色
     维度，它是平台出资的）。

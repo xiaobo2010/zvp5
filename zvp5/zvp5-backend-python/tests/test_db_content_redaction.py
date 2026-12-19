@@ -1,4 +1,4 @@
-"""通用查询控制台的脱敏兜底（列名 + 值形状）离线用例。
+"""通用查询控制台的脱敏补充规则（列名 + 值形状）离线用例。
 
 替身会话只回答 ``exec_driver_sql``，不建任何真实连接。覆盖四种情况：
 
@@ -7,7 +7,7 @@
 3. 24 位 hex 的业务 oid 必须原样返回（脱敏过度等于控制台不可用）；
 4. 普通文本/数字不被误伤。
 
-跑法：``.venv/bin/python -m pytest tests/test_db_content_redaction.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_db_content_redaction.py -q``
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ async def _query(columns: list[str], rows: list[tuple]) -> dict:
 
 @pytest.mark.asyncio
 async def test_alias_cannot_bypass_redaction() -> None:
-    """列名是别名时，值形状仍然兜住。"""
+    """列名是别名时，值形状规则仍然生效。"""
     data = await _query(["X", "Y", "Z", "W"], [(BCRYPT, JWT, SHA256, MD5)])
 
     assert data["columns"] == ["X", "Y", "Z", "W"]
@@ -89,7 +89,7 @@ def test_column_name_rule_is_unchanged() -> None:
 
 
 def test_cipher_columns_are_redacted() -> None:
-    """AI 凭据的密文也是离线爆破素材，列名规则不能只认 ``SECRET``。"""
+    """AI 凭据的密文也是离线暴力破解素材，列名规则不能只认 ``SECRET``。"""
     assert db_content._redact_cell("API_KEY_CIPHER", "6Qk3m2vA") == "***"
     assert db_content._redact_cell("api_key_cipher", "6Qk3m2vA") == "***"
     assert db_content._redact_cell("SECRET_CIPHER", "6Qk3m2vA") == "***"

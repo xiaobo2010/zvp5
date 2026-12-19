@@ -128,7 +128,6 @@ function moveTo(type: string) {
   --el-border-radius-round: 0;
   --el-card-border-radius: 0;
   --el-tag-border-radius: 0;
-  --el-button-border-radius: 0;
 }
 
 html[data-theme='light'] .phx {
@@ -307,7 +306,7 @@ html[data-theme='light'] .phx {
   pointer-events: none;
 }
 
-/* hover 只给一层很淡的斜向洗色，不形成方块 */
+/* hover 只给一层很淡的斜向渐变，不形成方块 */
 .phx-tab::before {
   content: '';
   position: absolute;
@@ -623,7 +622,7 @@ html[data-theme='light'] .phx-list :deep(.el-tag.el-tag--danger) {
   }
 }
 
-/* 卡片斜向 clip reveal；终点多留 12px 余量，结束时硬阴影不会“跳出来” */
+/* 卡片斜向 clip reveal；终点多留 12px 余量，结束时硬阴影不会突然露出 */
 @keyframes phx-card-in {
   from {
     opacity: 0;

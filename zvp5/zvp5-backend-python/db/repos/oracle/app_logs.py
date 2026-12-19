@@ -181,7 +181,7 @@ def _filter(
     ``exclude_types`` 只在**没有** ``types`` 白名单时生效（``logs_router`` 用它
     默认隐藏 ``login_fail``）；显式指定类型时管理员要看什么就给什么。
 
-    ``types``/``levels`` 走 :func:`_chunked_in`：两者都来自逗号串，值多了会撞上
+    ``types``/``levels`` 走 :func:`_chunked_in`：两者都来自逗号串，值多了会触发
     Oracle 的 ``IN`` 元素上限（ORA-01795 → 500），分块后单条语句仍然成立。
     """
     conds: list[Any] = []
@@ -221,7 +221,7 @@ def _filter(
         if filters.get(key):
             conds.append(func.lower(column).like(like_pattern(filters[key]), escape="\\"))
     if filters.get("user_query"):
-        # 用子查询保持列表和空页兜底 COUNT 的过滤口径一致，不引入笛卡尔积。
+        # 用子查询保持列表和空页补充 COUNT 的过滤口径一致，不引入笛卡尔积。
         pattern = like_pattern(filters["user_query"])
         conds.append(app_logs_tbl.c.app_user.in_(
             select(users_tbl.c.oid).where(or_(
@@ -304,7 +304,7 @@ def _count_stmt(
     exclude_types: list[str] | None = None,
     filters: dict[str, str] | None = None,
 ):
-    """页码越界（窗口计数不可观测）时的兜底总数。
+    """页码越界（窗口计数不可观测）时的后备总数。
 
     正常翻页不再执行本语句：``_list_stmt`` 已经把总数带回来了。
     """
@@ -340,7 +340,7 @@ def _list_for_user_stmt(user_oid: str, query: str, page: int, size: int):
 
 
 def _count_for_user_stmt(user_oid: str, query: str):
-    """页码越界时的兜底总数（同 :func:`_count_stmt`）。"""
+    """页码越界时的后备总数（同 :func:`_count_stmt`）。"""
     return (
         select(func.count())
         .select_from(app_logs_tbl)
@@ -459,7 +459,7 @@ def _count_by_user_ltype_stmt(
 
     谓词顺序对应 ``ix_app_logs_user_ts``（``app_user`` + ``ts_raw``）与
     ``ix_app_logs_type_level_ts`` 的前缀 ``ltype``：等值列在前、范围列在后，
-    两个索引都能被吃到。``contains`` 是**补充**条件（同一 ``ltype`` 下靠 ``data``
+    两个索引都能被使用。``contains`` 是**补充**条件（同一 ``ltype`` 下靠 ``data``
     摘要区分两条规则，例如登录失败里的 ``banned`` 标记），走 ``LOWER(data) LIKE``
     并转义通配符，让它只是字符串比较而不是正则。
     """
@@ -564,7 +564,7 @@ class OracleAppLogsRepo:
         """一页日志与总数 ``(rows, total)``；``page`` 从 1 起，``size`` 上限 100。
 
         总数由 ``COUNT(*) OVER()`` 与数据同一条语句返回，常规翻页不再额外执行
-        ``COUNT(*)``。只有空页（页码越界）才补一条兜底 count——空页本身看不出
+        ``COUNT(*)``。只有空页（页码越界）才补一条补充 count——空页本身看不出
         真实总数，且第一页为空时总数必然为 0，无需查库。
 
         ``exclude_types`` 是黑名单，仅在 ``types`` 为空时生效（管理端默认隐藏

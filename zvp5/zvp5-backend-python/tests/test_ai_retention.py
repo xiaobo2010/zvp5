@@ -12,7 +12,7 @@
 全部离线：三张表的仓储都是 fake，``backends.get_*_repo`` 被 monkeypatch，
 不建引擎、不连库。
 
-跑法：``.venv/bin/python -m pytest tests/test_ai_retention.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_ai_retention.py -q``
 """
 
 from __future__ import annotations
@@ -188,7 +188,7 @@ def test_the_batch_ceiling_stops_the_drain(repos, monkeypatch):
 
     assert len(ai.purges) == 2
     assert result["ai_call_logs"]["deleted"] == BATCH_SIZE * 2
-    # 触顶后仍有剩行：结果里报的是跑完之后的真实计数。
+    # 达到上限后仍有剩余行：结果里报告的是执行完成后的真实计数。
     assert result["ai_call_logs"]["remaining"] == 11
 
 

@@ -5,7 +5,7 @@ const props = withDefaults(
   defineProps<{
     /** 六边形外接圆半径（= 边长），单位 px；越大网格越疏 */
     size?: number
-    /** 描边颜色；默认继承宿主 currentColor，也接受 var(--x) */
+    /** 描边颜色；默认继承父组件 currentColor，也接受 var(--x) */
     color?: string
     /** 整体不透明度 0–1 */
     opacity?: number
@@ -20,7 +20,7 @@ const props = withDefaults(
      * 经过的网格先变亮再回落。只动 mask-position，不重排。
      */
     sweep?: boolean
-    /** 层叠位置，宿主按需覆盖 */
+    /** 层叠位置，由调用方按需覆盖 */
     zIndex?: number
   }>(),
   {

@@ -7,7 +7,7 @@
 * 重置把 ``used`` 清零并保留 ``limit_count``；行不存在时幂等成功、回落默认额；
 * 非法 ``kind`` / 负数 ``limit_count`` 回 400 + 稳定错误码，而不是 500。
 
-全部离线：额度仓储打桩（内存 dict），服务的月份口径、默认额、校验与路由层的
+全部离线：额度仓储使用测试桩（内存 dict），服务的月份口径、默认额、校验与路由层的
 权限/响应包装都是真实代码。
 """
 
@@ -189,7 +189,7 @@ def test_snapshot_only_returns_the_unified_af_pool(api) -> None:
     """V051 收敛后快照只有一条 ``af``；库里的历史 kind 行不再出现在视图里。"""
     _client, repo, _log = api
     repo.seed(TARGET_OID, "af", used=9, limit=100)
-    # 手工塞一条历史行（迁移已归并，这里模拟「有人绕过代码写回 chat」）。
+    # 手工插入一条历史行（迁移已归并，这里模拟「有人绕过代码写回 chat」）。
     repo.seed(TARGET_OID, "chat", used=5, limit=50)
 
     data = asyncio.run(quota_service.snapshot(TARGET_OID, roles=["department"]))
@@ -237,7 +237,7 @@ def test_admin_default_baseline_comes_from_the_target_users_roles(api) -> None:
 
 
 def test_snapshot_uses_roles_for_the_default_baseline(api) -> None:
-    """仓储行不存在时，``snapshot`` 直接吃 ``roles`` 算默认值（服务层契约）。"""
+    """仓储行不存在时，``snapshot`` 直接使用 ``roles`` 计算默认值（服务层契约）。"""
     _client, _repo, _log = api
 
     data = asyncio.run(quota_service.snapshot(TARGET_OID, roles=["admin"]))

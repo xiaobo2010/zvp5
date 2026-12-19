@@ -14,12 +14,12 @@
 与正文，``version`` 由仓储自增，客户端据此把这条重新标记为未读。停用/启用走
 ``active``，删除 CHANGELOG 只把公告置为 inactive，不硬删——发布过是既成事实。
 
-**为什么所有对外函数都吞异常**：调用点在 CHANGELOG 的写路由上。公告同步失败
+**为什么所有对外函数都捕获忽略异常**：调用点在 CHANGELOG 的写路由上。公告同步失败
 只能少一条通知，绝不能把「管理员保存版本记录」这个主流程打成 500，也不能让
 ``GET /api/version`` 依赖的基础表写入失败。失败一律落 ``warning`` 日志（带
 ``exc_info``），事后可追。
 
-**为什么截断按条目边界**：公告正文是给人看的 Markdown 列表。按字符硬切会切出
+**为什么截断按条目边界**：公告正文是供人阅读的 Markdown 列表。按字符硬切会切出
 半个汉字、半条版本说明；停在最后一条完整的 ``- item`` 之前再补一行 ``- ……``，
 读者能看出「还有更多，去 CHANGELOG 看」，而不会看到一条断句。
 """
@@ -42,7 +42,7 @@ SYSTEM_AUTHOR_NAME = "SYSTEM"
 #: ``NOTIFICATIONS.TITLE`` 的列宽（200 CHAR）。
 TITLE_MAX = 200
 #: ``NOTIFICATIONS.CONTENT`` 是 ``VARCHAR2(4000 CHAR)``，但 Oracle 同时限制
-#: 4000 **字节**——中文按 UTF-8 算 3 字节/字，只按字符数校验会撞 ORA-12899。
+#: 4000 **字节**——中文按 UTF-8 算 3 字节/字，只按字符数校验会触发 ORA-12899。
 CONTENT_MAX_CHARS = 4000
 CONTENT_MAX_BYTES = 4000
 
@@ -162,7 +162,7 @@ async def sync_changelog_notification(entry: dict[str, Any]) -> dict[str, Any] |
             existing["_id"], title=title, content=content
         )
         return row
-    except Exception:  # noqa: BLE001 - 公告是旁路，任何失败都只能降级
+    except Exception:  # noqa: BLE001 - 公告是独立辅助路径，任何失败都只能降级
         _logger.warning(
             "同步 CHANGELOG %s 的版本公告失败", oid or "?", exc_info=True
         )
@@ -187,7 +187,7 @@ async def deactivate_changelog_notification(changelog_oid: str) -> bool:
             return False
         row, _version = await repo.update(existing["_id"], active=False)
         return row is not None
-    except Exception:  # noqa: BLE001 - 同上，删除 CHANGELOG 不能被公告拖垮
+    except Exception:  # noqa: BLE001 - 同上，删除 CHANGELOG 不能因公告处理失败而受影响
         _logger.warning(
             "停用 CHANGELOG %s 的版本公告失败", oid or "?", exc_info=True
         )
@@ -212,7 +212,7 @@ async def backfill_changelog_notifications(
     target = "" if activate_version is None else str(activate_version).strip()
     try:
         entries = await backends.get_changelog_repo().list_all()
-    except Exception:  # noqa: BLE001 - 回填是运维旁路，失败只记日志
+    except Exception:  # noqa: BLE001 - 回填是运维辅助操作，失败只记日志
         _logger.warning("读取 CHANGELOG 失败，版本公告回填中止", exc_info=True)
         return stats
 

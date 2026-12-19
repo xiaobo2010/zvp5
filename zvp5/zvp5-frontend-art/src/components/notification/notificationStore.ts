@@ -5,7 +5,7 @@
  * （通知 oid -> 读到的单条版本号），`read[oid] >= notification.version` 即为已读；
  * 通知被管理员编辑（version + 1）后会重新变回未读。已读跟着账号走，换设备同样生效。
  *
- * 「不再显示」是设备级偏好，只落本地，永不上云。
+ * 「不再显示」是设备级偏好，仅写入本地，永不上云。
  *
  * 读写的三段式：
  *   1) 乐观更新：先把 oid 记进 pendingRead，界面立刻不再算未读；
@@ -15,7 +15,7 @@
  *
  * 脏读防护：
  *   - 服务端 read 映射与本地 pending 一律「取大」合并，较慢的旧响应不会把刚写入的
- *     版本打回未读；
+ *     版本回退为未读；
  *   - 账号切换用代际计数（generation）作废旧请求的响应，旧账号的通知不会漏进
  *     当前账号的视图。
  */
@@ -46,7 +46,7 @@ import {
   type NotificationMarker
 } from '@/utils/notificationState'
 
-/** 单次同步最多补写多少条历史已读（避免一次性打爆接口）。 */
+/** 单次同步最多补写多少条历史已读（避免单次请求过多）。 */
 const LEGACY_FLUSH_LIMIT = 30
 
 /**
@@ -54,10 +54,10 @@ const LEGACY_FLUSH_LIMIT = 30
  *
  * 老版本后端没有 `/v1/notifications/read`：`GET` 会被 `/{oid}` 的 PUT/DELETE
  * 命中而返回 405，`POST /{oid}/read` 同理。命中一次就停止轮询，避免每次同步
- * 都打一发必然失败的请求；`bindNotificationAccount` 会重置它，所以后端上线
+ * 都发出必然失败的请求；`bindNotificationAccount` 会重置它，所以后端上线
  * 后重新登录即恢复，无需改前端。
  *
- * 注意这不是「吞掉错误」：真正失败（5xx / 网络）不算端点缺失，仍会走
+ * 注意这不是「忽略错误」：真正失败（5xx / 网络）不算端点缺失，仍会走
  * readFailed 与重试入口；列表接口失败也照旧标记 failed。
  */
 const readEndpoint = { available: true }

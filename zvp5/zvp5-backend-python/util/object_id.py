@@ -24,11 +24,11 @@ try:  # 驱动层异常可能没被 SQLAlchemy 包成 DBAPIError（如连接中�
     import oracledb
 
     _DRIVER_ERRORS: tuple[type[BaseException], ...] = (oracledb.Error,)
-except ImportError:  # pragma: no cover - oracledb 是硬依赖，仅为导入路径兜底
+except ImportError:  # pragma: no cover - oracledb 是硬依赖，仅用于兼容导入路径
     _DRIVER_ERRORS = ()
 
 # 数据库不可用 ≠ 凭据无效：401/403 会让前端立刻退到登录页，把一次短暂的
-# DB 抖动伪装成「登录过期」。503 才是可重试的事实。
+# DB 抖动会被误报为「登录过期」。503 才是可重试的事实。
 DB_UNAVAILABLE_DETAIL = "数据库暂时不可用，请稍后重试"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token", auto_error=False)
@@ -161,17 +161,17 @@ async def require_password_verification(
     *,
     detail: str = PASSWORD_VERIFICATION_REQUIRED,
 ) -> dict:
-    """高危操作的「密码再认证」闸：必须是一张**本人**的 ``purpose=verify`` 短令牌。
+    """高危操作的「密码再认证」校验：必须是一张**本人**的 ``purpose=verify`` 短令牌。
 
     令牌由 ``POST /api/v1/users/auth``（purpose='verify'）用密码换出，5 分钟有效。
     这里沿用 ``_authenticate`` 的既有一切判定（签名、过期、scope、封禁、sid），
-    只把「缺令牌 / 无效 / 过期 / 伪造 / 不是本人」统一翻成 **403**：
+    只把「缺令牌 / 无效 / 过期 / 伪造 / 不是本人」统一转换为 **403**：
 
-    前端 axios 拦截器把 401 当作「登录过期」，会清会话并跳登录页——密码框里打错
-    一次就把用户踢出去，属于明显的错误语义。403 只表示「这次动作缺一次复核」。
+    前端 axios 拦截器把 401 当作「登录过期」，会清会话并跳登录页——密码框里输错
+    一次就会强制用户退出登录，属于明显的错误语义。403 只表示「这次动作缺少一次复核」。
 
     ``exception=False`` 让 ``_authenticate`` 返回 ``None`` 而不是抛 401；库不可用时
-    它仍会抛 503，那是完全不同的事实，不能被吞成 403。
+    它仍会抛 503，那是完全不同的情况，不能被降级为 403。
     """
     verified = await _authenticate(verification_token, "short", False)
     if (
@@ -280,8 +280,8 @@ async def _authenticate(
             cache[token] = (user, token_scope, purpose)
         return user
     except (OperationalError, DatabaseError, InterfaceError, *_DRIVER_ERRORS) as exc:
-        # 认证要读库（用户 + 当前 roles）；库抖动必须翻成可重试的 503，
-        # 不能冒泡成 500，也不能伪装成 401。
+        # 认证要读库（用户 + 当前 roles）；库抖动必须转换为可重试的 503，
+        # 不能向上抛出成为 500，也不能误报为 401。
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=DB_UNAVAILABLE_DETAIL,

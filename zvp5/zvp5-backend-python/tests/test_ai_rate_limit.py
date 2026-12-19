@@ -115,7 +115,7 @@ async def test_zero_limit_means_unlimited(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unknown_kind_is_not_limited(monkeypatch):
-    """``rate_limit_per_minute`` 对未知 kind 返回 0，频控层不该替它兜底。"""
+    """``rate_limit_per_minute`` 对未知 kind 返回 0，频控层不应替它补默认限制。"""
     monkeypatch.setattr(rate_limit, "time", FakeTime())
 
     for _ in range(50):
@@ -139,7 +139,7 @@ async def test_reset_state_clears_every_bucket(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_buckets_are_pruned_when_the_table_grows(monkeypatch):
-    """key 数触顶时清掉过期桶，不让字典无限长大。"""
+    """key 数达到上限时清掉过期桶，防止字典无限增长。"""
     clock = _limits(monkeypatch, 1, window=1.0)
 
     for index in range(rate_limit.MAX_KEYS):
@@ -159,7 +159,7 @@ async def test_buckets_are_pruned_when_the_table_grows(monkeypatch):
 #
 # 频控状态在进程内存里，所以 ``--workers N`` 会让全局限额变成 N 倍。进程内阈值
 # 折算成 ``ceil(limit / N)`` 是对这个事实的补偿；单 worker 时必须**逐字节不变**
-# （上面的用例就是这条基线）。配置来源与非法值回退也在这里钉住。
+# （上面的用例就是这条基线）。配置来源与非法值回退也在这里验证。
 
 
 def _workers(monkeypatch, count: int) -> None:

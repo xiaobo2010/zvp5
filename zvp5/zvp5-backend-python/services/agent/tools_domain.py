@@ -17,7 +17,7 @@
 确认/重放时由 ``guard`` 现查库。
 
 账号供给（建号/初始密码）、角色变更、凭据重置**刻意不在本模块**：那属于账号
-供给与提权，需要比 agent 提案更强的人工流程（密码再认证、角色等级闸）。通用 DB
+供给与提权，需要比 agent 提案更强的人工流程（密码再认证、角色等级校验）。通用 DB
 写已对这些表做表级拒绝（``policy.GENERIC_WRITE_BLOCKED_TABLES`` +
 ``services.db_content`` 的服务层保护），agent 没有绕过它们的通道。
 """
@@ -43,7 +43,7 @@ MAX_USERS_PAGE = 100
 
 
 # --------------------------------------------------------------------------- #
-# 现查库的权限闸（token 里的 ``per`` 只是快照）
+# 现查库的权限校验（token 里的 ``per`` 只是快照）
 # --------------------------------------------------------------------------- #
 
 
@@ -67,7 +67,7 @@ async def ensure_volunteer_manager(user: dict) -> None:
         perms = set(await get_user_permissions(row) or [])
     except AgentError:
         raise
-    except Exception:  # noqa: BLE001 - 闸门故障按拒绝处理（fail closed）
+    except Exception:  # noqa: BLE001 - 校验故障按拒绝处理（fail closed）
         raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403) from None
     if not ({"admin", "department"} & perms):
         raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403)

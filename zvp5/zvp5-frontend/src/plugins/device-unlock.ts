@@ -77,7 +77,7 @@ export function clearDeviceUnlock(): void {
  *
  * 非学海设备直接 resolve（返回空串，调用方无需分支）；有效缓存直接复用；
  * 否则弹密码框换一张 5 分钟临时凭证。用户取消会 reject，且不写缓存——
- * 调用方应当中止当前动作，不要吞掉这个 reject。
+ * 调用方应当中止当前动作，不要忽略这个 reject。
  */
 export async function ensureDeviceUnlock(options?: {
   reason?: string

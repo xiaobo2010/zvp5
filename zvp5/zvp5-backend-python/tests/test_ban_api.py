@@ -2,13 +2,13 @@
 
 覆盖读形状、写校验与写语义三块：
 
-* ``GET /rules``：``config`` / ``penalties`` 从 JSON 文本解析成对象，坏数据降级；
+* ``GET /rules``：``config`` / ``penalties`` 从 JSON 文本解析成对象，异常数据降级；
 * ``PUT /rules/{code}``：范围/升序校验 422、未知 code 404、局部更新只动传入字段
   （``config`` 缺省项按现值合并，不能把另一项冲掉）；
 * ``GET /records``：``user_id`` 取学号、时间 ISO 字符串、``operator_name`` 来自
   操作人 join（规则封禁没有操作人 → ``None``）。
 
-全部离线：两个仓储打桩，不连 Oracle。
+全部离线：两个仓储使用测试桩，不连 Oracle。
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ def api(monkeypatch):
         lambda *a, **k: SimpleNamespace(get_names=get_names),
     )
 
-    # 规则变更审计日志：与 devices_api 同款打桩，避免真去连库写日志。
+    # 规则变更审计日志：与 devices_api 相同方式使用测试桩，避免真去连库写日志。
     log = SimpleNamespace(
         entries=[],
         with_text=lambda text, type="", level="": (
@@ -344,7 +344,7 @@ def test_penalties_replacement(api) -> None:
 
 
 def test_penalties_allows_trailing_permanent(api) -> None:
-    """末位 ``null`` 表示「此后永久」，是种子梯度 [1,3,7,14,30,null] 的形状。"""
+    """末位 ``null`` 表示「此后永久」，种子数据采用 [1,3,7,14,30,null] 的阶梯形式。"""
     http, rules, _calls = api
     body = http.put(
         f"{PREFIX}/rules/foreign_device_login",
@@ -367,7 +367,7 @@ def test_penalties_still_accepts_all_int_gradient(api) -> None:
 
 
 def test_penalties_rejects_null_before_the_end(api) -> None:
-    """``null`` 之后的档位永远轮不到，配置就成了死数据，直接在写入口拒绝。"""
+    """``null`` 之后的档位永远轮不到，配置就成了无效数据，直接在写入口拒绝。"""
     http, _rules, calls = api
     response = http.put(
         f"{PREFIX}/rules/foreign_device_login", json={"penalties": [1, None, 7]}
@@ -415,7 +415,7 @@ def test_unknown_rule_is_404(api) -> None:
 
 
 def test_rule_change_writes_audit_log(api) -> None:
-    """改的是登录闸门阈值/梯度，必须留下「谁把什么从多少改成多少」。"""
+    """改的是登录限制的阈值/梯度，必须留下「谁把什么从多少改成多少」。"""
     http, _rules, calls = api
     body = http.put(
         f"{PREFIX}/rules/foreign_device_login",
@@ -468,7 +468,7 @@ def test_triggers_lists_registered_checks(api) -> None:
 
     assert body["status"] == "ok"
     triggers = [item["trigger"] for item in body["data"]]
-    # 两个既有闸门的检查项排在最前（前端下拉的稳定顺序），后面是监控规则。
+    # 两个既有拦截规则的检查项排在最前（前端下拉的稳定顺序），后面是监控规则。
     assert triggers[:2] == ["foreign_device_login", "platform_misuse"]
     assert set(triggers[2:]) == {
         "login_failure_burst",
@@ -986,7 +986,7 @@ def test_banned_devices_shape(devices_api) -> None:
 
     assert body["code"] == 200
     assert body["metadata"] == {"size": 2, "page": 2, "perpage": 10}
-    # P2-b：单一形状 —— 只有 data + metadata，不再镜像 devices/total。
+    # P2-b：单一形状 —— 只有 data + metadata，不再一并返回 devices/total。
     assert "devices" not in body
     assert "total" not in body
     assert calls["pages"] == [(2, 10, "", False)]
@@ -1125,7 +1125,7 @@ def test_banned_users_sql_excludes_expired_by_default() -> None:
 
     all_sql = _compiled(users_repo._banned_page_stmt("", 1, 20, True, STARTED))
     assert "users.banned = 1" in all_sql
-    # 不过滤时 WHERE 只剩闸门列（ban_until 仍在投影里，不参与谓词）。
+    # 不过滤时 WHERE 只剩封禁状态列（ban_until 仍在投影里，不参与谓词）。
     assert "WHERE users.banned = 1 ORDER BY" in all_sql
 
 
@@ -1303,7 +1303,7 @@ def users_api(monkeypatch):
 
 
 def test_cannot_ban_another_admin(users_api) -> None:
-    """封禁会轮换 session_id：锁死同级 admin 等于绕过双人授权。"""
+    """封禁会轮换 session_id：封禁同级 admin 等于绕过双人授权。"""
     http, state = users_api
 
     response = http.put(f"{USERS_PREFIX}/{PEER_ADMIN}/banned", json={"banned": True})

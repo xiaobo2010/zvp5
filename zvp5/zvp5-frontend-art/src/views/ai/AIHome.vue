@@ -53,8 +53,8 @@ const router = useRouter()
 const userStore = useUserStore()
 const { t } = useI18n()
 
-// 角色可能比页面晚一拍就绪（持久化恢复 / 登录后补权限）：用 computed 让管理员
-// 分区跟着权限出现，而不是在 setup 时拍一张快照就再也不更新。
+// 角色可能晚于页面就绪（持久化恢复 / 登录后补权限）：用 computed 让管理员
+// 分区随权限变化，而不是在 setup 时读取一次快照后不再更新。
 const isAdmin = computed(() => userStore.position.includes('admin'))
 const canUseAi = computed(
   () => isAdmin.value || userStore.position.includes('department')
@@ -302,7 +302,7 @@ watch(
  * 对话页：高度锁在内容区里。
  *
  * 只给 min-height 时，消息一长整页就会滚起来，输入区被顶到屏幕外；
- * 这里把高度定死、外层不滚，滚动交给消息区自己。
+ * 这里固定高度、外层不滚动，滚动交给消息区自己处理。
  *
  * max-height: 100% 以真实容器（.yg-layout__content 的内容盒）为准：
  * 离线横幅一出现，内容区就比视口矮，此时对话区必须跟着容器缩，
@@ -320,8 +320,8 @@ watch(
  * 页头与页签是固定件：不参与纵向压缩。
  *
  * 页签容器在 flex 里自动最小尺寸是 0；对话页一旦拿到长内容（长消息、代码块），
- * 就会把页签压成半截甚至整条消失，表现为「顶部选项卡不见了、点不到」。
- * 这里对所有方向锁死页头与页签的高度，压缩全部让给对话面板（它自己 overflow: hidden）。
+ * 就会把页签压缩截断甚至整条消失，表现为「顶部选项卡不见了、点不到」。
+ * 这里固定页头与页签的高度，压缩空间全部留给对话面板（它自己 overflow: hidden）。
  */
 .yg-ai-home__header,
 .ai-head,
@@ -375,7 +375,7 @@ watch(
   white-space: nowrap;
 }
 
-/* 桌面分区导航：扁平下划线，不抢内容区的视觉重量 */
+/* 桌面分区导航：扁平下划线样式，视觉权重低于内容区 */
 .ai-gateway-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -454,7 +454,7 @@ watch(
   white-space: nowrap;
 }
 
-/* 胶囊导航：换行铺开，任何宽度下都不许把入口裁掉半截。
+/* 胶囊导航：换行铺开，任何宽度下都不允许截断入口。
    之前 <600px 仍是横向滚动，手机/平板上「定时任务」这类长标签只能看到
    前半截（滚动条又被隐藏，看起来就是「显示不完整」）。
    这里沿用 7bd02c3d 在 ≥600px 用过的做法，直接对所有宽度生效；
@@ -543,7 +543,7 @@ watch(
 .yg-ai-home__panel {
   display: flex;
   flex-direction: column;
-  /* 吃掉页面头部与页签剩下的高度，交给对话区自己分配 */
+  /* 占满页面头部与页签的剩余高度，交由对话区自行分配 */
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -577,7 +577,7 @@ watch(
 }
 
 /*
- * 极矮横屏（横放手机、横屏小窗）：纵向像素是最稀缺的资源。
+ * 极矮横屏（横放手机、横屏小窗）：纵向空间最为紧张。
  * 页头与页签之间的间距先让出来，剩下的全部留给对话区。
  */
 @media (orientation: landscape) and (max-height: 600px) {

@@ -46,7 +46,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 /**
  * 读取维护状态。成功才写缓存;失败/超时返回 null 且不缓存,下次导航重试。
- * 同一时刻只允许一个在飞请求,避免并发导航放大请求。
+ * 同一时刻只允许一个在途请求,避免并发导航放大请求。
  * admin 与服务端同一次响应返回,不额外发请求。
  */
 async function readMaintenanceState(): Promise<MaintenanceState | null> {

@@ -57,7 +57,7 @@ CERT_PATH = os.path.join(
 
 # 缓存本体放在 ``main._cert_pem``（经 bindings 读写）：既有测试用
 # ``monkeypatch.setattr(main, "_cert_pem", None)`` 复位缓存，缓存必须挂在那个
-# 打桩点上；``python main.py`` 时宿主不在 sys.modules，bindings 会退回本地存储。
+# 注入点上；``python main.py`` 时主模块不在 sys.modules，bindings 会退回本地存储。
 _cert_lock = threading.Lock()
 
 

@@ -72,8 +72,8 @@ router = APIRouter(route_class=_DatabaseStatusRoute)
 # ---------------------------------------------------------------------------
 # 维护端点（services/db_maintenance.py）
 #
-# 所有校验都翻成 HTTPException：本 router 的 route_class 会把**非 HTTP** 异常
-# 统一变成 503，参数错误若走 ValueError 就会被伪装成「数据库不可用」。
+# 所有校验都转换为 HTTPException：本 router 的 route_class 会把**非 HTTP** 异常
+# 统一变成 503，参数错误若走 ValueError 就会被误报为「数据库不可用」。
 # ---------------------------------------------------------------------------
 
 
@@ -280,8 +280,8 @@ async def backup_run(
     只**提交**任务并立刻返回快照 —— 不能把请求挂 15 分钟；进度轮询
     ``GET /api/system/db/backup/progress``。已有备份在跑 → 409（沿用清理那边的既有
     约定）；提交失败 → 500 + 固定中文文案：``services.adb_backup`` 只抛领域异常，
-    必须在这里**显式**翻成 HTTPException，否则会被本 router 的 route_class 吞成 503
-    丢掉语义。失败原因（已脱敏的 stderr 摘要）只写审计日志，不回给客户端。
+    必须在这里**显式**转换为 HTTPException，否则会被本 router 的 route_class 捕获并转为 503，
+    丢失原始语义。失败原因（已脱敏的 stderr 摘要）只写审计日志，不回给客户端。
     """
     await _require_system_admin(user)
 

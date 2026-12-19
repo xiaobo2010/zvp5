@@ -5,7 +5,7 @@
 还是 ``str()``。这些细节都是**响应体契约**的一部分，所以这里不做「一刀切」，
 而是把每种语义各给一个名字——调用点按原语义挑一个，行为逐字不变。
 
-命名规律：``iso*`` 系列只认 ``datetime``（+ 少量显式的透传），不做时区推断；
+命名规律：``iso*`` 系列仅接受 ``datetime``（+ 少量显式的透传），不做时区推断；
 唯一会把 naive 当 UTC 的是 :func:`iso_utc`，那是给「ADB 会话时区 = UTC」的
 运维面时间戳用的。
 """
@@ -53,7 +53,7 @@ def iso_space_seconds(value: Any) -> str | None:
 def iso_text(value: Any) -> str | None:
     """``None`` → ``None``；``datetime`` → ``iso``；其它 → ``str(value)``。
 
-    用于「仓储已序列化、内存仓储给对象」的宽容投影：不丢值，也不猜类型。
+    用于「仓储已序列化、内存仓储给对象」的宽容投影：不丢值，也不推断类型。
     """
     if value is None:
         return None

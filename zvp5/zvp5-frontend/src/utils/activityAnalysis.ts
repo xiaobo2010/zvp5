@@ -204,7 +204,7 @@ export function buildActivityContextMarkdown(input: ActivityAnalysisInput): stri
     return full
   }
 
-  // 超预算时先砍描述：标识、基本信息与统计是分析的骨架，不动它们。
+  // 超预算时先删描述：标识、基本信息与统计是分析的核心内容，不动它们。
   const budget =
     ACTIVITY_CONTEXT_LIMIT -
     (full.length - description.length) -
@@ -222,6 +222,6 @@ export function buildActivityContextMarkdown(input: ActivityAnalysisInput): stri
     }
   }
 
-  // 兜底：连描述都砍完还超长（异常长的班级分布等），按字符硬截，绝不超预算。
+  // 最后保障：连描述都删完还超长（异常长的班级分布等），按字符硬截，绝不超预算。
   return sliceSafe(full, ACTIVITY_CONTEXT_LIMIT - ACTIVITY_CONTEXT_TRUNCATED.length - 1)
 }

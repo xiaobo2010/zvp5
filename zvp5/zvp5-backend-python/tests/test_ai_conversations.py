@@ -1,4 +1,4 @@
-"""会话业务层（``services/ai/conversations.py``）：视图 / 归属 / 游标 / 删除门禁。
+"""会话业务层（``services/ai/conversations.py``）：视图 / 归属 / 游标 / 删除权限校验。
 
 这一层最容易出事的不是 CRUD 本身，而是四件「漏了就静默」的事：
 
@@ -355,7 +355,7 @@ async def test_create_rejects_unknown_mode(env) -> None:
 
 @pytest.mark.asyncio
 async def test_view_marks_compaction_and_clamps_ratio(env, monkeypatch) -> None:
-    # 上限钉死成 1000：这个用例测的是「超限时 ratio 夹在 1.0」，不该随默认窗口
+    # 上限固定为 1000：这个用例测的是「超限时 ratio 夹在 1.0」，不应随默认窗口
     # 变大（32768 → 200000）而失效。
     monkeypatch.setattr(settings, "AI_MODEL_CONTEXT_LIMITS", {}, raising=False)
     monkeypatch.setattr(settings, "AI_DEFAULT_CONTEXT_LIMIT", 1000, raising=False)
@@ -601,7 +601,7 @@ async def test_append_round_hands_usage_to_the_batch(env) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 删除门禁
+# 删除权限校验
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -615,7 +615,7 @@ async def test_delete_is_blocked_by_an_active_run(env) -> None:
 
     assert caught.value.code == conversations.RUN_CONFLICT
     assert caught.value.status_code == 409
-    # 一步都没动：门禁在前，删除在后。
+    # 一步都没动：权限校验在前，删除在后。
     assert env.msg.calls == []
     assert env.runs.calls == []
     assert "a" * 32 in env.conv.rows
@@ -655,7 +655,7 @@ async def test_delete_purges_messages_runs_then_conversation(env) -> None:
     assert env.runs.calls == ["purge_runs"]
     assert env.conv.calls == ["delete_batched"]
     assert "a" * 32 not in env.conv.rows
-    # 顺序：消息与 run 必须早于会话本体（run 先删会丢掉提案归属的唯一线索）。
+    # 顺序：消息与 run 必须早于会话本体（先删 run 会丢失提案归属的唯一线索）。
     assert env.msg.batches == []
 
 
@@ -671,7 +671,7 @@ async def test_delete_of_foreign_conversation_is_404(env) -> None:
 
 
 # ---------------------------------------------------------------------------
-# R2 / R3：模型在创建时定死、思考强度可改
+# R2 / R3：模型在创建时固定、思考强度可改
 # ---------------------------------------------------------------------------
 
 

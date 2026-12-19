@@ -3,7 +3,7 @@
 这一层是**纯数据**：不判权限、不判计费、不拼 OpenAI 消息。权限在
 ``services.agent.tools`` 的注册表里（能力限制在工具定义层，而不是靠 prompt），
 循环与计费在 ``services.agent.executor``，写操作的提案在
-``services.agent.proposal``。唯一的例外是活动域两个写操作成功后追加的审计旁路
+``services.agent.proposal``。唯一的例外是活动域两个写操作成功后追加的审计辅助路径
 （:func:`_audit_member_write`）：它是「已落库」的补记，失败不影响业务结论。
 
 为什么把查询逻辑单独放这里而不是直接让工具调用路由函数：REST 端点与 agent
@@ -298,7 +298,7 @@ async def user_activities(*, user_id: str, page: int = 1, perpage: int = 10) -> 
     for row in rows:
         activity = row["activity"]
         if activity is None:
-            # 活动被删了但成员行还在：跳过而不是造一个空活动（与路由层一致）。
+            # 活动被删了但成员行还在：跳过而不是创建一个空活动（与路由层一致）。
             continue
         mine = row["member"]
         mine.pop("activity", None)
@@ -345,7 +345,7 @@ async def list_groups(
 
 
 # 与 ``routers/groups_router._CLASS_LIST_CAP`` / ``db.repos.oracle.groups._CLASS_LIST_CAP``
-# 同值：路由层先按上限取一页班级再在内存里合并权限组，共享层照抄这个上限。
+# 同值：路由层先按上限取一页班级再在内存里合并权限组，共享层沿用这个上限。
 _CLASS_LIST_CAP = 1000
 
 
@@ -398,7 +398,7 @@ AUDIT_TYPE_MEMBER_REVIEW = "activity_member_review"
 
 # 本层两个写函数的 ``user`` 参数是**可选**的：``tools.py`` 现有实现只把
 # (activity, member) 传下来，没有转传 user。审计需要「是谁」，所以由调用 impl 的
-# 那一层（``executor`` / ``proposal``）用 ContextVar 把操作者带进来，缺参时兜底；
+# 那一层（``executor`` / ``proposal``）用 ContextVar 把操作者传进来，缺参时使用后备值；
 # 两者都没有（脚本直调）时 operator 为空，日志里不会冒出别人的 oid。
 # 与 ``util.object_id.log_level_floor`` 同款做法。
 _OPERATOR: ContextVar[dict | None] = ContextVar("zvms_agent_operator", default=None)
@@ -417,7 +417,7 @@ def operator_context(user: dict | None):
 async def _audit_member_write(
     user: dict | None, action: str, detail: str, log_type: str
 ) -> None:
-    """写操作落库后补一条系统审计（旁路：失败只记 warning，不改结论）。"""
+    """写操作落库后补一条系统审计（独立辅助路径：失败只记 warning，不改结论）。"""
     operator = user or _OPERATOR.get() or {}
     try:
         await audit_system_op(
@@ -426,7 +426,7 @@ async def _audit_member_write(
             detail=detail[:500],
             log_type=log_type,
         )
-    except Exception:  # noqa: BLE001 - 审计是旁路，写失败不改变业务结论
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径，写失败不改变业务结论
         _logger.warning("agent %s audit write failed", action, exc_info=True)
 
 
@@ -436,7 +436,7 @@ async def apply_member_duration(
     """设定成员的时长（小时，非负）。
 
     计数模式（``mode``）沿用成员行上已有的值：工具只暴露「改时长」一件事，
-    改模式是另一条语义（会改变时长归入哪一类），不在这里顺手做。活动类型与
+    改模式是另一条语义（会改变时长归入哪一类），不在这里一并处理。活动类型与
     mode 的一致性校验保留（``hybrid`` 之外必须相等），与 REST 端点同口径。
     """
     try:
@@ -575,7 +575,7 @@ async def _invalidate_activity_cache(activity_id: str) -> None:
     try:
         await cache.forget(f"{cache.NS}:activity:{normalize_oid(activity_id)}")
         await cache.bump_epoch("activities")
-    except Exception:  # noqa: BLE001 - 缓存失效是旁路
+    except Exception:  # noqa: BLE001 - 缓存失效是独立辅助操作
         _logger.warning(
             "活动 %s 审核后失效缓存失败，保留旧值至 TTL", activity_id, exc_info=True
         )
@@ -688,7 +688,7 @@ def _schedule_activity_time_refresh(activity_id: str) -> None:
         from routers.activities_router import _schedule_user_time_refresh
 
         _schedule_user_time_refresh(activity_id)
-    except Exception:  # noqa: BLE001 - 重算是旁路
+    except Exception:  # noqa: BLE001 - 重算是独立辅助操作
         _logger.warning(
             "活动 %s 审核后调度时长重算失败，保留缓存旧值", activity_id, exc_info=True
         )
@@ -704,7 +704,7 @@ async def review_activity(
 
     * 权限用 ``volunteer.validate_check_permission(strict=True)``，且 **per 取自同一
       事务里锁定的当前用户行**（``get_for_update`` 不经过读穿缓存）——撤权/降级
-      在确认时立刻生效，不吃 token 快照；
+      在确认时立刻生效，不使用 token 快照；
     * Agent **只审核 ``pending``**：提案生成后状态若被他人推进，确认时直接 409，
       不会用旧提案把已生效的活动改成别的状态（不静默覆盖）；
     * 读在 ``get_for_update`` 行锁内完成，写用期望状态 CAS，提交后再失效缓存并

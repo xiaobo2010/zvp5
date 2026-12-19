@@ -3,7 +3,7 @@
 要点：
 
 * ``POST /api/system/db/backup/run`` → 管理员专属；``BackupBusy`` → 409；service 层
-  的 ``BackupTriggerError`` 由**路由层**翻成 500（断言不会被 route_class 吞成 503）；
+  的 ``BackupTriggerError`` 由**路由层**转换为 500（断言不会被 route_class 转换成 503）；
   成功写一条 ``adb_backup`` / ``warning`` 审计行；
   service 模块因此不依赖 fastapi（端点用例同时覆盖两条路径）；
 * ``GET /api/system/db/backup/progress`` → 冻结结构 + ``Cache-Control: no-store``；
@@ -14,7 +14,7 @@
 离线：日志是 ``tmp_path`` 里的假文件、``is-active`` 与子进程都被替身接管，**绝不**
 读 ``/var/log/adb-sync.log``、不执行 ``sudo``/``systemctl``、不连库。
 
-跑法：``.venv/bin/python -m pytest tests/test_adb_backup.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_adb_backup.py -q``
 """
 
 from __future__ import annotations
@@ -221,7 +221,7 @@ async def test_snapshot_ok_does_not_need_is_active(tmp_path, monkeypatch):
     async def explode(unit=adb_backup.SYSTEMD_UNIT_NAME):
         raise AssertionError("is-active must not be probed for a finished run")
 
-    # 跑完的 run 不该再花一次子进程：把探针换成会炸的实现，结果必须不变。
+    # 已结束的 run 不应再启动子进程：把探针换成会抛异常的实现，结果必须不变。
     monkeypatch.setattr(adb_backup, "_unit_is_active", explode)
 
     data = await adb_backup.backup_snapshot(log_path=path)
@@ -315,7 +315,7 @@ async def test_trigger_refuses_while_the_unit_is_activating(monkeypatch):
         await adb_backup.trigger_backup()
 
     assert str(excinfo.value) == BUSY_DETAIL
-    assert calls == []  # 在跑就一个子进程都不发
+    assert calls == []  # 运行中时不启动任何子进程
 
 
 @pytest.mark.asyncio
@@ -588,7 +588,7 @@ def test_backup_run_is_409_when_a_backup_is_already_running(client, logs, monkey
 
 
 def test_backup_run_translates_the_domain_error_into_500(client, logs, monkeypatch):
-    """service 只抛 BackupTriggerError；路由层翻成 500 + 固定文案，摘要只进审计。
+    """service 只抛 BackupTriggerError；路由层转换为 500 + 固定文案，摘要只进审计。
 
     stderr 里可能有主机名、路径与凭据片段，因此响应体只能是固定中文文案；
     原始摘要（脱敏后）留在 ``adb_backup`` 审计行里，管理员据此定位。

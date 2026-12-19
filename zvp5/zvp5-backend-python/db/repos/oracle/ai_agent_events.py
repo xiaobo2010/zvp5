@@ -360,7 +360,7 @@ class OracleAIAgentEventsRepo:
     ) -> bool:
         """CAS 推进一条提案的状态；只有**当前**状态等于 ``from_status`` 才生效。
 
-        ``WHERE status = <预期>`` 是并发闸：两个管理员同时点确认时，后到的那条
+        ``WHERE status = <预期>`` 是并发控制条件：两个管理员同时点击确认时，后到的那条
         影响 0 行（调用方据此回 409），而不是把已执行的操作再执行一遍。过期同理
         ——``proposed → expired`` 抢不到已经 ``confirmed`` / ``executing`` 的行，
         终态因此不可被覆盖。``approver_oid`` / ``confirmed_at`` 只在非 ``None``

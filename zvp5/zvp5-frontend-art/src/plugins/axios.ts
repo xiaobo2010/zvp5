@@ -27,7 +27,7 @@ const apiBase = import.meta.env.VITE_API_BASE ?? '/api'
 const apiRaceBase = (import.meta.env.VITE_API_RACE_BASE ?? '').trim().replace(/\/+$/, '')
 
 /**
- * 调用方可以按请求关掉「通用兜底 toast」。
+ * 调用方可以按请求关闭「通用后备 toast」。
  *
  * 登录页用 ZAuthAlert（错误按设备闸/密码错误分色）自己呈现失败原因，拦截器再弹
  * 一条通用提示就成了双提示。标记挂在 config 上随请求走，只影响这一条 toast，
@@ -98,7 +98,7 @@ function isIdempotentGet(config?: InternalAxiosRequestConfig) {
 }
 
 /**
- * 32 位 FNV-1a 短哈希：缓存键里只留登录凭证的指纹，绝不写 token 原文。
+ * 32 位 FNV-1a 短哈希：缓存键里只保留登录凭证的哈希值，绝不写入 token 原文。
  * 重新登录会换 token，旧身份下的缓存自然不会再被命中。
  */
 function hashToken(token: string): string {
@@ -137,11 +137,11 @@ function cacheKey(config: InternalAxiosRequestConfig) {
 }
 
 /**
- * 航班键 = 身份维度 + 目标 URL + 解锁凭证状态。
+ * 在途合并键 = 身份维度 + 目标 URL + 解锁凭证状态。
  *
- * 解锁凭证必须进键：解锁前后同一个 URL 的请求头集合不同（后端对附件门禁的判定
- * 也不同），混进同一个航班会让「没带凭证」的请求拿到「带凭证」的响应。
- * 凭证本身只留指纹，键里不出现原文。
+ * 解锁凭证必须进键：解锁前后同一个 URL 的请求头集合不同（后端对附件访问权限的判定
+ * 也不同），混进同一个在途合并会让「没带凭证」的请求拿到「带凭证」的响应。
+ * 凭证本身只保留哈希值，键里不出现原文。
  */
 function flightKey(config: InternalAxiosRequestConfig): string {
   const unlock = cachedUnlockToken()
@@ -200,12 +200,12 @@ function followerAdapter(
 }
 
 /**
- * 发起者的 adapter：包一层，只为了兜住「非 Axios 错误」这一种收尾场景。
+ * 发起者的 adapter：包一层，仅用于处理「非 Axios 错误」这一种收尾场景。
  *
- * 跟随者换掉了 axios 自带 adapter（连带丢掉请求超时），它们等的是航班的结果。
- * AxiosError 走的是错误拦截器（可重试的会重试，终态才结束航班），但如果 adapter
- * 抛出的是别的异常，错误拦截器拿不到 config，航班就永远不会结束，跟随者会一直
- *挂着。非 Axios 错误不会被重试，所以在这里直接结束航班。
+ * 跟随者换掉了 axios 自带 adapter（连带丢掉请求超时），它们等待的是在途请求的结果。
+ * AxiosError 走的是错误拦截器（可重试的会重试，终态才结束在途请求），但如果 adapter
+ * 抛出的是别的异常，错误拦截器拿不到 config，在途请求就永远不会结束，跟随者会一直
+ *挂着。非 Axios 错误不会被重试，所以在这里直接结束该在途请求。
  */
 function leaderAdapter(
   adapter: AxiosAdapter,
@@ -260,8 +260,8 @@ export function resetUserInteractionCacheBypass(): void {
 /**
  * 在途合并（single-flight）的内部标记。
  *
- * - `__flightKey`：本次请求所属航班的键。重试沿用同一个键，否则重试会「加入」
- *   自己发起的航班并永远等下去。
+ * - `__flightKey`：本次请求所属在途请求的键。重试沿用同一个键，否则重试会「加入」
+ *   自己发起的在途请求并永远等下去。
  * - `__flightHandle`：发起者持有的句柄，最终结果由它广播给跟随者。
  * - `__singleFlightFollower`：跟随者标记。跟随者不重复弹窗、不重复跳登录、
  *   不重复重试——那些由发起者那一次请求统一处理。
@@ -341,7 +341,7 @@ axiosInstance.interceptors.request.use(
     // 用户刚点过刷新/搜索/分页等控件时，本次请求跳过进程内缓存；
     // 网络成功后的响应仍会覆盖旧缓存。
     ;(config as CachedConfig).__bypassCache = shouldBypassCache()
-    // 命中进程内缓存：直接返回上次的响应，不再发请求、不点亮进度条
+    // 命中进程内缓存：直接返回上次的响应，不再发出请求，也不显示进度条
     const cached = cachedResponse(config)
     if (cached) {
       config.adapter = () => Promise.resolve(cached)
@@ -412,7 +412,7 @@ axiosInstance.interceptors.request.use(
 /**
  * 登录设备闸的结构化 403 错误码（detail 是对象）。这批错误由登录页接管：
  * 页内要按 code 切到「临时密码」模式、或弹设备封禁说明；拦截器再弹一条通用
- * toast 只会把 JSON 原样甩给用户，和页内文案重复。
+ * toast 只会原样展示 JSON，和页内文案重复。
  */
 const DEVICE_LOGIN_ERROR_CODES = new Set([
   'DEVICE_REQUIRED',
@@ -436,10 +436,10 @@ axiosInstance.interceptors.response.use(
   (response) => {
     releaseRequest(response.config)
     const config = response.config as FlightConfig
-    // 发起者的最终结果：广播给所有跟随者，并结束这个航班。
+    // 发起者的最终结果：广播给所有跟随者，并结束这个在途请求。
     config.__flightHandle?.settle(response)
     if (isCacheableGet(config)) {
-      // 缓存命中的响应不再回写，避免同一条数据把有效期无限续上
+      // 缓存命中的响应不再回写，避免同一条数据无限延长缓存有效期
       // 跟随者拿到的是同一份数据，也不必重复回写。
       if (!config.__fromCache && !config.__singleFlightFollower) {
         memorySet(cacheKey(config), response.data)
@@ -452,7 +452,7 @@ axiosInstance.interceptors.response.use(
     return response
   },
   async (error: Error | AxiosError) => {
-    // 非 Axios 错误拿不到 config，航班收尾要用单独的引用兜住。
+    // 非 Axios 错误拿不到 config，在途请求收尾需要单独的引用。
     const errorConfig = axios.isAxiosError(error)
       ? (error.config as FlightConfig | undefined)
       : undefined
@@ -468,7 +468,7 @@ axiosInstance.interceptors.response.use(
         return Promise.reject(error)
       }
       // 平板解锁凭证被后端否掉（过期/吊销/换了账号）：清掉本地缓存，
-      // 下一次从入口重新弹密码框。这里不重试——自动重试会变成密码框风暴。
+      // 下一次从入口重新弹密码框。这里不重试——自动重试会反复弹出密码框。
       if (
         error.response?.status === 403 &&
         (error.response?.data as { detail?: unknown } | undefined)?.detail ===
@@ -514,14 +514,14 @@ axiosInstance.interceptors.response.use(
         if (!retryConfig.__retried) {
           retryConfig.__retried = true
           await backoff()
-          // 航班保持 pending：重试后的结果才是终态，由响应拦截器收尾。
+          // 在途请求保持 pending：重试后的结果才是终态，由响应拦截器收尾。
           return axiosInstance(config)
         }
       }
     }
-    // 终态失败：结束航班，跟随者立即收到同样的错误，不留悬挂的在途请求。
+    // 终态失败：结束在途请求，跟随者立即收到同样的错误，不留悬挂的在途请求。
     errorConfig?.__flightHandle?.fail(error)
-    // 登录页自己弹 ZAuthAlert 时带了抑制标记：通用兜底 toast 会让同一次失败
+    // 登录页自己弹 ZAuthAlert 时带了抑制标记：通用后备 toast 会让同一次失败
     // 出现两层提示。只跳过这条 toast，其余分支保持原样。
     const suppressErrorToast = errorConfig?.suppressErrorToast === true
     let errorDisplayed = false
@@ -565,7 +565,7 @@ axiosInstance.interceptors.response.use(
           let detail: unknown = error.response?.data?.detail
           const rawData = error.response?.data
           // 缩略图/字节类请求(responseType: 'blob' / 'arraybuffer')失败时 data 是二进制,
-          // data.detail 取不到就只能走通用兜底。此处按需把二进制读成文本再尝试解析。
+          // data.detail 取不到时只能使用通用后备文案。此处按需把二进制读成文本再尝试解析。
           if (rawData instanceof Blob || rawData instanceof ArrayBuffer) {
             try {
               const text =

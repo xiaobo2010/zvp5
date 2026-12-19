@@ -9,10 +9,10 @@
 作用域与覆盖方式：function 级 ``autouse``。按 pytest 规则，同作用域下 autouse
 fixture 先于用例自己的 fixture 实例化，所以这里给的是**默认值**：用例（或模块内
 fixture）之后 ``monkeypatch.setenv("ZVP5_SYSTEM_DB", ...)`` 会覆盖它，monkeypatch
-按写入顺序回滚，两者互不干扰 —— 需要跨用例共享同一个状态库的用例照旧自建。
+按写入顺序回滚，两者互不干扰 —— 需要跨用例共享同一个状态库的用例仍自行创建。
 
 顺带把仓库根放进 ``sys.path``，这样即使从别处调用 pytest（不走 ``python -m``）、
-conftest 需要 import ``db`` 时也不会因找不到包而崩。
+conftest 需要 import ``db`` 时也不会因找不到包而失败。
 """
 
 from __future__ import annotations
@@ -41,11 +41,11 @@ def _redis_isolated() -> None:
 
 @pytest.fixture
 def quiet_ai_governance(monkeypatch):
-    """AI 请求的治理旁路（prompt 留存 / 突发风控）默认不连库。
+    """AI 请求的治理附加处理（prompt 留存 / 突发风控）默认不连库。
 
-    ``routers.ai_router`` 与 ``services.agent.executor`` 在请求入口/完成处各挂了一个
-    **旁路**：受控 prompt 留存（``AI_PROMPT_AUDIT``）与 ``ai_chat_burst`` 风控。
-    两者都用真实仓储，而单元测试的仓储是逐文件打桩的——漏桩就会真的去连 ADB
+    ``routers.ai_router`` 与 ``services.agent.executor`` 在请求入口/完成处各注册了一个
+    **附加处理**：受控 prompt 留存（``AI_PROMPT_AUDIT``）与 ``ai_chat_burst`` 风控。
+    两者都用真实仓储，而单元测试的仓储是逐文件使用测试桩的——遗漏测试桩就会真的去连 ADB
     （有 DSN 的环境甚至会写库）。这个 fixture 把两处**明确的治理副作用**一起
     屏蔽，需要验证它们的用例（``test_ai_prompt_capture`` / ``test_ai_chat_burst``）
     自己直接调服务层，不走这个 fixture。
@@ -78,7 +78,7 @@ def _files_jail_allows_tmp(monkeypatch) -> None:
     """文件根目录 jail 的测试豁免：用例都在 pytest 的 tmp 目录里造文件。
 
     生产白名单仍是 ``services.file_ops.ALLOWED_ROOTS``（站点根）；这里只
-    把系统临时目录并进来，否则所有 ``tmp_path`` 用例都会撞 403
+    把系统临时目录并进来，否则所有 ``tmp_path`` 用例都会触发 403
     ``FILES_ROOT_FORBIDDEN``。jail 的边界用例（/etc、/root、/www/zvp50、软链逃逸）
     不受影响：它们断言的是白名单**之外**的路径。
     """

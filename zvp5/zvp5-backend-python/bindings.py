@@ -8,7 +8,7 @@
 * ``oracle_ping`` —— ``/api/health`` 的探针；
 * ``CERT_PATH`` / ``_cert_pem`` —— ``/api/cert`` 的公钥路径与内存缓存（复位
   缓存也是打桩 ``main._cert_pem = None``）；
-* ``ZVMSLog`` —— 盾牌 418 路径写审计用的日志类。
+* ``ZVMSLog`` —— shield_middleware 418 路径写审计用的日志类。
 
 函数搬到别的模块后，如果直接引用**本模块**的全局名就会错过替换点：打桩写的是
 ``main`` 上的名字，不会回写到这里。所以这些协作者统一走 :func:`get` /
@@ -25,10 +25,10 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-# 打桩点所在的宿主模块名（见模块 docstring 最后一段）。
+# 注入点所在的主模块名（见模块 docstring 最后一段）。
 HOST_MODULE = "main"
 
-# 宿主不可用（``python main.py``）时的本地存储，语义与宿主上的属性一致。
+# 主模块不可用（``python main.py``）时的本地存储，语义与主模块上的属性一致。
 _fallback: dict[str, Any] = {}
 
 
@@ -47,7 +47,7 @@ def get(name: str, default: Any = None) -> Any:
 
 
 def set_value(name: str, value: Any) -> None:
-    """写协作者：有宿主就写宿主（打桩点看到的就是这份状态），否则写本地存储。"""
+    """写协作者：存在主模块就写主模块（注入点看到的就是这份状态），否则写本地存储。"""
     host = _host()
     if host is not None:
         setattr(host, name, value)

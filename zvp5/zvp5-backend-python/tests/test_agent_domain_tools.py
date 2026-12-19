@@ -1,6 +1,6 @@
 """用户/义工管理专用工具 + 通用数据库写抑制（离线）。
 
-这一组用例守三条线：
+这一组用例覆盖三条约束：
 
 1. **能力的唯一入口**：活动创建/修改/审核有专用工具，身份字段（创建人、负责人、
    审核人）不在 schema 里，只能由服务端从当前用户派生；账号供给/提权刻意不提供。
@@ -123,7 +123,7 @@ def test_activity_review_status_is_closed_enum() -> None:
     ],
 )
 def test_strict_arguments_are_enforced(name: str, arguments: dict, field: str) -> None:
-    """未知字段 / 枚举外值在 ``prepare_arguments`` 就拒（确认/重放同一道闸）。"""
+    """未知字段 / 枚举外值在 ``prepare_arguments`` 就拒（确认/重放同一道校验）。"""
     tool = tools.TOOLS[name]
     with pytest.raises(AgentError) as caught:
         tools.prepare_arguments(tool, arguments)
@@ -229,7 +229,7 @@ async def test_db_ddl_prepare_and_replay_refuse_blocked_tables() -> None:
 
 
 def test_ddl_scan_ignores_table_names_inside_string_literals() -> None:
-    """``SET CONTENT='USERS'`` 不是写 USERS 表，不能误杀。"""
+    """``SET CONTENT='USERS'`` 不是写 USERS 表，不能误判。"""
     ops_tools._ensure_generic_ddl_allowed(
         "UPDATE NOTIFICATIONS SET CONTENT = 'USERS' WHERE OID = 'x'", DEPARTMENT
     )
@@ -486,7 +486,7 @@ async def test_review_activity_uses_live_role_not_token_snapshot(monkeypatch) ->
 
 
 # ---------------------------------------------------------------------------
-# 权限闸：live 角色 / 封禁
+# 权限校验：live 角色 / 封禁
 # ---------------------------------------------------------------------------
 
 

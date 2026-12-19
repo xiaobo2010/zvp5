@@ -15,7 +15,7 @@ import type { AiThinkingLevel } from '@/../types/ai'
  * SSH 面板只需要一次性请求参数。状态归调用方持有，这里只负责取值与上抛。
  *
  * 模型为空串 = 不指定模型（由后端取默认），所以下拉默认可清空；
- * 会话页不允许清空（建会话时模型就定死了），传 clearable=false 关掉。
+ * 会话页不允许清空（建会话时模型即固定），传 clearable=false 关掉。
  */
 const props = withDefaults(
   defineProps<{

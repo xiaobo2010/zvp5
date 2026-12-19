@@ -10,9 +10,9 @@ import { handleUserBanned, isUserBannedResponse } from './banSignal'
  * OpenAI 面（/ai/v1/*）没有 envelope，错误体形状也不同，单独走 fetch。
  *
  * 这里刻意把 validateStatus 放开成「全部成功」：AI 的错误码要交给页面按字段
- * 分支（409 落名称字段、400 落表单），若交给 axios 响应拦截器统一弹 toast，
- * 用户会同时看到一条原始错误码和一条人话提示。拦截器仍负责 nprogress 与
- * 在飞请求计数，401 与维护模式跳转在本文件复刻。
+ * 分支（409 对应名称字段、400 对应表单），若交给 axios 响应拦截器统一弹 toast，
+ * 用户会同时看到一条原始错误码和一条可读提示。拦截器仍负责 nprogress 与
+ * 在途请求计数，401 与维护模式跳转在本文件复刻。
  */
 
 /**
@@ -128,7 +128,7 @@ async function request(config: AiRequestConfig) {
 
   if (status < 200 || status >= 300) {
     const code = parseAiCode(body) || `AI_HTTP_${status}`
-    // AI 面自己撞上封禁：validateStatus 放开的代价是本文件看不到拦截器的 403 分支，
+    // AI 面自身遇到封禁：validateStatus 放开的代价是本文件看不到拦截器的 403 分支，
     // 这里补上同一套扇出（写 ban 状态 + 中止在途请求）。仍按原样抛 AiRequestError。
     if (isUserBannedResponse(status, code)) {
       handleUserBanned({ headers: response.headers })

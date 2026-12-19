@@ -106,7 +106,7 @@ function nowMs(): number {
 /**
  * 延迟对冲门槛：主路超过该时长仍未完成才启动备路。
  * 取 200ms：低于它时省掉备路的出网请求，高于它时仍保住对慢主路（拥塞/断流）
- * 的兜底能力；白名单都是小 JSON GET，200ms 内 2xx 完成的比例很高。
+ * 的保底能力；白名单都是小 JSON GET，200ms 内 2xx 完成的比例很高。
  */
 export const RELAY_DELAY_MS = 200
 
@@ -266,12 +266,12 @@ function classifyBranchError(
 
 /**
  * 两路低层 Axios adapter 竞速；2xx 响应优先，先完整收到者获胜并中止另一条。
- * AI 请求会放开 validateStatus，因此非 2xx 也必须等待另一条，不能抢先获胜。
+ * AI 请求会放开 validateStatus，因此非 2xx 也必须等待另一条，不能提前判定成功。
  *
  * 备路是「延迟对冲」而非无条件双发：主路先发，relayDelayMs 内主路已完成
  * （或明确 4xx）就根本不启动备路——白名单接口常态出网请求减半，只有主路
  * 真的超过门槛（慢/网络故障/5xx）才对冲。主路非 2xx 或网络错误时立即启动
- * 备路，不等门槛，保住原竞速的兜底语义。
+ * 备路，不等门槛，保留原竞速的保底语义。
  */
 export function createHedgedGetAdapter(
   primaryAdapter: AxiosAdapter,
@@ -511,7 +511,7 @@ export function installHedgedGetAdapter(
     return
   }
   // 调用方已显式指定 adapter 函数（单测桩 / 显式定制）时不接管：竞速只应
-  // 接管「用默认适配器数组发起」的常规请求，而不是悄悄绕开调用方钉死的
+  // 接管「用默认适配器数组发起」的常规请求，而不是绕开调用方显式指定的
   // adapter。生产请求的 config.adapter 是 axios 默认的适配器名数组，不受影响。
   if (typeof config.adapter === 'function') {
     return

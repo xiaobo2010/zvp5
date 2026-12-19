@@ -15,7 +15,6 @@ body.yg-phi-portals {
   --p-control-line: color-mix(in srgb, var(--p-ink) 18%, transparent);
   --p-muted: #a6b1bb;
   --p-cyan: #49f4e2;
-  --p-magenta: #ff4e9b;
   --p-line: rgba(244, 246, 248, 0.16);
   --p-line-soft: rgba(244, 246, 248, 0.08);
   --p-hover: rgba(73, 244, 226, 0.12);
@@ -53,7 +52,6 @@ html[data-theme='light'] body.yg-phi-portals {
   --p-control-line: transparent;
   --p-muted: #4b5560;
   --p-cyan: #0b9f93;
-  --p-magenta: #d93672;
   --p-line: rgba(5, 6, 8, 0.18);
   --p-line-soft: rgba(5, 6, 8, 0.09);
   --p-hover: rgba(11, 159, 147, 0.1);

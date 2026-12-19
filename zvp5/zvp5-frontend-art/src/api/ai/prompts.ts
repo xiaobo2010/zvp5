@@ -69,7 +69,7 @@ export async function listAiPrompts(query: AiPromptsQuery = {}): Promise<AiPromp
   const timeStart = toEpochSeconds(query.time_start)
   const timeEnd = toEpochSeconds(query.time_end)
 
-  // 显式给了任一时间边界时，后端整段忽略 days（不是取交集），这里干脆不传，
+  // 显式给了任一时间边界时，后端整段忽略 days（不是取交集），这里不传该参数，
   // 免得日志里同时出现两个互斥条件。
   if (timeStart === undefined && timeEnd === undefined) {
     params.days = clampDays(query.days)

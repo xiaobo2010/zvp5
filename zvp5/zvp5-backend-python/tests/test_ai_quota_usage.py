@@ -1,6 +1,6 @@
 """``GET /api/ai/quota/usage`` 的冻结契约：本人用量统计。
 
-钉五件事：
+固定五件事：
 
 * ``period`` 缺省 = ``quota.period_now()``，显式传值按该自然月的半开区间取数
   （``[首日 00:00, 次月首日 00:00)``——闭区间会让跨月那一刻被两个月各算一次）；
@@ -11,8 +11,8 @@
 * 空数据回全 0 + 空数组，而不是缺字段（前端少一层判空）；
 * 只统计本人：仓储收到的 ``user_oid`` 恒为当前登录人，别人的行一条都不进合计。
 
-路由注册顺序也在本文件里被隐式钉住：``/quota/usage`` 必须排在
-``/quota/{user_oid}`` 之前，否则会被动态段吞成 ``user_oid="usage"``（那条要
+路由注册顺序也在本文件里被隐式覆盖：``/quota/usage`` 必须排在
+``/quota/{user_oid}`` 之前，否则会被动态段匹配为 ``user_oid="usage"``（那条要
 admin 且校验 oid 形状，非 admin 会直接 403）。所以这里用一个**非 admin** 用户
 打这个端点：200 就证明它没被动态段接走。
 
@@ -193,7 +193,7 @@ def test_usage_aggregates_by_provider_and_model(monkeypatch):
             _row("openai", "gpt-4o", units=2, prompt_tokens=100, completion_tokens=40, total_tokens=140),
             _row("openai", "gpt-4o", units=1, prompt_tokens=50, completion_tokens=10, total_tokens=60),
             _row("openai", "gpt-4o-mini", units=1, prompt_tokens=20, completion_tokens=5, total_tokens=25),
-            # 上游没报 usage：token 列 NULL，聚合时按 0 算，但行本身不能丢。
+            # 上游没报 usage：token 列 NULL，聚合时按 0 算，但行本身不能丢失。
             _row("bailian", "qwen-max", units=4, prompt_tokens=None, completion_tokens=None, total_tokens=None),
             _row(None, None, units=1, prompt_tokens=7, completion_tokens=3, total_tokens=10),
         ],
@@ -287,7 +287,7 @@ def test_usage_is_not_swallowed_by_admin_route(monkeypatch):
     """非 admin 打 ``/quota/usage`` 必须是 200。
 
     ``/quota/{user_oid}`` 要求 admin + oid 形状校验，一旦动态段先匹配就会变成
-    403/422；这条用例同时钉住注册顺序与「本人视图不做 admin 门禁」。
+    403/422；这条用例同时验证注册顺序与「本人视图不做 admin 权限校验」。
     """
     env = _make_client(monkeypatch, [_row("openai", "gpt-4o")], per=("student",))
 

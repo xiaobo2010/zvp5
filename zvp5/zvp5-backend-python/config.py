@@ -15,7 +15,7 @@ OCR_UPLOAD_RETENTION_DAYS = 3
 
 # AI 网关默认月额度（未在 AI_QUOTA 表里单独设限时使用）。
 # 用户侧只有统一 AF 池：OCR 与对话共用同一条 ``af`` 额度行（V051）。站点级
-# ``ocr_<engine>`` 是平台出资的另一条链路，不吃这里的默认值。
+# ``ocr_<engine>`` 是平台出资的另一条链路，不使用这里的默认值。
 AI_DEFAULT_AF_MONTHLY_UNITS = 200000
 AI_OCR_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -30,13 +30,13 @@ AI_API_KEY_CACHE_TTL = 30
 AI_API_KEY_RATE_LIMIT_PER_MINUTE = 60
 
 # 凭据目录（个人/共享/服务端三层）的进程内缓存秒数。改完 key 由 CRUD 主动失效，
-# 这个 TTL 只兜「别的进程改了、本进程还没感知」的窗口。
+# 这个 TTL 仅作为后备，覆盖「别的进程已修改、本进程尚未感知」的窗口。
 AI_CREDENTIALS_CACHE_TTL = 30
 
 # 允许使用 AI 网关的角色（per 口径）。学生会 = department，管理员 = admin。
 AI_ALLOWED_ROLES = ("admin", "department")
 
-# 每用户每分钟调用上限（滑动窗口）。月额度防长期滥用，这一层防瞬时打爆。
+# 每用户每分钟调用上限（滑动窗口）。月额度防止长期滥用，这一层防止瞬时突发请求。
 AI_RATE_LIMIT_PER_MINUTE = {"ocr": 10, "chat": 20}
 AI_RATE_LIMIT_WINDOW_SECONDS = 60
 # AI 调用日志保留天数（tasks/retention.py 防御式读取，缺省 90）。
@@ -46,7 +46,7 @@ AI_CALL_LOGS_RETENTION_DAYS = 90
 # 键只有 ``af``：OCR 与对话在用户侧共用一个 AF 池（V051 起 ``chat``/``ocr``
 # 两种用户级 kind 已收敛）。department（学生会）的口径按 OCR 折算：
 # AI_OCR_AF_COST = 100，等效每人每月 100 次识别 = 100 × 100 = 10_000 AF；
-# 对话消耗同一池子，占用了对话额度就少吃 OCR 的份。
+# 对话与 OCR 共用同一额度池，占用对话额度会减少 OCR 的可用额度。
 AI_ROLE_QUOTA = {
     "admin": {"af": 1_000_000},
     "department": {"af": 10_000},

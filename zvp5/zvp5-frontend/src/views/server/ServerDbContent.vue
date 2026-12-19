@@ -456,7 +456,7 @@ async function executeDdl() {
       })
       return
     }
-    // 从语句里抽取目标表名,与 confirm 粗校验;严格校验由后端 400 兜底
+    // 从语句里抽取目标表名,与 confirm 粗校验;严格校验由后端 400 保障
     const match = body.match(
       /^(?:DROP TABLE|TRUNCATE TABLE|DELETE FROM|UPDATE)\s+([A-Za-z][A-Za-z0-9_$#]*)/i
     )

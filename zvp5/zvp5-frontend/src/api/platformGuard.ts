@@ -22,8 +22,8 @@ export interface PlatformViolationResult {
  * 上报客户端检测到的平台违规信号。
  *
  * 这里刻意不用 `@/plugins/axios` 实例:该实例会拉起 nprogress、并在失败时弹
- * ElMessage,而后台巡检是「尽力而为」的旁路,既不该让进度条在用户屏幕上闪,
- * 也不该因为后端未部署/网络抖动打断正常操作。因此直接走裸 axios + 手动补
+ * ElMessage,而后台巡检是「尽力而为」的辅助逻辑,既不该让进度条在用户屏幕上闪,
+ * 也不该因为后端未部署/网络抖动打断正常操作。因此直接使用 axios 默认实例 + 手动补
  * Authorization / Xuehai-Id,失败静默返回 false,由调用方决定是否记节流。
  *
  * 返回 true 表示请求成功送达(不代表后端一定入库);false 表示未登录或请求失败。

@@ -1,9 +1,9 @@
 """``/api/ai/models``：AI 模型目录（Agent Fuel 倍率 + 元数据）的 HTTP 契约。
 
-只起一个挂 ``ai_models_router`` 的迷你 app：覆盖行仓储是内存桩，渠道目录
+只起一个注册 ``ai_models_router`` 的最小 app：覆盖行仓储是内存桩，渠道目录
 （``credentials.list_entries``）也是桩——不连库、不出网。
 
-守的是四件事：
+固定的是四件事：
 
 * ``GET`` 是**并集**（``AI_MODELS`` 覆盖行 ∪ 渠道里的模型），缺覆盖行时
   ``rate=1`` / ``enabled=true``，``in_catalog`` 按渠道判断；
@@ -13,7 +13,7 @@
   422 结构错误）；
 * 非 admin 一律 403；``DELETE`` 只删覆盖行、幂等回 204。
 
-同一份文件里还钉住「凭据的 models 字段放宽」：``KeyCreateRequest`` /
+同一份文件里还固定「凭据的 models 字段放宽」：``KeyCreateRequest`` /
 ``KeyUpdateRequest`` 必须收 ``{id, context}`` 对象（否则前端的「按模型填上下文」
 会在 HTTP 层 422），而非法形状由 ``credentials._clean_models`` 回 400。
 """

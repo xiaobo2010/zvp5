@@ -1,6 +1,6 @@
 """通知数据层的离线 SQL / 行映射契约（不连库）。
 
-钉住三件最容易写错、且一旦错了会静默破坏客户端语义的事：
+固定三件最容易写错、且一旦写错会静默破坏客户端语义的行为：
 
 * 创建语句必须覆盖所有必填列（尤其不可变发布人与时间）；
 * 编辑语句必须 ``version = version + 1``，且绝不覆盖 ``author_*`` /
@@ -81,7 +81,7 @@ def test_create_stmt_starts_at_version_one_and_same_timestamps() -> None:
     assert "'张老师'" in sql
     assert f"'{AUTHOR_OID}'" in sql
     assert "version" in sql
-    # 创建时两列同源，不能各取一次 now 而漂移。
+    # 创建时两列同源，不能各取一次 now 而产生不一致。
     assert sql.count("2026-10-21 09:30:00") == 2
 
 
@@ -592,7 +592,7 @@ def test_edit_never_touches_read_rows() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 迁移镜像（ddl_check 只比对 V001；这里额外钉住 V053 与 V001/models 一致）
+# 迁移镜像（ddl_check 只比对 V001；这里额外固定 V053 与 V001/models 一致）
 # ---------------------------------------------------------------------------
 
 
@@ -629,7 +629,7 @@ def test_v053_is_idempotent() -> None:
         ddl_check.DDL_PATH.parent / "V053__notification_reads.sql"
     ).read_text(encoding="utf-8")
 
-    # 重跑时表已存在 -> ORA-00955 吞掉；其它错误必须继续 RAISE。
+    # 重跑时表已存在 -> 忽略 ORA-00955；其它错误必须继续 RAISE。
     assert "EXECUTE IMMEDIATE" in text
     assert "-955" in text
     assert "RAISE" in text
@@ -740,7 +740,7 @@ def test_list_active_caches_a_page_larger_than_the_default_ceiling(fake_cache):
 
 
 def test_active_cache_ttl_and_ceiling_match_their_documentation():
-    # 模块 docstring 曾写「~20s」，常量实际是 120s；这里把两者钉在一起。
+    # 模块 docstring 曾写「~20s」，常量实际是 120s；这里把两者绑定校验。
     assert notifications_repo._ACTIVE_TTL_SECONDS == 120.0
     assert notifications_repo._ACTIVE_CACHE_MAX_BYTES == 2 * 1024 * 1024
     assert notifications_repo._ACTIVE_CACHE_MAX_BYTES > cache.MAX_VALUE_BYTES

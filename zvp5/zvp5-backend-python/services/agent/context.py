@@ -7,10 +7,10 @@
 
 为什么**不写库**：压缩成功后要重建在飞 run 的 ``conversation`` 列表（§5.3 的
 「在飞重建」），假如此处直接写库，调用方就得在「DB 已更新、内存还是旧列表」之间
-猜哪个是真的。这里一切以返回值说话，落库与降级标记由 run 侧决定。
+推断哪个是正确的。这里一切以返回值为准，落库与降级标记由 run 侧决定。
 
 为什么摘要必须放在**第二条 system**（§5.1）：``prompt_cache.prefix_fingerprint``
-只认从 index 0 开始连续的 system 消息。摘要塞尾部 → 指纹退化成「全站同 key」，
+仅接受从 index 0 开始连续的 system 消息。摘要拼到尾部 → 哈希退化成「全站同 key」，
 别人的前缀缓存与你的尾部拼在一起，命中率与隔离性双输；放第二条 system →
 前缀只在压缩点变化，这正是可接受的那点代价。
 
@@ -37,7 +37,7 @@ DEFAULT_KEEP_TURNS = 6
 DEFAULT_SUMMARY_MAX_TOKENS = 800
 
 # 配置项名字集中在这里：``services/ai/config.py`` 不归本车道维护，全部用
-# ``getattr`` 读取并在本模块做兜底，配置缺失时模块照常可用。
+# ``getattr`` 读取并在本模块做默认处理，配置缺失时模块照常可用。
 MODEL_LIMITS_SETTING = "AI_MODEL_CONTEXT_LIMITS"
 DEFAULT_LIMIT_SETTING = "AI_DEFAULT_CONTEXT_LIMIT"
 COMPACT_RATIO_SETTING = "AI_CONTEXT_COMPACT_RATIO"
@@ -53,7 +53,7 @@ FALLBACK_MODEL_KEY = "*"
 _SYSTEM_ROLES = ("system", "developer")
 
 # 摘要消息的固定抬头。给模型一个「这段不是当前任务」的显式信号；抬头是常量，
-# 摘要正文不变则整条 system 消息逐字不变，前缀指纹才不会抖。
+# 摘要正文不变则整条 system 消息逐字不变，前缀哈希才不会变化。
 SUMMARY_HEADER = "以下是本次会话更早部分的摘要（原文已不在上下文中）：\n\n"
 
 SUMMARY_SYSTEM_PROMPT = (
@@ -72,7 +72,7 @@ SUMMARY_SYSTEM_PROMPT = (
 SUMMARY_INPUT_MAX_CHARS = 24000
 
 # 渲染摘要输入时单条消息 / 单个工具结果的截断长度：工具结果动辄 8000 字符，
-# 原样喂给摘要器会让 token 全花在日志正文上。
+# 原样提交给摘要器会让 token 全部消耗在日志正文上。
 SUMMARY_MESSAGE_MAX_CHARS = 600
 SUMMARY_TOOL_MAX_CHARS = 300
 
@@ -80,7 +80,7 @@ Complete = Callable[[list[dict], int], "Awaitable[str] | str"]
 
 
 def _positive_int(value: Any, default: int) -> int:
-    """正整数配置兜底：bool 是 int 的子类，必须先排除。"""
+    """正整数配置默认处理：bool 是 int 的子类，必须先排除。"""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return default
     return value
@@ -149,7 +149,7 @@ def _valid_ratio(raw: Any) -> float | None:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     ratio = float(raw)
-    # NaN 与 0 / 负数 / >1 都没意义：前者比较恒 False，后两者会把水位钉死在边界。
+    # NaN 与 0 / 负数 / >1 都没有意义：前者比较恒为 False，后两者会把水位固定在边界。
     if not 0.0 < ratio <= 1.0:
         return None
     return ratio
@@ -183,7 +183,7 @@ def configured_keep_turns() -> int:
 
 #: 多模态图片在估算里的固定 token 成本。base64 的字符数不代表上游计费：把
 #: 10MB data URL 按字符数算会直接触发一次毫无意义的压缩/预算截断。真实用量
-#: 以上游返回的 ``prompt_tokens`` 为准，这里只负责「不要让估算爆掉」。
+#: 以上游返回的 ``prompt_tokens`` 为准，这里只负责「避免估算溢出」。
 IMAGE_TOKEN_COST = 1024
 
 
@@ -246,11 +246,11 @@ def _tool_call_ids(message: dict) -> list[str]:
 
 
 def _drop_dangling_tool_calls(messages: list[dict]) -> list[dict]:
-    """丢掉「半条工具链」：缺 tool 回复的 assistant、以及无主的 tool 消息。
+    """丢弃「半条工具链」：缺 tool 回复的 assistant、以及无主的 tool 消息。
 
     §2.2 不变量 2 的回放侧防御。上游对 ``assistant(tool_calls)`` 与对应 ``tool``
-    的要求是「一条都不能少」，残链只有两种结局：400 或者模型拿到半截事实后瞎猜。
-    宁可少一轮工具结果，也不发一个 400 把整个 run 打挂。
+    的要求是「一条都不能少」，残缺工具链只有两种结局：400 或模型拿到不完整事实后盲目推断。
+    宁可少一轮工具结果，也不发一个 400 导致整个 run 失败。
     """
     items = _messages_of(messages)
     kept: list[dict] = []
@@ -307,7 +307,7 @@ def build_messages(
 ) -> list[dict]:
     """按 §5.1 的固定顺序组装：system → 场景说明 → 参考内容 → 摘要 → 历史 → 本轮。
 
-    摘要单独占一条 system 而不是拼进尾部，是为了让前缀指纹（只看 leading
+    摘要单独占一条 system 而不是拼进尾部，是为了让前缀哈希（只看 leading
     system）在「同一摘要」下保持稳定；两次未压缩调用之间则完全同前缀。
 
     场景说明与参考内容同样各占一条 system，且**排在摘要之前**：它们属于「这次
@@ -344,7 +344,7 @@ def existing_summary(messages: list[dict]) -> str:
     的那条 system，正文里出现同样的抬头不算（消息是结构化的，不是一段拼接文本）。
 
     为什么要取它：一次 run 允许压多次（长 run 会再次越过水位），而落库只有一个
-    ``summary`` + ``summary_upto_seq``。第二次压缩如果不把上一份摘要喂进摘要器，
+    ``summary`` + ``summary_upto_seq``。第二次压缩如果不把上一份摘要提交给摘要器，
     新摘要只覆盖「最近这一段」，写库时就把更早的内容整段抹掉了。
     """
     for item in _messages_of(messages):
@@ -487,7 +487,7 @@ def _item_chars(item: Any) -> int:
 
     （每条之间 ``", "`` 两字符 + 外层方括号两字符）。``json`` 对每个元素的编
     码互相独立，所以逐条长度之和与整段一次编码的长度严格相等；不可序列化对象
-    走的 ``default=str`` 兜底也逐条一致。有了它，硬截断就能把「每丢一条重算整
+    走的 ``default=str`` 后备处理也逐条一致。有了它，硬截断就能把「每丢一条重算整
     段」的 O(n²) 换成一次预计算 + 区间和。
     """
     try:
@@ -497,9 +497,9 @@ def _item_chars(item: Any) -> int:
 
 
 def hard_truncate(messages: list[dict], limit_tokens: int) -> list[dict]:
-    """超限时的最后一道闸：从最旧开始丢，直到估回水位以下。
+    """超限时的最后一道限制：从最旧开始丢弃，直到估算值回落到水位以下。
 
-    约束是「不许留下悬空配对」：丢掉 ``assistant(tool_calls)`` 后紧跟的 ``tool``
+    约束是「不许留下悬空配对」：丢弃 ``assistant(tool_calls)`` 后紧跟的 ``tool``
     必须一起走（它们已经无主）。开头几条 system 永不丢——那是行为护栏与缓存前缀，
     丢了等于换了一个助手。
 
@@ -543,7 +543,7 @@ def hard_truncate(messages: list[dict], limit_tokens: int) -> list[dict]:
             total -= widths[left]
             left += 1
     kept = rest[left:]
-    # 循环不变式已经保证 ``kept[0]`` 不是 tool；这一句是给「以后改循环」兜底的
+    # 循环不变式已经保证 ``kept[0]`` 不是 tool；这一句是给「以后修改循环」提供的后备保障
     # 同一条语义，代价只有一次判空。
     drop_orphans(kept)
     return head + kept
@@ -559,8 +559,8 @@ async def compact(
     """把 ``older`` 压成摘要正文。
 
     ``complete`` 由调用方注入（``complete(messages, max_tokens) -> str``）：换候选
-    provider、加计费审计、做 ``quota.peek`` 都在调用方那一层，本模块只负责「喂什么、
-    怎么裁」。异常**不吞**：摘要失败后是重试候选还是降级硬截断，只有调用方知道。
+    provider、加计费审计、做 ``quota.peek`` 都在调用方那一层，本模块只负责「传入什么、
+    怎么裁」。异常**不捕获**：摘要失败后是重试候选还是降级硬截断，只有调用方知道。
     """
     items = _messages_of(older)
     # 没有任何旧轮次就不该花一次上游调用：空摘要等价于「未压缩」。

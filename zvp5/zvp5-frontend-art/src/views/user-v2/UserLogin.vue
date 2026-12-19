@@ -56,7 +56,7 @@ async function postLoginTarget(): Promise<string> {
     if (data.enabled) {
       if (data.admin === true || positionalAdmin) {
         // 守卫缓存的是「登录前」的判定(无 token ⇒ admin=false)。登录后必须失效,
-        // 否则真管理员会被 30s 内的旧缓存重新挡回维护页,落不到 /server。
+        // 否则真管理员会被 30s 内的旧缓存重新挡回维护页,无法进入 /server。
         resetMaintenanceGuardCache()
         return target
       }
@@ -138,9 +138,9 @@ function closeBanScreen() {
 const banWarm = ref(false)
 let warmTimer: ReturnType<typeof setTimeout> | null = null
 
-// 登录揭示动画预热：登录成功后的 2.8s 幕布在低端平板上第一次挂载时，
-// 蜂窝底纹/字体阴影/合成层的样式解析会掉帧。登录页空闲时先挂一个 prewarm
-// 实例，把这一笔成本提前付掉；真正揭示时直接复用同一套样式与合成路径。
+// 登录揭示动画预热：登录成功后的 2.8s 揭示动画在低端平板上第一次挂载时，
+// 蜂窝底纹/字体阴影/合成层的样式解析会掉帧。登录页空闲时先挂载一个 prewarm
+// 实例，提前完成这部分样式解析开销；真正揭示时直接复用同一套样式与合成路径。
 const revealWarm = ref(false)
 let revealWarmTimer: ReturnType<typeof setTimeout> | null = null
 let warmAlive = true
@@ -343,7 +343,7 @@ watch(tempPassword, (value) => {
 })
 
 // 设备封禁:原因/期限同样在 X-Ban-* 头里(后端复用 util.ban 的头口径),
-// 沿用账号封禁的全屏封禁屏,只把标题/兜底原因/确认文案换成设备口径。
+// 沿用账号封禁的全屏封禁屏,只把标题/默认原因/确认文案换成设备口径。
 function notifyDeviceBanned(error: unknown) {
   const { reason, until } = readBanInfo(
     (error as { response?: { headers?: unknown } })?.response?.headers
@@ -362,7 +362,7 @@ function notifyDeviceBanned(error: unknown) {
 }
 
 function notifyDeviceRequired(detail: DeviceLoginDetail) {
-  // 后端 message 更贴近当前策略（平板绑定/临时密码），i18n 只做兜底。
+  // 后端 message 更贴近当前策略（平板绑定/临时密码），i18n 仅作默认回退。
   showAuthAlert(
     {
       variant: 'warning',
@@ -375,7 +375,7 @@ function notifyDeviceRequired(detail: DeviceLoginDetail) {
 }
 
 // 本机不是主设备：挑战令牌 5 分钟过期且只能用一次，切到临时密码表单后没有退路，
-// 所以先让用户确认「要用临时密码」，不再像以前那样静默换表单。
+// 所以先让用户确认「要用临时密码」，不再静默切换表单。
 function notifyDeviceNotPrimary(detail: DeviceLoginDetail) {
   showAuthAlert(
     {
@@ -458,13 +458,13 @@ function handleLoginFailure(error: unknown) {
   } else if (isUserBanned(error)) {
     notifyUserBanned(error)
   } else if (isPasswordRejected(error)) {
-    // 顺序不能反：USER_BANNED 也是 403 字符串 detail，先由封禁分支收口，
+    // 顺序不能反：USER_BANNED 也是 403 字符串 detail，先由封禁分支处理，
     // 剩下的 403 字符串才归到密码错误。
     notifyPasswordError()
   }
 }
 
-// 临时密码兑换失败:后端给结构化 detail(人话 message),挑战过期/一次性用掉
+// 临时密码兑换失败:后端给结构化 detail(可读 message),挑战过期/一次性用掉
 // 都没有第二次机会,只能返回重新登录拿新挑战,所以提示里必须写清退路。
 function tempErrorText(detail: DeviceLoginDetail | null): string {
   if (detail?.code === 'TEMP_PASSWORD_INVALID') {

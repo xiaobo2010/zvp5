@@ -9,7 +9,7 @@
 * ``DELETE`` 只删覆盖行，凭据里的模型列表不受影响——删配置 = 回到默认倍率，不是
   把模型从目录里删掉。
 
-门禁只有 ``admin``（``_require_admin``），**不走**双人 TOTP：这里改的是展示与计费
+权限校验仅要求 ``admin``（``_require_admin``），**不走**双人 TOTP：这里修改的是展示与计费
 口径，不是密钥。唯一例外是 ``POST /discover``——它会解密凭据里的上游 key 去打
 真实请求，所以额外挂密码再认证（见该端点 docstring）。
 
@@ -41,20 +41,10 @@ DISPLAY_NAME_MAX = 120
 PROVIDER_MAX = 40
 NOTES_MAX = 400
 #: 倍率的合理上限。1 = 基准价；1000 已经足够表达「贵三个数量级」的模型，
-#: 再高只会是填错（多打几个零），挡在路由层比让账单炸掉好。
+#: 再高只会是填错（多输入几个零），在路由层拦截优于产生异常账单。
 RATE_MAX = 1000.0
 #: ``context_length`` 是 ``NUMBER(10)``：上限取 10 亿 token（远大于任何真实窗口）。
 CONTEXT_MAX = 999_999_999
-
-#: 覆盖行允许写的字段（与仓储层的白名单一致）。
-_FIELD_KEYS = (
-    "display_name",
-    "provider",
-    "context_length",
-    "rate",
-    "enabled",
-    "notes",
-)
 
 
 class ModelUpdateRequest(BaseModel):
@@ -275,7 +265,7 @@ async def discover_models(
 ):
     """从上游 ``/models`` 拉取模型元数据（当前重点是上下文窗口）。
 
-    **与其它端点的门禁差异**：本模块其它端点只改展示/计费口径、从不碰密钥，所以
+    **与其它端点的权限校验差异**：本模块其它端点只改展示/计费口径、从不触碰密钥，所以
     只挂 ``admin``；这一条会解密凭据里的上游 key 并发真实请求，因此与凭据写路径
     同级——``admin`` + :func:`require_password_verification`（密码再认证）。
 
@@ -344,7 +334,7 @@ async def discover_models(
                 updated = await backends.get_ai_credentials_repo().update(
                     entry["oid"], models=filled
                 )
-            except Exception:  # noqa: BLE001 - 写库失败统一翻成 502，不要把栈回给前端
+            except Exception:  # noqa: BLE001 - 写库失败统一转换为 502，不要把栈回给前端
                 raise HTTPException(
                     status_code=502, detail="模型上下文回写失败"
                 ) from None

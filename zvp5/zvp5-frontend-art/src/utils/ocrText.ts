@@ -238,7 +238,7 @@ function extractDuration(
   }
   if (!numbers.length) return null
 
-  // 一列行号 + 一列时长时取最后一个；没有学号且数字在行首、后面紧跟中文时更像序号。
+  // 一列行号 + 一列时长时取最后一个；没有学号且数字在行首、后面紧跟中文时更可能是序号。
   const candidate = numbers[numbers.length - 1]
   if (!hasStudentId && candidate.start === 0) {
     const tail = line.slice(candidate.raw.length)

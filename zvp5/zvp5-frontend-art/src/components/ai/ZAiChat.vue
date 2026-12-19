@@ -77,7 +77,7 @@ const PROPOSAL_TICK_MS = 30_000
 /** 侧栏折叠成抽屉的断点：窄屏放不下固定侧栏。 */
 const SIDEBAR_BREAKPOINT = 1024
 
-/** 短视口的判定线：低于它就算「高度紧张」（横屏平板、笔记本半屏）。 */
+/** 短视口阈值：低于该值视为短视口（横屏平板、笔记本半屏）。 */
 const SHORT_VIEWPORT_HEIGHT = 760
 
 const isNarrow = computed(() => width.value < SIDEBAR_BREAKPOINT)
@@ -129,7 +129,7 @@ const currentModel = computed(() => store.current?.model ?? model.value)
 /**
  * 能不能换模型。
  *
- * 没有当前会话（还没建、或停在上一次的空态）时随便选，选中的值会在建会话时带上；
+ * 无当前会话（尚未创建、或处于上次留下的空状态）时可任意选择，选中的值会在创建会话时提交；
  * 有当前会话时只有「一条消息都没有」的空会话能改——后端在有消息后直接 409。
  */
 const canChangeModel = computed(() => !store.current || store.totalMessages === 0)
@@ -229,7 +229,7 @@ const providerReResolveNotice = computed(() => {
 
 /**
  * 设置卡折叠：默认收成一行摘要（对话区纵向像素优先），用户按账号记住选择。
- * 短视口沿用历史行为：无论偏好如何都强制折叠，但点一下可以临时摊开。
+ * 短视口沿用历史行为：无论偏好如何都强制折叠，但点击后可以临时展开。
  */
 const SETTINGS_FOLD_PREF_KEY = 'zvms.ai.settingsFolded'
 
@@ -245,9 +245,9 @@ function readSettingsFoldPreference(): boolean {
   }
 }
 
-/** 用户偏好：收起（true）还是摊开（false）。默认收起。 */
+/** 用户偏好：收起（true）还是展开（false）。默认收起。 */
 const settingsFoldPref = ref(readSettingsFoldPreference())
-/** 短视口强制折叠时的临时摊开标记。 */
+/** 短视口强制折叠时的临时展开标记。 */
 const settingsExpanded = ref(false)
 const settingsFolded = computed(
   () => (settingsFoldPref.value || isShortViewport.value) && !settingsExpanded.value
@@ -256,14 +256,14 @@ const settingsFolded = computed(
 function toggleSettings(): void {
   if (settingsFolded.value) {
     // 展开一次：短视口强制折叠下只做临时展开（沿用历史语义）；
-    // 常规视口下则记住「用户喜欢摊开」，下次进来不用再点。
+    // 常规视口下则记住「用户偏好展开」，下次进入无需再点击。
     if (isShortViewport.value) {
       settingsExpanded.value = true
     } else {
       settingsFoldPref.value = false
     }
   } else {
-    // 收起：偏好落成「收起」，临时展开标记同时清掉
+    // 收起：偏好写为「收起」，临时展开标记同时清掉
     settingsFoldPref.value = true
     settingsExpanded.value = false
   }
@@ -310,7 +310,7 @@ function toggleSidebar(): void {
  * 流式输出偏好。
  *
  * 默认开启：逐字显示是更自然的等待反馈；多 worker 部署下 SSE 会 503，store
- * 自动回退轮询并在设置卡里给一句提示，不把开关强行拨回去。用户按账号记住选择。
+ * 自动回退到轮询并在设置卡里给出提示，但不修改用户保存的开关状态。用户按账号记住选择。
  */
 const STREAM_PREF_KEY = 'zvms.ai.streaming'
 
@@ -364,7 +364,7 @@ const pendingClientMsgId = ref<string | null>(null)
 /** 该幂等键对应的文本：内容改了就得换新键。 */
 const pendingClientText = ref('')
 
-/** 发送被拦时的提示（跑着的时候又按了回车）。 */
+/** 发送被拦时的提示（任务运行期间再次按回车）。 */
 const blockedNotice = ref('')
 /** 输入区被拦时的抖动标记：让用户知道这次没发出去。 */
 const composerShaking = ref(false)
@@ -409,7 +409,7 @@ const proposalNow = ref(Date.now())
  * 输入框行数：按视口高度给书写空间。
  *
  * 高屏（竖屏平板、桌面）多给两行，输入框不再是一行小框；
- * 矮屏（横屏平板、横屏手机）少两行，输入区才挤不掉消息区；
+ * 矮屏（横屏平板、横屏手机）少两行，避免输入区挤压消息区；
  * 极矮（短视口）只留 2 行，把高度让给消息。
  */
 const composerRows = computed(() => {
@@ -442,7 +442,7 @@ const canSend = computed(
  * 本轮还没有正文：先占一个位置。
  *
  * 流式开着时正文由 liveAssistantText 接管；关闭或尚未收到首帧时，消息区在
- * 思考期间是空的——用户只看到「后台执行中」，不知道模型到底动没动。
+ * 思考期间是空的——用户只看到「后台执行中」，无法判断模型是否在执行。
  */
 const pendingReplyVisible = computed(() => {
   if (!runActive.value || store.liveAssistantText.trim()) {
@@ -464,7 +464,7 @@ const pendingReplyVisible = computed(() => {
 /** 流式增量已经有正文：直接渲染，不再显示「正在思考」占位。 */
 const liveAssistantVisible = computed(() => Boolean(store.liveAssistantText.trim()))
 
-/** 最近一个还在跑的工具：占位文案里点名，用户知道它卡在哪一步。 */
+/** 最近一个还在运行的工具：在占位文案中注明名称，便于用户判断当前步骤。 */
 const liveToolLabel = computed(() => {
   const pending = [...store.liveTools]
     .reverse()
@@ -472,7 +472,7 @@ const liveToolLabel = computed(() => {
   return pending?.tool_name ? t(toolLabelKey(pending.tool_name)) : ''
 })
 
-/** 占位文案：还没跑完一轮就说「正在思考」，跑过了就带上轮次。 */
+/** 占位文案：本轮未完成时显示「正在思考」，已执行过则附带轮次。 */
 const pendingReplyText = computed(() => {
   if (liveToolLabel.value) {
     return t('ai.chat.runningTool', { tool: liveToolLabel.value })
@@ -484,7 +484,7 @@ const pendingReplyText = computed(() => {
 })
 
 /**
- * 输入框提示：跑着的时候允许继续写下一句，但说清楚这一句暂时发不出去。
+ * 输入框提示：任务运行期间允许继续输入下一句，但需说明这一句暂时无法发送。
  */
 const composerPlaceholder = computed(() =>
   runActive.value ? t('ai.chat.inputPlaceholderRunning') : t('ai.chat.inputPlaceholder')
@@ -506,7 +506,7 @@ const contextWarn = computed(() => store.contextWarning)
 /** 手动压缩中：按钮转圈，连点不再发请求。 */
 const compacting = ref(false)
 
-/** 409 / AI_RUN_CONFLICT：有活跃 run，压缩被挡下。 */
+/** 409 / AI_RUN_CONFLICT：有活跃 run，压缩请求被拒绝。 */
 function isRunConflict(error: unknown): boolean {
   return (
     error instanceof AiRequestError &&
@@ -601,7 +601,7 @@ const runStopReason = computed(() => {
 /** 内容安全拦截的统一错误码：只给一句固定文案，不再展开处罚梯度。 */
 const SAFETY_REJECTED = 'AI_SAFETY_REJECTED'
 
-/** run 失败时的错误码与人话说明；安全拦截不展开解释，也不显示错误码。 */
+/** run 失败时的错误码与可读说明；安全拦截不展开解释，也不显示错误码。 */
 const runErrorCopy = computed(() => {
   const code = store.activeRun?.error_code ?? null
   if (!code) {
@@ -637,8 +637,8 @@ const expandedTools = ref<string[]>([])
 /**
  * 思考过程的折叠态：记的是「被用户收起」的消息。
  *
- * 默认展开——思考内容是新信息，默认藏起来等于没做；收起一次就够，
- * 轮询刷新同一条消息不会把它重新弹开（按 oid 记）。
+ * 默认展开：思考内容属于新增信息，默认折叠会使其不可见；用户收起一次后，
+ * 轮询刷新同一条消息不会将其重新展开（按 oid 记录）。
  */
 const collapsedReasoning = ref<string[]>([])
 
@@ -684,7 +684,7 @@ function markRiskAckedLocally() {
 const riskVisible = ref(false)
 /** 风险框的结论先暂存，等 @closed 再结算；null 表示当前没有待结算的结论。 */
 let riskVerdict: boolean | null = null
-/** 门禁 promise：建会话、切换、提交共用同一次弹框，不叠罗汉。 */
+/** 风险确认 promise：建会话、切换、提交共用同一次弹框，不叠加多个弹框。 */
 let riskGate: Promise<boolean> | null = null
 let riskResolver: ((ok: boolean) => void) | null = null
 
@@ -700,16 +700,16 @@ function openRisk(): Promise<boolean> {
   return riskGate
 }
 
-// 只决定结论并让框离场，不 resolve：
+// 只决定结论并关闭弹框，不 resolve：
 // 真正的结算必须等 @closed（离场动画结束、DOM 已移除）。否则风险框会和紧随其后的
-// 密码解锁框 / 动态码框同批渲染，overlay 刚建好就被拆掉，表现为「点了却什么也没发生」。
+// 密码解锁框 / 动态码框同批渲染，overlay 刚创建就被销毁，表现为「点了却什么也没发生」。
 function closeRisk(ok: boolean) {
   riskVerdict = ok
   riskVisible.value = false
 }
 
 // ElDialog 关闭动画结束后触发。resolver 只消费一次，重复 closed 直接忽略（防重入）；
-// 取消后门禁清空，下次进入/下次动作还能再弹。
+// 取消后风险确认状态清空，下次进入/下次动作还能再弹。
 function onRiskClosed() {
   if (!riskResolver) {
     return
@@ -727,7 +727,7 @@ function cancelRisk() {
 }
 
 function ackRisk() {
-  // 先写本地缓存并放行：确认是跟账号走的，本机不该再被同一道门拦一次。
+  // 先写本地缓存并放行：确认状态跟随账号，本机不应再次被同一校验拦截。
   markRiskAckedLocally()
   closeRisk(true)
   // 后台落库到服务端：失败静默——本设备已有缓存，换设备进入时 GET 会补上，
@@ -736,9 +736,9 @@ function ackRisk() {
 }
 
 /**
- * 智能体门禁：本地缓存命中直接放行（首屏零请求）；未命中以服务端为准
- * （确认跟账号走，换设备同样生效）；服务端未确认或查询失败一律弹框兜底，
- * 网络错误不外抛、不卡死门禁。
+ * 智能体风险确认：本地缓存命中直接放行（首屏零请求）；未命中以服务端为准
+ * （确认跟账号走，换设备同样生效）；服务端未确认或查询失败时一律弹出确认框，
+ * 网络错误不外抛、不阻塞风险确认。
  */
 let unmounted = false
 let riskGateInFlight: Promise<boolean> | null = null
@@ -901,7 +901,7 @@ async function saveThinking(value: AiThinkingLevel | '') {
   }
 }
 
-/** 共享选择器是受控的：只把新值接住，落库交给 thinkingChoice 的 watcher。 */
+/** 共享选择器是受控的：只接收新值，写入后端交给 thinkingChoice 的 watcher。 */
 function onThinkingChange(value: AiThinkingLevel | '') {
   thinkingChoice.value = value
 }
@@ -1003,7 +1003,7 @@ function pendingProposalCount(): number {
   return pendingCount.value
 }
 
-// 有待确认提案才开定时器：没有提案时页面不该常驻一个空转的 interval。
+// 有待确认提案才开定时器：没有提案时页面不该常驻一个空闲的 interval。
 function syncProposalTimer() {
   const active = pendingProposalCount() > 0
   if (active && !proposalTimer) {
@@ -1099,7 +1099,7 @@ function isAuthFailure(error: unknown): boolean {
 /**
  * 仍需二次验证（422 AI_AGENT_TOTP_REQUIRED）。
  *
- * 30 分钟授权窗口刚好过期时会出现：这不是失败，只是要再要一次码。
+ * 30 分钟授权窗口刚好过期时会出现：这不是失败，只是需要重新输入一次动态码。
  */
 function isTotpRequired(error: unknown): boolean {
   const aiError = error instanceof AiRequestError ? error : null
@@ -1126,7 +1126,7 @@ async function requestTotp(card: AgentProposalCard): Promise<string | null> {
   return code
 }
 
-/** 确认最多试三次：错的码不该把人锁在弹层里。 */
+/** 确认最多尝试三次：避免错误动态码将用户困在弹层中。 */
 const MAX_CONFIRM_ATTEMPTS = 3
 
 /**
@@ -1137,9 +1137,9 @@ const MAX_CONFIRM_ATTEMPTS = 3
  * 弹框；窗口刚好过期时服务端回 422 AI_AGENT_TOTP_REQUIRED，这时重新弹码，不当失败。
  *
  * 动态码弹层提交后只有父级回话（succeed/fail）才会退出 loading，所以这里的每个出口
- * 都必须收口：成功 → succeed；鉴权失败 → fail（换个码重试）；非鉴权失败（如 500）
- * → fail + 卡片错误态；重试次数耗尽 → 最后一次 fail 之后把弹层关掉。finally 兜一层，
- * 保证任何异常/提前 return 都不会把弹层留在转圈状态。
+ * 都必须结束弹层状态：成功 → succeed；鉴权失败 → fail（换个码重试）；非鉴权失败（如 500）
+ * → fail + 卡片错误态；重试次数耗尽 → 最后一次 fail 之后把弹层关掉。finally 做最后保障，
+ * 保证任何异常/提前 return 都不会让弹层停留在 loading 状态。
  */
 async function confirmCard(card: AgentProposalCard) {
   if (card.state !== 'pending') {
@@ -1156,7 +1156,7 @@ async function confirmCard(card: AgentProposalCard) {
         card.state = 'confirming'
         const code = await requestTotp(card)
         if (!code) {
-          // 用户取消 / 弹层超时收口：都不算失败，卡片退回待确认
+          // 用户取消 / 弹层超时关闭：都不算失败，卡片退回待确认
           card.state = 'pending'
           return
         }
@@ -1182,7 +1182,7 @@ async function confirmCard(card: AgentProposalCard) {
       } catch (error) {
         if (error === UNLOCK_CANCELLED) {
           // 取消解锁：卡片退回待确认，不是失败。
-          // 动态码已被取走、弹层还开着（submit 后不自动关），这里顺手收掉。
+          // 动态码已提交而弹层仍开着（submit 后不自动关闭），此处主动关闭。
           if (totpCode !== undefined) {
             authRef.value?.succeed()
           }
@@ -1190,7 +1190,7 @@ async function confirmCard(card: AgentProposalCard) {
           return
         }
         if (isTotpRequired(error)) {
-          // 授权窗口刚好过期：重新弹码要一次，别把它显示成失败。
+          // 授权窗口刚好过期：需要重新输入一次动态码，不按失败处理。
           needCode = true
           card.state = 'pending'
           card.errorCode = ''
@@ -1216,7 +1216,7 @@ async function confirmCard(card: AgentProposalCard) {
         void nextTick(scrollToBottom)
       }
     }
-    // 三次都用到头：还有可重试的余地（卡片回到待确认），弹层由下面的 finally 收掉
+    // 三次都用到头：还有可重试的余地（卡片回到待确认），弹层由下面的 finally 关闭
     card.state = 'pending'
   } finally {
     // 拿过码就走完了这一轮：弹层不能再留在打开/loading 状态
@@ -1266,7 +1266,7 @@ const listRef = ref<HTMLElement>()
 /**
  * 消息内容容器。
  *
- * 单独一层是为了盯它的高度：markdown 渲染是异步的（防抖 + v-html 替换），
+ * 单独一层用于观察其高度：markdown 渲染是异步的（防抖 + v-html 替换），
  * 高度变了才补一次贴底，否则回复渲染完会停在半空。
  */
 const contentRef = ref<HTMLElement>()
@@ -1292,9 +1292,9 @@ function scrollToBottom() {
 }
 
 /**
- * 盯住内容高度：内容一变高就补一次贴底。
+ * 监听内容高度：内容增高时重新滚动到底部。
  *
- * 用户手动上滑后 autoScroll 为 false，这里不再强拉回底部。
+ * 用户手动上滑后 autoScroll 为 false，这里不再强制滚动到底部。
  */
 function observeContent() {
   const content = contentRef.value
@@ -1359,7 +1359,7 @@ async function toggleReplay(message: AiMessage) {
 /** 服务端要求先解锁的错误码：提交 run、确认 / 驳回提案都可能碰到。 */
 const UNLOCK_REQUIRED = 'AI_AGENT_UNLOCK_REQUIRED'
 
-/** 用户在解锁弹窗里取消：放弃当前动作，不落成一条错误。 */
+/** 用户在解锁弹窗里取消：放弃当前动作，不记录为错误。 */
 const UNLOCK_CANCELLED = Symbol('agent-unlock-cancelled')
 
 function isUnlockRequired(error: unknown): boolean {
@@ -1392,7 +1392,7 @@ function stopUnlockTimer() {
 /**
  * 弹一次密码框并解锁；取消返回 false。
  *
- * 密码错时提示后重新弹，让用户原地重输；连错锁定直接收手——继续弹只会一直吃 429。
+ * 密码错时提示后重新弹，让用户原地重输；连续错误锁定后直接停止重试——继续弹窗只会持续收到 429。
  */
 async function promptUnlock(): Promise<boolean> {
   for (;;) {
@@ -1459,7 +1459,7 @@ async function withUnlockRetry<T>(action: () => Promise<T>): Promise<T> {
    发送
    --------------------------------------------------------------------------- */
 
-/** 通用错误处理：错误码 + 人话说明；安全拦截只留那句固定文案。 */
+/** 通用错误处理：错误码 + 可读说明；安全拦截只留那句固定文案。 */
 function applyError(error: unknown) {
   const aiError = error instanceof AiRequestError ? error : null
   const code = aiError?.code ?? null
@@ -1491,7 +1491,7 @@ function userMessagePersisted(text: string): boolean {
   )
 }
 
-/** 发送被拦：给一句明确的话，别让这次按回车石沉大海。 */
+/** 发送被拦截时给出明确提示，避免用户无反馈。 */
 function notifySendBlocked(): void {
   blockedNotice.value = t('ai.chat.sendingBlocked')
   composerShaking.value = true
@@ -1519,7 +1519,7 @@ function onCompositionEnd(): void {
  * 回车发送：中文输入法组字中的那一下不算。
  *
  * 组字期间（compositionstart → compositionend）按回车是「选词」；不挡住的话，
- * 刚打完一句中文，候选词一确认消息就飞出去了。
+ * 刚打完一句中文，候选词一确认消息就会直接发出。
  */
 function onComposerKeydown(event: Event | KeyboardEvent): void {
   const keyEvent = event as KeyboardEvent
@@ -1547,7 +1547,7 @@ async function send() {
     return
   }
   if (!canSend.value) {
-    // 跑着的时候又按回车：说清楚为什么没发出去。
+    // 任务运行期间再次按回车：说明未发送的原因。
     if (runActive.value || sending.value) {
       notifySendBlocked()
     }
@@ -1583,7 +1583,7 @@ async function send() {
 /**
  * 智能体：提交一次后台执行。
  *
- * 服务端写完用户消息就回 202，任务在 worker 里继续跑。页面不等它跑完：
+ * 服务端写完用户消息就回 202，任务在 worker 中继续执行。页面不等待其完成：
  * 提交成功后立刻显示「后台执行中」与轮次进度，由轮询推进。
  */
 async function sendAgentTurn(conversation: AiConversation, text: string, msgId: string) {
@@ -1611,7 +1611,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
       return
     }
     if (error === UNLOCK_CANCELLED) {
-      // 取消解锁：把没发出去的内容还回输入框，别让用户白打一遍。
+      // 取消解锁：将未发送的内容还原到输入框，避免用户重新输入。
       pendingUser.value = ''
       if (!input.value) {
         input.value = text
@@ -1620,7 +1620,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
     }
     // 提交失败：store 侧已在 catch 里停轮询并复位 run。这里必须清掉那条
     // 还没落库的乐观气泡，否则它会和下一轮的回答并列显示（封禁/拒绝时尤其明显）；
-    // 内容还回输入框，避免用户重打。
+    // 内容还原到输入框，避免用户重新输入。
     pendingUser.value = ''
     if (!input.value) {
       input.value = text
@@ -1632,7 +1632,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
   }
 }
 
-/** 停止：请求中止当前后台任务。没有在跑的任务就不假装中止成功。 */
+/** 停止：请求中止当前后台任务。没有运行中的任务时不做成功处理。 */
 async function cancelRun() {
   if (!runActive.value) {
     return
@@ -1696,7 +1696,7 @@ watch(
   { immediate: true }
 )
 
-// 消息换了就补一次贴底：markdown 渲染完会再由高度监听兜一次。
+// 消息变化后补一次滚动到底部：markdown 渲染完成后由高度监听再补一次。
 watch(
   () => {
     const list = store.orderedMessages
@@ -1709,17 +1709,17 @@ watch(
 )
 
 onMounted(async () => {
-  // 首次进入智能体：先把风险提示摆出来，确认前不建会话、不切换、不提交。
+  // 首次进入智能体：先展示风险提示，确认前不建会话、不切换、不提交。
   void passRiskGate()
   void loadModels()
   // 偏好要在接管活跃 run 之前落到 store：首次进入就按用户设置决定链路。
   store.setPreferStreaming(streamingEnabled.value)
-  // 解锁窗口可能还在（同一次访问里切过页面）：先让倒计时接上。
+  // 解锁窗口可能还在（同一次访问里切过页面）：先恢复倒计时。
   syncUnlockTimer()
   observeContent()
   // 刷新页面后没处理的写操作还在服务端：进页面先找回来。
   void loadPendingProposals()
-  // 会话列表与活跃 run 互不依赖：并行拉，首屏少等一个来回。
+  // 会话列表与活跃 run 互不依赖：并行拉取，首屏减少一次往返等待。
   const [, runs] = await Promise.all([store.loadConversations(), store.loadActiveRuns()])
   if (unmounted) {
     return
@@ -1736,7 +1736,7 @@ onMounted(async () => {
   // 接着上一次那个会话：列表按更新时间倒序，第一个就是最近聊的。
   const latest = store.conversations.find((item) => item.status === 'active')
   if (!latest) {
-    // 一个会话都没有时不偷偷建：侧栏给空态引导，用户点了「新建会话」再建。
+    // 没有会话时不自动创建：侧栏展示空态引导，用户点击「新建会话」后再创建。
     return
   }
   if (!(await passRiskGate())) {
@@ -2529,13 +2529,13 @@ onUnmounted(() => {
   gap: var(--yg-space-4);
   width: 100%;
   min-width: 0;
-  /* 父级高度锁死时允许被压缩：滚动只发生在消息区里 */
+  /* 父级高度固定时允许被压缩：仅在消息区内滚动 */
   min-height: 0;
-  /* 吃掉页面面板剩下的高度：对话列自己再分「消息区 + 输入区」 */
+  /* 占满页面面板的剩余高度：由对话列自行分配「消息区 + 输入区」 */
   flex: 1 1 auto;
 }
 
-/* 桌面侧栏：固定宽度，跟主区等高；大屏按视口略微加宽，别让会话名挤成一条。
+/* 桌面侧栏：固定宽度，与主区等高；大屏按视口略微加宽，避免会话名过度截断。
    收起时换成 40px 窄轨（内部渲染折叠按钮），宽度全部让给对话列。 */
 .ai-chat__sidebar {
   position: relative;
@@ -2543,14 +2543,14 @@ onUnmounted(() => {
   flex-direction: column;
   flex: none;
   width: clamp(260px, 18vw, 340px);
-  /* 高度跟着对话列走，不再按视口猜一个数 */
+  /* 高度随对话列变化，不再按视口估算 */
   max-height: 100%;
   min-height: 0;
   padding: var(--yg-space-3);
   border: 1px solid var(--yg-border-default);
   border-radius: var(--yg-radius-lg);
   background: var(--yg-bg-surface);
-  /* 会话多时只让内部列表滚，侧栏本身不被内容顶高 */
+  /* 会话多时只让内部列表滚动，侧栏本身不被内容撑高 */
   overflow: hidden;
   transition: width var(--yg-dur-base) var(--yg-ease-out);
 }
@@ -2669,8 +2669,8 @@ onUnmounted(() => {
 }
 
 .ai-chat__list {
-  /* 消息区吃掉所有剩余高度并自己滚动，输入区不参与伸缩。
-     min-height 只保一个很小的底：再矮也是消息区先让位，输入区不能被顶出去。 */
+  /* 消息区占满剩余高度并自行滚动，输入区不参与伸缩。
+     min-height 仅保留最小值：高度不足时优先压缩消息区，避免输入区被挤出。 */
   flex: 1 1 0;
   min-height: 56px;
   overflow-y: auto;
@@ -2711,7 +2711,7 @@ onUnmounted(() => {
   color: var(--yg-color-on-primary);
 }
 
-/* 工具消息不是一句话：它是一条工具留痕，去掉气泡壳，直接落在时间线里。 */
+/* 工具消息不是普通文本：它是一条工具留痕，去掉气泡外框，直接落在时间线里。 */
 .ai-chat__bubble.tool {
   max-width: min(680px, 92%);
   padding: 0;
@@ -2809,7 +2809,7 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 流式开关：与模型/思考同一行，开关本身不抢视觉重心 */
+/* 流式开关：与模型/思考在同一行，避免开关成为视觉焦点 */
 .ai-chat__settings-label {
   font-size: var(--yg-font-size-xs);
   color: var(--yg-text-tertiary);
@@ -2881,7 +2881,7 @@ onUnmounted(() => {
   }
 }
 
-/* 短视口收起态：一行摘要，替代摊开的模型 / 思考 / 水位三行 */
+/* 短视口收起态：一行摘要，替代展开时的模型 / 思考 / 水位三行 */
 .ai-chat__settings-summary {
   display: flex;
   flex-wrap: wrap;
@@ -2963,7 +2963,7 @@ onUnmounted(() => {
   color: var(--yg-text-warning);
 }
 
-/* 输入区被拦：抖一下，让用户看见「刚才那下没生效」 */
+/* 输入区被拦：轻微抖动，提示本次操作未生效 */
 .ai-chat__composer.is-shaking {
   animation: ai-chat-shake 0.4s var(--yg-ease-out);
 }
@@ -3009,7 +3009,7 @@ onUnmounted(() => {
   padding-bottom: var(--yg-space-2);
 }
 
-/* 上下文水位：跟模型、思考强度并排，像一条细刻度 */
+/* 上下文水位：与模型、思考强度并排，呈细刻度样式 */
 .ai-chat__context {
   display: flex;
   flex-wrap: wrap;
@@ -3025,7 +3025,7 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 水位条压成一小段：横排里只占一个身位 */
+/* 水位条压缩为一小段：横排中只占一个项目宽度 */
 .ai-chat__context .yg-progress {
   flex: none;
   width: 88px;
@@ -3128,7 +3128,7 @@ onUnmounted(() => {
   flex-direction: column;
   gap: var(--yg-space-2);
   padding-top: 0;
-  /* 提案多的时候自己滚：这一块不能把输入区顶出容器 */
+  /* 提案多时自行滚动：这一块不能把输入区挤出容器 */
   max-height: 40vh;
   overflow-y: auto;
 }
@@ -3408,7 +3408,7 @@ onUnmounted(() => {
 
 /*
  * 极矮横屏（手机横放、375–600px 高）：
- * 纵向只够「页头 + 页签 + 一条设置 + 输入区」，消息区是最后让位的那一块。
+ * 纵向只够「页头 + 页签 + 一条设置 + 输入区」，消息区最后才压缩。
  * 设置卡压成横排的一条，消息区不再保底高度——输入区必须完整可见、可点到。
  */
 @media (orientation: landscape) and (max-height: 600px) {
@@ -3445,7 +3445,7 @@ onUnmounted(() => {
     min-height: 0;
   }
 
-  /* 卡片内边距收紧：flat.css 固定了 .el-card__body 的 padding，这里直接压掉 */
+  /* 卡片内边距收紧：flat.css 固定了 .el-card__body 的 padding，这里直接覆盖 */
   .ai-chat__conversation :deep(.el-card__body) {
     padding: var(--yg-space-2);
   }

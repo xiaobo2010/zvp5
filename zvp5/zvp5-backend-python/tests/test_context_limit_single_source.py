@@ -1,17 +1,17 @@
 """A-L1：上下文上限只有一个来源（``services.agent.context``）。
 
-以前 ``services.ai.conversations.context_limit`` 抄了一份实现，抄丢了
+以前 ``services.ai.conversations.context_limit`` 复制了一份实现，遗漏了
 ``AI_MODEL_CONTEXT_LIMITS`` 的 ``"*"`` 通配规则。后果很具体：**视图上的分母**
 （会话页的占用条）与**压缩的水位**（``compact_history`` 真正用的数）能给出两个
-不同答案——进度条永远差一截，或者反过来早早就变红。
+不同答案——进度条始终有偏差，或者测试提前失败。
 
-这些用例钉的是「两个调用方对同一组配置给出同一个数」，而不是某个具体默认值：
+这些用例固定的是「两个调用方对同一组配置给出同一个数」，而不是某个具体默认值：
 
 * ``"*"`` 通配：两条路径都认；
-* 裸模型名 / 合格 ID（``provider/model``）：都按裸名命中；
+* 无前缀模型名 / 合格 ID（``provider/model``）：都按无前缀模型名匹配；
 * 运行期覆盖 ``ai.context_limit_default``：都认；
 * 模型级上下文（凭据目录）：都优先；
-* 非字符串模型：都按「没有模型信息」处理（老的坏行不该让会话页 500）。
+* 非字符串模型：都按「没有模型信息」处理（历史异常行不该让会话页 500）。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from services.ai import credentials
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    """把三处输入都钉住：模型级目录、配置表、运行期覆盖。"""
+    """固定三处输入：模型级目录、配置表、运行期覆盖。"""
     credentials._cache.clear()
     monkeypatch.setattr(credentials, "model_context", lambda _model: None)
     monkeypatch.setattr(settings_runtime, "get_override", lambda _key: None)
@@ -70,7 +70,7 @@ def test_exact_bare_name_beats_the_wildcard(monkeypatch) -> None:
 
 
 def test_qualified_id_falls_back_to_the_bare_name(monkeypatch) -> None:
-    """会话里存的是合格 ID，配置表配的是裸名：两边都要按裸名再查一次。"""
+    """会话里存的是合格 ID，配置表配的是无前缀模型名：两边都要按无前缀模型名再查一次。"""
     monkeypatch.setattr(
         settings, "AI_MODEL_CONTEXT_LIMITS", {"gpt-x": 64000}, raising=False
     )
@@ -101,7 +101,7 @@ def test_model_level_context_wins_on_both_paths(monkeypatch) -> None:
 
 @pytest.mark.parametrize("bad", [None, "", 123, [], {}])
 def test_non_string_models_are_handled_identically(bad) -> None:
-    """非字符串（老坏行 / 测试替身）：按「没有模型信息」处理，不抛异常。"""
+    """非字符串（历史异常行 / 测试替身）：按「没有模型信息」处理，不抛异常。"""
     assert conversations.context_limit(bad) == agent_context.context_limit(None)
 
 

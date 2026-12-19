@@ -6,7 +6,7 @@
 裁决**的图（``status IN ('verified','rejected')``），这两类永远不归本任务管。
 
 删除口径只有一处定义：``db/repos/oracle/files.py`` 的
-``_ocr_upload_candidates_stmt``。本模块只负责「什么时候跑、跑几批、出错别炸」，
+``_ocr_upload_candidates_stmt``。本模块只负责「何时执行、执行几批、出错不抛出」，
 SQL 条件不在第二个地方重复，避免审计时两个文件给出不同的答案。
 
 纪律（照抄 ``tasks/user_trash_gc.py`` / ``tasks/retention.py``）：
@@ -15,7 +15,7 @@ SQL 条件不在第二个地方重复，避免审计时两个文件给出不同�
   大事务；
 * 短批即停：一批删出来的原图少于批大小 ⇒ 没有更多过期行了；
 * 批数封顶（默认 10 批），一次运行绝不变成无界删除；
-* 异常吞掉只打印——坏行或瞬时数据库错误不能把调度器/进程带崩。
+* 异常捕获忽略并只打印——坏行或瞬时数据库错误不能让调度器/进程崩溃。
 
 保留期读法**防御式**（与 ``tasks/files_retention.py`` 同一理由）：``config.py``
 是部署侧文件，仓库里新增的键在旧主机上可能不存在，所以 ``import config`` +
@@ -126,7 +126,7 @@ async def run_ocr_upload_gc() -> dict[str, Any]:
             # 短批即停：这一批没凑满，说明过期行已经清完。
             if int(result.get("originals") or 0) < size:
                 break
-    except Exception as exc:  # 定时任务绝不能把调度器带崩
+    except Exception as exc:  # 定时任务绝不能让调度器崩溃
         stats["error"] = repr(exc)
         print(f"run_ocr_upload_gc failed: {exc!r}")
 

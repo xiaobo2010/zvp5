@@ -471,7 +471,7 @@ onMounted(async () => {
   padding: var(--yg-space-4) var(--yg-space-5) var(--yg-space-5);
 }
 
-/* ---------- 骨架 / 空状态 ---------- */
+/* ---------- 加载占位 / 空状态 ---------- */
 .notif-skeleton {
   display: flex;
   flex-direction: column;

@@ -3,7 +3,7 @@
 被固化的五条：
 
 1. ``users.search`` 的分页写在 SQL 里（``OFFSET n ROWS FETCH FIRST m ROWS
-   ONLY``），排序键是 ``business_id, oid``（``oid`` 兜底保证分页不漏行/不重复）；
+   ONLY``），排序键是 ``business_id, oid``（``oid`` 作为最终排序键，保证分页不漏行/不重复）；
 2. 一页数据只发**一条**语句，总数由窗口函数带回；只有越界空页才补一条 COUNT；
 3. ``groups.list_classes`` 同一范式，且 ``size``/``page`` 被夹到合法区间；
 4. ``GET /api/v1/users`` 把 ``page``/``size`` 原样交给 ``users.list_page``，
@@ -85,7 +85,7 @@ class _PagingSession:
         self.statements.append(stmt)
         columns = list(stmt.selected_columns.keys())
         if len(columns) == 1 and columns[0].startswith("count"):
-            # 越界页的 COUNT 兜底：只回一个标量。
+            # 越界页的 COUNT 查询：只返回一个标量。
             return _Result([], scalar=len(self.rows))
         limit, offset = _pagination(stmt)
         window = self.rows[offset:] if limit is None else self.rows[offset : offset + limit]

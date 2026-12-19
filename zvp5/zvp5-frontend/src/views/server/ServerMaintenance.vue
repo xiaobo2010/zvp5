@@ -86,7 +86,7 @@ async function refreshStatus() {
 }
 
 async function onEnable() {
-  // 请求在飞时直接忽略二次点击:表单校验会先跑,慢网下双击会开两次确认框。
+  // 请求进行中时直接忽略二次点击:表单校验会先执行,慢网下双击会打开两次确认框。
   if (submitting.value) return
   const valid = await maintenanceFormRef.value?.validate().catch(() => false)
   if (!valid) return
@@ -103,7 +103,7 @@ async function onEnable() {
     form.announcement = ''
     await refreshStatus()
   } catch (err) {
-    // 只有后端给了 detail 才叠一条本页 toast，避免和全局拦截器重复刷屏。
+    // 只有后端给了 detail 才叠一条本页 toast，避免和全局拦截器重复提示。
     if (errorDetailOf(err)) {
       ElMessage.error(resolveErrorMessage(err))
     }
@@ -127,7 +127,7 @@ async function onDisable() {
     form.announcement = ''
     await refreshStatus()
   } catch (err) {
-    // 只有后端给了 detail 才叠一条本页 toast，避免和全局拦截器重复刷屏。
+    // 只有后端给了 detail 才叠一条本页 toast，避免和全局拦截器重复提示。
     if (errorDetailOf(err)) {
       ElMessage.error(resolveErrorMessage(err))
     }
@@ -146,7 +146,7 @@ if (isAdmin) {
 <template>
   <!-- 系统维护模式:仅 admin 可见 -->
   <div v-if="isAdmin" class="phi-srv-page">
-    <!-- 状态单元:维护开关是本页唯一要紧的状态,置顶放大 -->
+    <!-- 状态单元:维护开关是本页唯一关键的状态,置顶放大 -->
     <div class="phi-srv-strip" :class="{ 'phi-srv-strip--danger': maintenanceOn }">
       <ZHexUnit
         :label="t(M + 'unitLabel')"
@@ -157,7 +157,7 @@ if (isAdmin) {
       />
     </div>
 
-    <!-- 维护已开启:公告顶到最前,一眼看到对外说了什么 -->
+    <!-- 维护已开启:公告置于最前,便于直接看到对外公告 -->
     <div v-if="maintenanceOn && maintenanceStatus?.announcement" class="phi-srv-alert">
       <span class="phi-srv-tag phi-srv-tag--danger">SYS // NOTICE</span>
       <div class="phi-srv-alert__body">
@@ -226,7 +226,7 @@ if (isAdmin) {
           </ElForm>
         </template>
 
-        <!-- 首次加载:骨架屏占位,避免「点了没反应」 -->
+        <!-- 首次加载:加载占位,避免「点击后无反馈」 -->
         <div v-else-if="statusLoading" class="phi-srv-skel mt-4">
           <div class="phi-srv-skel__line phi-srv-skel__line--tall"></div>
           <div class="phi-srv-skel__line"></div>

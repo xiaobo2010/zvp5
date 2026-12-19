@@ -11,8 +11,8 @@
 ``GET /api/ai/runs/{run_id}`` 提供（契约 §3.3）。这里保留的只有提案的确认语义，
 它不依赖 run 是否仍在队列里。
 
-权限门禁与 chat 面同一口径（``AI_ALLOWED_ROLES``，默认 admin / department）：
-agent 只是 chat 能力的高级用法，不改另一套白名单。门禁拒绝也落一行审计——「谁在
+权限校验与 chat 面同一口径（``AI_ALLOWED_ROLES``，默认 admin / department）：
+agent 只是 chat 能力的高级用法，不改另一套白名单。权限校验拒绝也落一行审计——「谁在
 没有权限的情况下反复试探 agent」在后台必须看得见。
 
 写操作的确认是**双人**的：``requires_dual_auth`` 的提案必须带另一位管理员的
@@ -101,7 +101,7 @@ def _agent_error(exc: AgentError, *, request_id: str) -> JSONResponse:
 async def _audit(user: dict, *, request_id: str, status: str, code: str, http_status: int):
     """一行 ``AI_CALL_LOGS``（``capability='chat'`` + ``purpose='agent'``）。
 
-    审计是旁路：``services.ai.audit.record`` 内部已吞掉写入异常，这里的调用不会
+    审计是独立辅助路径：``services.ai.audit.record`` 内部已捕获并忽略写入异常，这里的调用不会
     改变响应结论。
     """
     await audit.record(
@@ -119,7 +119,7 @@ async def _audit(user: dict, *, request_id: str, status: str, code: str, http_st
 
 
 async def _forbidden(user: dict, *, request_id: str) -> JSONResponse:
-    """门禁拒绝：先落审计，再回 403 协议体。"""
+    """权限校验拒绝：先落审计，再回 403 协议体。"""
     await _audit(
         user,
         request_id=request_id,
@@ -131,7 +131,7 @@ async def _forbidden(user: dict, *, request_id: str) -> JSONResponse:
 
 
 def _feature_denied(user: dict, key: str, *, request_id: str) -> JSONResponse | None:
-    """功能开关门禁（``ROLE_FEATURES``）的拒绝体，与角色门禁同形。
+    """功能开关校验（``ROLE_FEATURES``）的拒绝体，与角色校验同形。
 
     与 :func:`_forbidden` 的区别：这里**不**写 ``AI_CALL_LOGS``。角色白名单拒绝是
     「这个身份不该出现在 AI 面」，属于要审计的探测信号；开关拒绝只是管理员收起了
@@ -185,9 +185,9 @@ async def unlock(payload: UnlockRequest | None = None, user=Depends(get_current_
     request_id = uuid4().hex
     owner_oid = str(user.get("id") or "")
 
-    # 解锁本身也要过开关：否则「用密码换了授权，却什么都干不了」——前端会拿着一
-    # 个看起来成功的凭据去撞所有端点。放在锁定/密码判定之前，不给被收权的角色留
-    # 一条「继续撞密码」的路径。
+    # 解锁本身也要通过开关校验：否则「用密码获得授权后却无法执行任何操作」——前端会携带
+    # 一个看似有效的凭据尝试访问所有端点。放在锁定/密码判定之前，不为被收回权限的角色保留
+    # 一条「继续尝试密码」的路径。
     denied = _feature_denied(user, "ai.agent", request_id=request_id)
     if denied is not None:
         return denied
@@ -253,7 +253,7 @@ async def get_agent_ack(user=Depends(get_current_user)):
         acked_at = await backends.get_ai_agent_acks_repo().get(
             str(user.get("id") or "")
         )
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是 OpenAI 形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是 OpenAI 形状
         _logger.exception("ai agent ack lookup failed")
         await _audit(
             user,
@@ -299,7 +299,7 @@ async def ack_agent_warning(user=Depends(get_current_user)):
         acked_at = await backends.get_ai_agent_acks_repo().ack(
             str(user.get("id") or ""), datetime.now()
         )
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是 OpenAI 形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是 OpenAI 形状
         _logger.exception("ai agent ack write failed")
         await _audit(
             user,
@@ -360,7 +360,7 @@ async def confirm_proposal(
         data = await proposal.confirm(oid=str(oid), user=user, totp_code=totp_code)
     except AgentError as exc:
         return _agent_error(exc, request_id=request_id)
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是 OpenAI 形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是 OpenAI 形状
         _logger.exception("ai agent proposal confirm failed")
         await _audit(
             user,
@@ -409,7 +409,7 @@ async def reject_proposal(oid: str, user=Depends(get_current_user)):
         data = await proposal.reject(oid=str(oid), user=user)
     except AgentError as exc:
         return _agent_error(exc, request_id=request_id)
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是 OpenAI 形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是 OpenAI 形状
         _logger.exception("ai agent proposal reject failed")
         await _audit(
             user,
@@ -436,7 +436,7 @@ async def list_proposals(
     limit: int = Query(default=20, ge=1, le=proposal.LIST_LIMIT_MAX),
     user=Depends(get_current_user),
 ):
-    """本人的提案列表（``created_at`` 倒序；过期行顺手落 ``expired``）。
+    """本人的提案列表（``created_at`` 倒序；过期行一并标记为 ``expired``）。
 
     ``limit`` 上限 50 是端点契约的一部分：这是给「我的待办」用的，不是导出接口。
     只查本人（``actor_oid``）——别人的提案连存在性都不该在这里暴露。
@@ -454,7 +454,7 @@ async def list_proposals(
         items = await proposal.list_mine(
             user=user, status=status or None, limit=limit
         )
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是 OpenAI 形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是 OpenAI 形状
         _logger.exception("ai agent proposal listing failed")
         await _audit(
             user,

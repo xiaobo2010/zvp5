@@ -86,14 +86,14 @@ export async function updateSettings(
   })
 }
 
-/** 内部代号（AI_HTTP_400 之类）不是人话，展示时要换成兜底文案。 */
+/** 内部代号（AI_HTTP_400 之类）不可直接展示，展示时要替换为默认文案。 */
 function isInternalCode(message: string): boolean {
   return /^AI_[A-Z0-9_]+$/.test(message)
 }
 
 /**
  * 从异常里取出能直接展示给管理员的话。
- * 后端 400 的 detail 是人话，直接原样透出；取不到才回落兜底文案。
+ * 后端 400 的 detail 可直接展示，直接原样透出；取不到才回退到默认文案。
  */
 export function settingErrorMessage(error: unknown, fallback: string): string {
   const message = resolveErrorMessageOr(error, '').trim()

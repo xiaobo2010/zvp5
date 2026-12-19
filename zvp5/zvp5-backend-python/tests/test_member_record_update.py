@@ -1,6 +1,6 @@
 """成员时长覆盖 ``PUT /v2/activities/{aid}/members/{sid}/record``。
 
-钉住四件事：
+固定四件事：
 
 1. 归属校验：成员不属于路径上的活动 ⇒ 404（对齐成员状态端点，不泄露归属）；
 2. 模式校验：非 hybrid 活动的 ``mode`` 必须等于活动类型，否则 400 且不写库；
@@ -342,7 +342,7 @@ def _integrity_error(code: int) -> IntegrityError:
 
 @pytest.mark.asyncio
 async def test_mode_change_colliding_with_the_unique_key_is_409(state):
-    """改 mode 撞 uq_activity_members_dedup（ORA-00001）⇒ 409，不是 500。
+    """改 mode 与 uq_activity_members_dedup 冲突（ORA-00001）⇒ 409，不是 500。
 
     冲突路径上不重算、不写审计：库里什么都没变，缓存也就没理由动。
     """
@@ -363,7 +363,7 @@ async def test_mode_change_colliding_with_the_unique_key_is_409(state):
 
 @pytest.mark.asyncio
 async def test_other_integrity_errors_still_bubble(state):
-    """ORA-02291（FK）之类的完整性错误不能被这段 409 文案吞掉。"""
+    """ORA-02291（FK）之类的完整性错误不能被这段 409 文案掩盖。"""
     state["update_error"] = _integrity_error(2291)
 
     with pytest.raises(IntegrityError):

@@ -1,9 +1,9 @@
 """``/api/ai/agent/ack``：AI Agent 首次使用安全警示的按账号持久化。
 
-钉住三件事：
+固定三件事：
 
 * 仓储层用 ``MERGE`` 的 ``WHEN NOT MATCHED`` 分支写入 —— 重复确认**不覆盖**
-  ``acked_at``，并发下不会撞出第二行，也不会 500；
+  ``acked_at``，并发下不会产生第二行，也不会 500；
 * 表形状与 ``NOTIFICATION_READS`` 同口径：``user_oid`` 单列主键、无 OID 列、
   无外键；
 * 路由契约：``GET`` 空表回 ``acked:false`` + ``acked_at:null``；``POST`` 之后
@@ -120,7 +120,7 @@ class _FakeSession:
             self.merges += 1
             user = params["user_oid"]
             if self.conflict:
-                # 模拟并发：另一事务刚好提交了同一 PK，本条 INSERT 撞 ORA-00001。
+                # 模拟并发：另一事务刚好提交了同一 PK，本条 INSERT 触发 ORA-00001。
                 self.rows[user] = OTHER_TIME
                 raise IntegrityError("merge ai_agent_acks", params, Exception("ORA-00001"))
             self.rows.setdefault(user, params["at"])
@@ -172,7 +172,7 @@ def test_concurrent_insert_loser_reads_back_the_winner(monkeypatch) -> None:
 
     assert acked_at == OTHER_TIME
     assert len(session.rows) == 1
-    # 撞 PK 后必须回滚再读，否则 SQLAlchemy 的下一条 SELECT 会 PendingRollbackError。
+    # 主键冲突后必须回滚再读，否则 SQLAlchemy 的下一条 SELECT 会 PendingRollbackError。
     assert session.rollbacks == 1
     assert session.commits == 1
 
@@ -287,7 +287,7 @@ def test_without_ai_access_is_the_openai_403_envelope(ack_env):
         }
         assert response.headers["X-AI-Request-Id"]
 
-    # 门禁拒绝落审计（与同文件其它端点同口径），且根本没碰仓储。
+    # 校验拒绝落审计（与同文件其它端点同口径），且根本没碰仓储。
     assert len(audit.rows) == 2
     assert all(row["error_code"] == "AI_FORBIDDEN" for row in audit.rows)
     assert repo.calls == []

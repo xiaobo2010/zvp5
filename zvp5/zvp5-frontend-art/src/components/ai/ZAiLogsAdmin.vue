@@ -261,7 +261,7 @@ function statusLabel(status: AiLogStatus): string {
     timeout: t('ai.logs.statusTimeout'),
     rejected: t('ai.logs.statusRejected'),
     busy: t('ai.logs.statusBusy'),
-    // 历史行：管理员旁路内容审核留的痕（不是「调用成功」）
+    // 历史行：管理员跳过内容审核留下的记录（不是「调用成功」）
     warning: t('ai.logs.statusAdminBypass')
   }
   return map[status] ?? status
@@ -271,7 +271,7 @@ function statusLabel(status: AiLogStatus): string {
  * 角色快照里有没有 admin。
  *
  * 后端 audit.roles_snapshot 存的是排序去重、逗号连接的字符串（`admin,department`）；
- * 兼容早期工具留痕里的 JSON 数组形态（`["admin"]`），顺手把括号引号去掉。
+ * 兼容早期工具留痕里的 JSON 数组形态（`["admin"]`），同时去除外层括号与引号。
  */
 function isAdminSnapshot(snapshot: string | null | undefined): boolean {
   if (!snapshot) {
@@ -844,7 +844,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 用户列：名字与「管理员」标识同排，标识弱化不抢行 */
+/* 用户列：名字与「管理员」标识同排，标识弱化，不抢占该行视觉焦点 */
 .ai-log-user {
   display: flex;
   flex-wrap: wrap;
@@ -863,7 +863,7 @@ onMounted(() => {
   --el-tag-text-color: var(--yg-text-warning);
 }
 
-/* 概览数字块：不加边框/阴影，靠间距与字号分层，避免和表格抢注意力。 */
+/* 概览数字块：不加边框/阴影，靠间距与字号分层，视觉权重低于表格。 */
 .ai-log-stats__tile {
   display: flex;
   flex-direction: column;

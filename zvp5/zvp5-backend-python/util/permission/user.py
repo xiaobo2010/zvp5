@@ -33,7 +33,7 @@ async def validate_read_user_permission(
     其 ``class_id`` 与目标相同就已在上面的同班判断里。
 
     调用方：``get_user_activities_v2`` / ``get_user_time_v2`` /
-    ``get_user_time_statistics_v2``，全部只读。写入端点各自有独立权限闸。
+    ``get_user_time_statistics_v2``，全部只读。写入端点各自有独立权限校验。
     """
     actor_oid = str(user.get("id", ""))
     if actor_oid and actor_oid == str(target_user):
@@ -64,9 +64,9 @@ def credential_change_forbidden(
     actor_oid: str, target_per: list[str], target_oid: str
 ) -> bool:
     """
-    判断一次凭据变更是否被「等级闸」拦下。
+    判断一次凭据变更是否被「等级校验」拦下。
 
-    为什么要这条闸：双人授权（危险操作须两名不同管理员批准）的前提，是
+    为什么需要这条校验：双人授权（危险操作须两名不同管理员批准）的前提，是
     一个人的身份不能被另一个人冒充。若某管理员能改掉同级账号的密码、或把
     它重置成一个已知/可推导的初始密码，他就能以对方身份登录并「批准」自己
     的危险操作——发起人与审批人其实是同一个人，双人授权被彻底击穿。
@@ -84,8 +84,8 @@ def role_change_forbidden(
     actor_oid: str, target_per: list[str], target_oid: str
 ) -> bool:
     """
-    判断一次**角色变更**是否被「等级闸」拦下（与
-    :func:`credential_change_forbidden` 同一套语义：admin 级账号只认本人）。
+    判断一次**角色变更**是否被「等级校验」拦下（与
+    :func:`credential_change_forbidden` 同一套语义：admin 级账号仅允许本人操作）。
 
     两条拦停理由：
 

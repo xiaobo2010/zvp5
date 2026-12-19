@@ -5,7 +5,7 @@ const props = withDefaults(
   defineProps<{
     /** 六边形外接圆半径（= 边长），单位 px；越大网格越疏 */
     size?: number
-    /** 描边颜色；默认继承宿主 currentColor，也接受 var(--x) */
+    /** 描边颜色；默认继承父级 currentColor，也接受 var(--x) */
     color?: string
     /** 整体不透明度 0–1 */
     opacity?: number
@@ -13,14 +13,14 @@ const props = withDefaults(
     stroke?: number
     /** 缓慢漂移 */
     drift?: boolean
-    /** 缓慢呼吸（亮度起伏） */
+    /** 缓慢明暗变化（亮度起伏） */
     flicker?: boolean
     /**
      * 自上而下的亮度扫过：每个周期里，亮带从顶部缓慢下移，
      * 经过的网格先变亮再回落。只动 mask-position，不重排。
      */
     sweep?: boolean
-    /** 层叠位置，宿主按需覆盖 */
+    /** 层叠位置，由父级按需覆盖 */
     zIndex?: number
   }>(),
   {
@@ -102,7 +102,7 @@ const pathData = computed(() => {
   const w = tileWidth.value
   const h = tileHeight.value
   const hw = colStep / 2
-  // 整体横向错开四分之一个列距：让竖棱不压在周期边界上，
+  // 整体横向错开四分之一个列距：让竖棱不落在周期边界上，
   // 否则边界处那条竖棱会被裁成半根描边，横竖粗细不一。
   const shift = colStep / 4
 

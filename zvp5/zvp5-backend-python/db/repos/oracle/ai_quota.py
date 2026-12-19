@@ -15,8 +15,8 @@ SQLAlchemy 2.0 async Core over the ``AI_QUOTA`` table (按 用户 + 月份 + 能
 不存在」。这条语句在数据库里是原子的，并发请求由行锁串行化——本模块**没有**
 「先 SELECT used 再判断再 UPDATE」的读后写，那才是会超卖的形状。
 
-行不存在时（用户第一次用某能力）才走插入：插入与别的请求撞唯一键是正常
-并发，吞掉冲突后**重试一次** UPDATE 即可，不必把 500 抛给用户。
+行不存在时（用户第一次使用某能力）才执行插入：插入与别的请求触发唯一键冲突是正常
+并发，捕获冲突后**重试一次** UPDATE 即可，不必把 500 抛给用户。
 
 ``period`` 是 ``YYYYMM`` 的 ``CHAR(6)``：月份是计费口径而不是时间点，用字符串
 比较，不需要「按哪个时区截断月初」的隐式规则。
@@ -71,7 +71,7 @@ def _consume_stmt(
 ):
     """额度扣减：条件写在 WHERE 里，所以「够不够」由数据库一次裁决。
 
-    ``used + :amount <= limit_count`` 是唯一的闸门；把它放在 WHERE 而不是
+    ``used + :amount <= limit_count`` 是唯一的限制条件；把它放在 WHERE 而不是
     Python 的 if 里，是为了让并发请求在行锁上排队而不是各自读到同一个旧值。
     """
     return (
@@ -144,7 +144,7 @@ def _update_limit_stmt(
 
 
 def _reset_stmt(user_oid: str, period: str, kind: str, updated_at: datetime):
-    """已用量清零：只动 ``used``，上限是管理员定的，重置不该顺手改掉。"""
+    """已用量清零：只修改 ``used``，上限是管理员设定的，重置不应一并修改。"""
     return (
         update(ai_quota_tbl)
         .where(
@@ -247,7 +247,7 @@ async def _consume_in_session(
         mapping = existing._mapping
         return False, int(mapping["used"]), int(mapping["limit_count"])
 
-    # 首次使用：建行（used = 0），插入放进 savepoint——撞唯一键只回滚这一小段，
+    # 首次使用：建行（used = 0），插入放进 savepoint——触发唯一键冲突只回滚这一小段，
     # 外层事务仍然可用，才能接着重试扣减。
     try:
         async with session.begin_nested():

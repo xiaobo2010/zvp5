@@ -1,16 +1,16 @@
 """``ai_chat_burst`` 风控规则：窗口计数、告警/封禁分支、节流与注册表。
 
 这条规则的证据来自 ``AI_CALL_LOGS``（不是 ``APP_LOGS``）：窗口计数必须只数
-``capability='chat'`` 的行，被拒/失败也要数——一直敲门本身就是信号。裁决复用
-``risk_monitor`` 的既有闸门，所以这里重点钉它与别处的**不同**之处：
+``capability='chat'`` 的行，被拒/失败也要计数——持续请求本身就是信号。裁决复用
+``risk_monitor`` 的既有校验逻辑，所以这里重点关注它与别处的**不同**之处：
 
 * 计数走 ``count_chat_by_user_since``（不是 ``count_by_user_ltype``）；
 * 默认 ``mode="alert"``：只写 ``risk_alert`` + 证据，不调封禁；
 * ``department`` 在豁免名单里：即使管理员把规则改成 ``ban`` 也不会自动封人；
-* 60 秒 ``(trigger, user)`` 节流照旧生效；
+* 60 秒 ``(trigger, user)`` 节流仍然生效；
 * ``routers.ban_router`` 的注册表里必须有这一项（管理端下拉 + 表单初值）。
 
-全部离线：仓储、用户、日志、封禁全部打桩。
+全部离线：仓储、用户、日志、封禁全部使用测试桩。
 """
 
 from __future__ import annotations

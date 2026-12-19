@@ -4,7 +4,7 @@
 复用连接池，``aclose()`` 供测试与进程退出时关闭。
 
 两条硬规则：
-* ``trust_env=False`` —— 不吃 ``http_proxy`` 之类环境变量，出口必须可预期；
+* ``trust_env=False`` —— 不使用 ``http_proxy`` 等环境变量，出口必须可预期；
 * ``follow_redirects=False`` —— 重定向会把 ``Authorization`` 带去别的主机。
 
 返回给前端的 message 里不出现上游 URL、报文、密钥：日志也只留 host 与状态码，
@@ -40,7 +40,7 @@ MAX_CONNECTIONS = 32
 MAX_KEEPALIVE_CONNECTIONS = 16
 
 #: 上游模型列表路径。与 ``_endpoint`` 的 ``/chat/completions`` 同源：只拼
-#: ``base_url``，**不**吃 ``api_path``——后者是聊天的完整路径，拿来当列表路径会
+#: ``base_url``，**不**使用 ``api_path``——后者是聊天的完整路径，拿来当列表路径会
 #: 得到 ``/v1/messages/models`` 这种不存在的地址。
 MODEL_LIST_PATH = "/models"
 
@@ -109,7 +109,7 @@ def _probe_timeout() -> httpx.Timeout:
 
 
 def context_window(row: object) -> int | None:
-    """``/models`` 的一个条目 → 上下文窗口（token）；认不出就是 ``None``（不猜）。
+    """``/models`` 的一个条目 → 上下文窗口（token）；无法识别就是 ``None``（不推断）。
 
     字段名各家不同，按 :data:`services.ai.credentials.CONTEXT_KEYS` 的顺序取第一个
     能解析成正整数的。正整数口径与 ``MODELS_JSON`` 的解析共用一份实现。
@@ -149,7 +149,7 @@ def wants_stream_usage(entry: dict) -> bool:
     """这个上游能不能带 ``stream_options.include_usage``。
 
     **宁缺勿坏**：这个参数不在最早的 OpenAI 兼容面里，严格校验请求体的上游会
-    直接 400，那等于「为了多拿一列 token 把流式对话打挂」。所以只在 host 命中
+    直接 400，那等于「为了多获取一列 token 导致流式对话失败」。所以只在 host 命中
     白名单（``services.ai.config.stream_usage_hosts``）时才带；拿不准的一律不带，
     代价只是该行的 token 列留 NULL、额度走估算。
 
@@ -189,13 +189,13 @@ def _headers(entry: dict, api_key: str) -> dict[str, str]:
     所以本函数不记录任何日志，异常 message 也只说「credentials are missing」。
     """
     if not api_key:
-        # 正常路径上 resolve_api_key() 已经挡掉；这里是防御，且 message 不含 key。
+        # 正常路径上 resolve_api_key() 已经拦截；这里是防御，且 message 不含 key。
         raise RouteError("AI_UPSTREAM_AUTH", "upstream credentials are missing", 502)
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         # 上游默认会按 httpx 的 ``Accept-Encoding`` 压成 gzip/br；SSE 要逐帧透传，
-        # 压缩体在客户端那边就是一堆二进制垃圾。要求 identity，别让它压。
+        # 压缩后的响应体在客户端侧表现为二进制数据。要求 identity，禁止压缩。
         "Accept-Encoding": "identity",
     }
     extra = entry.get("headers")
@@ -205,7 +205,7 @@ def _headers(entry: dict, api_key: str) -> dict[str, str]:
         if not isinstance(key, str) or not isinstance(value, str) or not key:
             continue
         if "\r" in key or "\n" in key or "\r" in value or "\n" in value:
-            # 服务层已校验；这里再挡一次，避免脏数据走到 httpx 抛异常。
+            # 服务层已校验；这里再检查一次，避免非法数据走到 httpx 抛出异常。
             continue
         lowered = key.lower()
         for existing in [k for k in headers if k.lower() == lowered]:
@@ -282,7 +282,7 @@ async def list_models(entry: dict, api_key: str | None = None) -> list[dict]:
     作用域与官方 host 白名单两条快路径由它自己判，这里不另立规则。
 
     失败抛 :class:`RouteError`（本模块既有的上游异常类型）：调用方可以把它当
-    「没探到」吞掉（保存路径），也可以翻成 502（管理端显式拉取）。日志只记 host，
+    「没探到」捕获忽略（保存路径），也可以转换为 502（管理端显式拉取）。日志只记 host，
     不记 URL/报文/密钥——``base_url`` 的路径段可能是带凭据的网关前缀。
     """
     key = api_key if api_key is not None else str(entry.get("api_key") or "")
@@ -372,7 +372,7 @@ async def chat_completion(payload: dict, entry: dict, api_key: str) -> dict:
 
 
 def _header(response: object, name: str) -> str:
-    """响应头读成字符串；桩对象没有 ``headers`` 时给空串（不猜）。"""
+    """响应头读成字符串；桩对象没有 ``headers`` 时给空串（不推断）。"""
     headers = getattr(response, "headers", None)
     if headers is None:
         return ""
@@ -423,7 +423,7 @@ async def chat_completion_stream(
                 )
             # 双保险：就算上游无视 ``Accept-Encoding: identity`` 仍然压了，
             # ``aiter_bytes()`` 会按 Content-Encoding 解压后再给我们；``aiter_raw()``
-            # 原样吐压缩字节，转发出去浏览器按 UTF-8 解析只有乱码/空白。
+            # 原样返回压缩字节，转发出去浏览器按 UTF-8 解析只有乱码/空白。
             async for chunk in response.aiter_bytes():
                 yield chunk
     except httpx.TimeoutException:
@@ -534,7 +534,7 @@ async def chat_completion_stream_json(
                 return
         buffer += decoder.decode(b"", final=True)
         if buffer.strip():
-            # 没有结尾空行的小上游：最后一段也尝试解析，避免丢掉唯一一帧。
+            # 没有结尾空行的小上游：最后一段也尝试解析，避免丢弃唯一一帧。
             chunks, _rest, _done = _decode_payloads(buffer + "\n\n")
             for chunk in chunks:
                 yield chunk

@@ -36,7 +36,7 @@ const initial = computed(() => {
   return [...text][0] || '?'
 })
 
-/** 三位短号。xs 不画出来，但仍挂在 data 上，方便核对同一个人是否同纹。 */
+/** 三位短号。xs 不显示，但仍保留在 data 上，方便核对同一个人是否同纹。 */
 const serial = computed(() => String(seed.value % 1000).padStart(3, '0'))
 
 const digits = computed(() => String(props.code ?? '').replace(/\D/g, ''))
@@ -142,7 +142,7 @@ const railSide = computed(() => (seed.value % 2 === 0 ? 'left' : 'right'))
 }
 
 .z-pilot-plate--xs .z-pilot-plate__mark {
-  /* 阴影只跟圆盘走，别把首字也拓一层硬影。 */
+  /* 阴影只作用于圆盘，避免给首字也加一层阴影。 */
   filter: drop-shadow(2px 2px 0 var(--plate-shadow));
   transition: filter 170ms ease;
 }
@@ -249,7 +249,7 @@ const railSide = computed(() => (seed.value % 2 === 0 ? 'left' : 'right'))
   grid-area: 1 / 1;
 }
 
-/* 幽灵层有 transform，会自己开层叠上下文；不显式压回去会盖住正文，
+/* .z-pilot-plate__ghost（ghost 层）有 transform，会创建层叠上下文；不显式降低层级会遮挡正文，
    hover 时尤其明显（深色字被粉色幽灵挡住）。 */
 .z-pilot-plate__ghost {
   position: relative;
@@ -321,7 +321,7 @@ html[data-theme='light'] .z-pilot-plate {
 /* 圆盘单独做抬升：阴影跟着位移方向拉长，切角铭牌保持原来的平面感。 */
 :global(.yg-glass-nav__account:hover .z-pilot-plate--xs),
 :global(.yg-glass-nav__account:focus-visible .z-pilot-plate--xs) {
-  /* 暗色主题里 #050608 会和页面底一样，圆盘 hover 就丢了投影；用主色压暗保持可见。 */
+  /* 暗色主题里 #050608 会和页面底一样，圆盘悬停时投影不可见；用主色压暗保持可见。 */
   --plate-shadow: color-mix(in srgb, var(--yg-color-primary, #0b9f93) 42%, #050608);
   transform: translate(-1px, -1px);
 }

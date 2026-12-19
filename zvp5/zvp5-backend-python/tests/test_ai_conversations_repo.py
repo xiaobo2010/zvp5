@@ -1,6 +1,6 @@
 """会话/消息/run 数据层的离线 SQL 契约（不连库、不建引擎）。
 
-三张新表的「写错了也不报错、只在生产上静默出错」的点各有几处，这里把它们钉成
+三张新表的「写错了也不报错、只在生产上静默出错」的点各有几处，这里把它们固定成
 SQL 形状断言（编译时内联绑定值，断言实际会发给 Oracle 的文本）：
 
 * **列表页不得投影 ``summary``**：CLOB 进了列表就是每次翻页读几 MB。
@@ -8,7 +8,7 @@ SQL 形状断言（编译时内联绑定值，断言实际会发给 Oracle 的�
 * **一轮的消息与会话累加同一事务**：``append_batch`` 里「分配 seq → 插入 →
   累加」的顺序与方法体里只有一个提交点是承重的（评审 P1-3 / P1-4）。
 * **活跃 run 的唯一性靠数据库**：``insert_queued`` 幂等命中要按唯一键等值查，
-  撞活跃索引要抛 :class:`ActiveRunConflict` 而不是写第二条。
+  与活跃索引冲突要抛 :class:`ActiveRunConflict` 而不是写第二条。
 * **状态迁移是 CAS**：``finish`` / ``mark_cancelled_if_queued`` 的 ``WHERE`` 必须
   带预期状态，否则终态会被覆盖。
 * **批删用 ROWNUM 分段**，不用 ``IN (...)`` 大列表（Oracle 1000 项上限）。
@@ -46,15 +46,15 @@ def _sql(stmt) -> str:
 
 
 def _source(func) -> str:
-    """方法的源码，用来钉住「顺序」与「提交次数」这类只能看代码的事实。"""
+    """方法的源码，用来固定「顺序」与「提交次数」这类只能看代码的事实。"""
     return inspect.getsource(func)
 
 
 def _list_projection_values() -> dict[str, Any]:
     """按真实列表投影的列集合构造一行。
 
-    列名从 ``_list_columns()`` 反推而不是手抄：投影增删列时这里先炸，避免用例
-    自己漂移成一个「假投影」。
+    列名从 ``_list_columns()`` 反推而不是手抄：投影增删列时这里先失败，避免用例
+    自身演变成一个「假投影」。
     """
     values: dict[str, Any] = {
         "oid": CONV,
@@ -85,7 +85,7 @@ class _ProjectedMapping(Mapping[str, Any]):
 
     这个复刻是必须的：普通 dict 缺键抛 ``KeyError``，而 SQLAlchemy 的
     ``RowMapping`` 抛 ``NoSuchColumnError``。用 dict 测这个漏洞会「看起来通过」，
-    线上却照旧 500。
+    线上却仍然返回 500。
     """
 
     def __init__(self, data: dict[str, Any]) -> None:
@@ -161,7 +161,7 @@ def test_list_projection_row_maps_without_the_summary_column() -> None:
     """
     mapping = _ProjectedMapping(_list_projection_values())
 
-    # 先证明这个双精度复刻确实能复现原漏洞：全列映射喂列表投影会炸。
+    # 先证明这个双精度复刻确实能复现原漏洞：全列映射传给列表投影会抛异常。
     with pytest.raises(NoSuchColumnError):
         conversations_repo._conversation_row(mapping)
 
@@ -413,7 +413,7 @@ def test_append_batch_bumps_the_conversation_in_the_same_transaction() -> None:
     # **一次**数组绑定 INSERT：整批取值交一个 ``session.execute(insert(...), values)``，
     # 逐行 execute 在 ADB 上就是每条一次跨洋往返（它们本来就在同一事务里）。
     assert "session.execute(insert(ai_messages_tbl), values)" in source
-    # 只有一个提交点：多一处 commit 就等于把「同事务」拆成两段。
+    # 只有一个提交点：多一处 commit 就会把「同事务」拆成两段。
     assert source.count("session.commit()") == 1
     # 空批次不碰数据库。
     assert "if not rows" in source
@@ -515,7 +515,7 @@ def test_heartbeat_only_touches_heartbeat_at_on_running_rows() -> None:
 
     assert sql.startswith("update ai_runs set heartbeat_at=")
     assert "ai_runs.status = 'running'" in sql
-    # 心跳不能顺手改状态：那是 watchdog 与执行方各说各话的起点。
+    # 心跳不能同时修改状态：否则 watchdog 与执行方的状态会不一致。
     assert "status=" not in sql.split("set ", 1)[1]
 
 
@@ -539,7 +539,7 @@ def test_cancel_if_queued_is_a_cas() -> None:
 
 
 def test_cancel_queued_requested_converges_only_half_cancelled_rows() -> None:
-    """兜底清扫只碰「已请求取消 ∩ 未开跑」：正常排队行与 running 都不许动。"""
+    """保底清扫只处理「已请求取消 ∩ 未开始执行」：正常排队行与 running 都不得改动。"""
     sql = _sql(runs_repo._cancel_queued_requested_stmt(TS))
 
     assert "SET status='cancelled'" in sql
@@ -601,7 +601,7 @@ def test_insert_queued_raises_active_run_conflict_for_the_active_index() -> None
     source = _source(runs_repo.OracleAIRunsRepo.insert_queued)
 
     assert "raise ActiveRunConflict(" in source
-    # 先按幂等键回查，再判定冲突：两个唯一索引可能同时被撞，顺序无关地收敛。
+    # 先按幂等键回查，再判定冲突：两个唯一索引可能同时冲突，顺序无关地收敛。
     assert source.index("_by_client_msg_stmt") < source.index("raise ActiveRunConflict(")
 
 
@@ -637,7 +637,7 @@ def test_insert_run_is_queued_with_no_started_at() -> None:
 
     assert sql.upper().startswith("INSERT INTO AI_RUNS ")
     assert "'queued'" in sql
-    # 未开跑就没有开始时间与心跳：拿 created_at 顶替会让 watchdog 无据可判。
+    # 未开始执行就没有开始时间与心跳：用 created_at 代替会让 watchdog 无据可判。
     assert "'queued', 'gpt-x', NULL, NULL, NULL, NULL" in sql
     assert "NULL, 0, NULL" in sql  # result_message_oid / 三个 token 之后是 cancel_requested
     assert "started_at" in sql
@@ -672,7 +672,7 @@ def test_run_row_normalises_numbers_and_the_cancel_flag() -> None:
     assert row["_id"] == RUN
     assert row["rounds"] == 2
     assert row["total_tokens"] == 11
-    # NULL 不能变成 0：0 是真实 token 数，会把「上游没报」伪装成「没有」。
+    # NULL 不能变成 0：0 是真实 token 数，会把「上游没报」误判为「没有」。
     assert row["completion_tokens"] is None
     assert row["cancel_requested"] is True
 
@@ -687,7 +687,7 @@ def test_purge_runs_is_batched_by_rownum() -> None:
 
 
 def test_caller_cannot_choose_seq_or_created_at() -> None:
-    """``seq`` / ``created_at`` 必须来自锁内事实，调用方给的会被丢掉。"""
+    """``seq`` / ``created_at`` 必须来自锁内状态，调用方提供的值会被忽略。"""
     fields = conversations_repo._message_fields(
         {
             "oid": "a" * 32,
@@ -708,7 +708,7 @@ def test_caller_cannot_choose_seq_or_created_at() -> None:
 
 
 def test_usage_accumulation_is_in_sql_not_read_back() -> None:
-    """轮收尾的累加必须是自增语句：读后写会在 chat + agent 并发时丢一次。"""
+    """轮收尾的累加必须是自增语句：读后写会在 chat + agent 并发时丢失一次。"""
     sql = _sql(
         conversations_repo._bump_conversation_stmt(
             CONV,
@@ -818,7 +818,7 @@ def test_append_batch_sends_one_array_bound_insert() -> None:
     # seq 连续且从锁内 MAX(seq)+1 起算。
     assert [item["seq"] for item in params] == [5, 6, 7]
     assert [item["oid"] for item in params] == ["m1", "m2", "m3"]
-    # 工具身份三件套照旧带上：批量不能变成「只写正文」。
+    # 工具身份三字段仍然保留：批量不能变成「只写正文」。
     assert params[1]["tool_call_id"] == "call-m2"
     assert params[1]["tool_name"] == "search_activities"
     # 返回值顺序与字段与原实现一致。

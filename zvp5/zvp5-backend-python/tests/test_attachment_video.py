@@ -1,6 +1,6 @@
 """视频附件：上传落库、通知用途可读、签名直链与 Range 分段读取。
 
-离线：files/users 仓储与日志打桩；真实的 multipart 解析、魔数识别、
+离线：files/users 仓储与日志使用测试桩；真实的 multipart 解析、魔数识别、
 ``process_upload`` 与路由响应都在链路上。
 """
 

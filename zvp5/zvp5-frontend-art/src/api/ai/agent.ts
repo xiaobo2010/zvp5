@@ -26,7 +26,7 @@ const PROPOSAL_LIST_LIMIT_DEFAULT = 20
  * 风险警示确认状态（跟账号走）。
  *
  * `acked_at` 是服务端落库时间（ISO8601）；`acked` 只有严格为 true 才算确认，
- * 其余形状一律按未确认处理，避免后端回包漂移把门禁意外打开。
+ * 其余形状一律按未确认处理，避免后端回包漂移让风险确认意外通过。
  */
 export interface AiAgentRiskAck {
   acked: boolean
@@ -115,7 +115,7 @@ function readUnlockedUntil(body: unknown): string {
 /**
  * 拉本人待确认的提案。
  *
- * 后端按 `created_at` 倒序返回，并顺手把过期行落成 expired；只查本人
+ * 后端按 `created_at` 倒序返回，并将过期行标记为 expired；只查本人
  * （`actor_oid`）。页面刷新后靠它把「还没处理的提案」找回来。
  */
 export async function fetchPendingProposals(

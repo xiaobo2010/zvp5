@@ -51,7 +51,7 @@ def _require_statistics_reader(user: dict) -> None:
     """Statistics are readable by 团支书及以上的角色 only."""
     if not ({"admin", "department", "secretary"} & set(user.get("per") or [])):
         raise HTTPException(status_code=403, detail="权限不足")
-    # 角色策略闸：`activity.stats` 关掉时连团支书也读不到（默认值等价改造前）。
+    # 角色策略校验：`activity.stats` 关闭时连团支书也读不到（默认值等价改造前）。
     ensure_feature(user, "activity.stats")
 
 

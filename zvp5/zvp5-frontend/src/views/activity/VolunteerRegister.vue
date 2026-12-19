@@ -172,15 +172,15 @@ const MODES: RegistrationMode[] = ['on-campus', 'off-campus', 'social-practice']
 // 一次最多回溯 10 页（1000 人）；超出部分标记截断，提交命中时再确认覆盖。
 const EXISTING_PAGE_SIZE = 100
 const EXISTING_MEMBER_LIMIT = 1000
-// 每一栏的行数上限（新增、修改各 100）。粘贴/OCR/新增行都走这个闸门，
-// 否则一次全量粘贴就会把每键重算和表格渲染拖到几万行的量级。
+// 每一栏的行数上限（新增、修改各 100）。粘贴/OCR/新增行都受这个上限约束，
+// 否则一次全量粘贴就会把每次击键重算和表格渲染放大到几万行的量级。
 const MAX_REGISTER_ROWS = 100
 // 单次提交人数上限：超过就拦下，让管理员分批提交，避免一次事务写入过大。
 const MAX_SUBMIT_ROWS = 100
 // 批量提交相关的请求超时（毫秒）：一次提交要串行/并发跑几十个写请求，
-// axios 实例默认的 12s 会在大活动上被中途掐断。
+// axios 实例默认的 12s 会在大活动上因超时中断。
 const BATCH_TIMEOUT = 60000
-// 逐行 PUT 覆盖：同时最多 8 个在飞，避免一次点提交打爆后端。
+// 逐行 PUT 覆盖：同时最多 8 个在途请求，避免一次提交给后端造成过大压力。
 const UPDATE_CONCURRENCY = 8
 const DURATION_EPSILON = 1e-6
 // 撤回/重做：历史栈深度，以及连续输入合并成一次快照的防抖时长。
@@ -210,7 +210,7 @@ const selectedActivity = ref<Activity | null>(null)
 
 // 当前显示的那一栏的行；另一栏的行存在 stashedRows 里，切换时换回来。
 const rows = ref<RegistrationRow[]>([])
-// 首帧就按 URL 定栏目：避免 /edit 深链先以「添加」标题闪一下。
+// 首帧就按 URL 确定栏目：避免 /edit 深链先短暂显示「添加」标题。
 const editorMode = ref<EditorMode>(modeFromRoute())
 const stashedRows: Record<EditorMode, RegistrationRow[]> = { create: [], edit: [] }
 
@@ -279,7 +279,7 @@ let draftOwnerId = ''
 // 撤回/重做历史栈。存整表快照，恢复时重算派生状态。
 const undoStack = ref<HistoryEntry[]>([])
 const redoStack = ref<HistoryEntry[]>([])
-// 连续输入的防抖快照：首次击键时抓一份「改之前」的状态，600ms 后并入历史。
+// 连续输入的防抖快照：首次击键时保存一份「改之前」的状态，600ms 后并入历史。
 let cellHistoryTimer: ReturnType<typeof setTimeout> | undefined
 let cellHistorySnapshot: { mode: EditorMode; rows: RowSnapshot[] } | null = null
 // 覆盖确认弹窗的 Promise 回调。
@@ -358,7 +358,7 @@ const ocrReviewHasBox = computed(() => ocrReviewLines.value.some((line) => line.
 const ocrReviewSelectedCount = computed(
   () => ocrReviewLines.value.filter((line) => line.selected).length
 )
-// 勾选的行按原顺序拼回纯文本，再走一遍和手动粘贴完全相同的解析器：
+// 勾选的行按原顺序拼回纯文本，再使用与手动粘贴完全相同的解析器：
 // 弹窗里看到的预览就是「填入后表格会出现什么」。
 const ocrReviewText = computed(() =>
   ocrReviewLines.value
@@ -600,7 +600,7 @@ function normalizeMode(raw: unknown): RegistrationMode | null {
 // ---------------------------------------------------------------------------
 // 学生名单索引
 //
-// revalidateRow 每次击键都会跑一遍 matchStudentRow，而它内部是对学生名单的线性
+// revalidateRow 每次击键都会调用一次 matchStudentRow，而它内部是对学生名单的线性
 // 扫描（最坏 3 万条）。这里在名单换版时一次性建两张精确键索引（学号唯一、
 // 姓名键可多条），把「精确查找」降成 O(1)。
 //
@@ -804,7 +804,7 @@ function rebuildDuplicateIndex() {
 }
 
 // 重复标记是叠加在 baseStatus 上的派生状态：解除重复后能原样还原校验结果，
-// 反复击键也不会把「名单内重复」文案越拼越长。
+// 反复击键也不会让「名单内重复」文案不断变长。
 function applyDuplicateState(row: RegistrationRow) {
   if (!row.duplicate) {
     row.status = row.baseStatus
@@ -863,7 +863,7 @@ function snapshotRows(): RowSnapshot[] {
 }
 
 function restoreSnapshot(snapshot: RowSnapshot[]) {
-  // 撤回也不会把已经写进服务端的人重新摆回登记表：这条页面只展示未提交内容。
+  // 撤回也不会把已经写进服务端的人员重新放回登记表：这条页面只展示未提交内容。
   rows.value = snapshot
     .filter((item) => !savedHas(item.oid, item.mode))
     .map((item) => createRow({ ...item }))
@@ -890,7 +890,7 @@ function pushUndoStack(entry: HistoryEntry) {
   undoStack.value = [...undoStack.value, entry].slice(-HISTORY_LIMIT)
 }
 
-// 连续输入：先抓一份「改之前」的快照，600ms 内的后续击键并入同一条历史。
+// 连续输入：先保存一份「改之前」的快照，600ms 内的后续击键并入同一条历史。
 function beginCellHistory() {
   if (!cellHistorySnapshot) {
     cellHistorySnapshot = { mode: editorMode.value, rows: snapshotRows() }
@@ -1482,7 +1482,7 @@ function onOcrReviewImageLoad(event: Event) {
   ocrReviewImageSize.value = { width: image.naturalWidth, height: image.naturalHeight }
 }
 
-// 坐标按原图尺寸换算成百分比：图片缩放后框仍然贴在字上。
+// 坐标按原图尺寸换算成百分比：图片缩放后框仍然对齐文字。
 function ocrBoxStyle(box: OcrBoxRect): Record<string, string> {
   const { width, height } = ocrReviewImageSize.value
   if (!width || !height) return {}
@@ -1581,7 +1581,7 @@ function applyOcrRows(list: OcrVolunteerRow[], engineLabel?: string): boolean {
 
   // 从最后一条已有内容之后开始，避免中间空行导致 OCR 覆盖后面的人工录入。
   const base = rows.value.reduce((last, row, index) => (hasContent(row) ? index : last), -1) + 1
-  // 行数封顶：OCR 一次可能吐出很多行，超出部分直接丢弃并提示。
+  // 行数封顶：OCR 一次可能返回很多行，超出部分直接丢弃并提示。
   const room = Math.max(0, MAX_REGISTER_ROWS - base)
   const accepted = list.slice(0, room)
   if (!accepted.length) {
@@ -1622,7 +1622,7 @@ async function searchActivities(query: string) {
   try {
     const result = await api.activity.read.campus('', 1, 30, query)
     // 审核中的活动也允许录入：后端加成员只接受 pending/effective，时间聚合只看 effective，
-    // 数据上安全。只挡 refused/draft（draft 不在 status 枚举内，兜底同口径）。
+    // 数据上安全。只挡 refused/draft（draft 不在 status 枚举内，按同一规则处理）。
     const merged = result.activities.filter((activity) => isRecordableStatus(activity.status))
     if (
       selectedActivity.value &&
@@ -1672,7 +1672,7 @@ async function hydrateSelectedActivity() {
 
 // 已录入成员索引：选活动时按页拉回 (memberOid, mode) → 记录，供表格即时判重。
 // 这里只建索引，不把成员填进表格——批量修改和新增走同一张表：管理员直接录入/粘贴
-// 已在活动中的人，提交时按「设置时长」覆盖；新面孔才走新增。
+// 已在活动中的人，提交时按「设置时长」覆盖；新成员才走新增。
 async function fetchExistingMemberPage(
   aid: string,
   page: number,
@@ -1742,7 +1742,7 @@ async function loadExistingMembers(aid: string): Promise<void> {
   revalidateAll()
 }
 
-// 活动选定后的统一收口：拦掉不可录入状态、重建已录入索引、重算行状态。
+// 活动选定后的统一处理：过滤不可录入状态、重建已录入索引、重算行状态。
 async function syncActivityContext(preselect = false) {
   const activity = selectedActivity.value
   if (!activity) {
@@ -1994,7 +1994,7 @@ function rowLabel(row: RegistrationRow): string {
   return row.studentId.trim() ? `${who}（${row.studentId.trim()}）` : who
 }
 
-// 覆盖确认：把「这次提交会动到哪些已有记录」摊开给用户看，确认后才写库。
+// 覆盖确认：向用户展示「这次提交会影响哪些已有记录」，确认后才写库。
 // 用户点取消就直接中止，一个字节都不写。
 function confirmOverwrite(hits: OverwritePlanRow[]): Promise<boolean> {
   overwriteRows.value = hits
@@ -2067,7 +2067,7 @@ function collapseDuplicateRows() {
 }
 
 // 两栏查询重复：同一个人同一模式同时出现在「新增」和「修改」栏时，先 PUT 覆盖再整批新增
-// 必然撞 409。duplicateGroups 只索引当前栏（collapseDuplicateRows 也只能跨单栏合并），
+// 必然触发 409。duplicateGroups 只索引当前栏（collapseDuplicateRows 也只能跨单栏合并），
 // 跨栏没法自动合并成一行，所以在提交前拦下并指名，让管理员删掉一栏里的行。
 function findCrossColumnDuplicate(): RegistrationRow | null {
   const otherMode: EditorMode = editorMode.value === 'create' ? 'edit' : 'create'
@@ -2107,7 +2107,7 @@ async function confirmUnindexedOverwrite(count: number): Promise<boolean> {
 }
 
 async function submitRegistration() {
-  // 覆盖确认弹窗还开着时不接受第二次提交，避免把上一次等待的 Promise 顶掉。
+  // 覆盖确认弹窗还开着时不接受第二次提交，避免覆盖上一次等待的 Promise。
   if (overwriteDialogVisible.value) return
   revalidateAll()
   if (!selectedActivity.value) {
@@ -2176,7 +2176,7 @@ async function submitRegistration() {
       changed
     })
     // 与现有时长一致也照写一次：「设置」语义下重写同样的值是幂等的，
-    // 这样第二次录入已有人时行为统一——确认覆盖，而不是悄悄跳过。
+    // 这样第二次录入已有人时行为统一——确认覆盖，而不是静默跳过。
     updates.push({ row, record, duration })
   }
 
@@ -2564,7 +2564,7 @@ function applyDraft(payload: DraftPayload) {
   stashedRows.create = mapDraftRows(Array.isArray(payload.rows) ? payload.rows : [])
   stashedRows.edit = mapDraftRows(Array.isArray(payload.editRows) ? payload.editRows : [])
   // 当前栏目由 URL 决定，草稿只负责铺两栏的行。旧草稿里的 mode 不能把
-  // 直接访问 /activity/register/edit 的用户又拽回「添加」栏。
+  // 直接访问 /activity/register/edit 的用户会再次进入「添加」栏。
   rows.value = editorMode.value === 'create' ? stashedRows.create : stashedRows.edit
   if (!rows.value.length) resetRows(8)
   rebuildDuplicateIndex()
@@ -2608,7 +2608,7 @@ function cancelIdleDraft() {
   }
 }
 
-// 大表序列化 + localStorage 写入放空闲时段，避免击键后抢占主线程
+// 大表序列化 + localStorage 写入放空闲时段，避免击键后阻塞主线程
 function persistDraftIdle() {
   if (!draftReady) return
   cancelIdleDraft()
@@ -2619,7 +2619,7 @@ function persistDraftIdle() {
   }
 }
 
-// 离开页面/卸载时同步落盘一次，避免 debounce 窗口内的改动丢失
+// 离开页面/卸载时同步持久化一次，避免 debounce 窗口内的改动丢失
 function flushDraft() {
   if (!draftReady) return
   clearTimeout(draftTimer)
@@ -3383,7 +3383,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <!-- 覆盖确认：把这次提交会动到的已有记录摊开，确认后才写库 -->
+    <!-- 覆盖确认：展示这次提交会影响的已有记录，确认后才写库 -->
     <ElDialog
       v-model="overwriteDialogVisible"
       class="vr-overwrite-dialog"

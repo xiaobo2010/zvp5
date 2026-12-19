@@ -7,7 +7,7 @@
 * ``proposal`` —— 写操作的 HITL：生成提案、确认执行、驳回、过期；
 * ``executor`` —— 循环：每轮一次上游调用、逐轮计费与审计、把工具结果拼回对话。
 
-HTTP 层在 ``routers/ai_agent_router.py``：只做协议翻译与门禁，不重复业务判断。
+HTTP 层在 ``routers/ai_agent_router.py``：只做协议转换与权限校验，不重复业务判断。
 """
 
 from . import tools  # noqa: F401  (先注册活动域工具，ops_tools 依赖 TOOLS)

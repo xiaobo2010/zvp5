@@ -2949,7 +2949,7 @@ watch(activeTab, ensureTab, { immediate: true })
     text-wrap: balance;
   }
 
-  /* tabs 横向滚动是既有能力；右侧渐隐提示还能继续滑，不隐藏任何 tab */
+  /* tabs 横向滚动是既有能力；右侧渐隐提示仍可继续滚动，不隐藏任何 tab */
   .ai-gateway__tabs::after {
     content: '';
     position: absolute;

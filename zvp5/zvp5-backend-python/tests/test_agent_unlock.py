@@ -1,14 +1,14 @@
 """agent 密码门的离线契约。
 
-这里钉三件事，每一件都是「功能看起来在、实际没生效」的典型形态：
+这里固定三件事，每一件都是「功能看起来在、实际没生效」的典型形态：
 
 * 30 分钟窗口**到期即失效**（不是只在写入时判一次）；
 * 连错 5 次锁 10 分钟，且**锁内正确密码也拒**（否则锁定只是慢一点）；
 * 未解锁时提交 run / 确认提案都是 422 ``AI_AGENT_UNLOCK_REQUIRED``；
-* admin 天然旁路审核（没有「无限制模式」开关），但旁路**必须**留一行
-  ``status='warning'`` 的网关日志 + 一条平台日志——「审核没跑」必须事后可追。
+* admin 默认跳过审核（没有「无限制模式」开关），但跳过审核**必须**留一行
+  ``status='warning'`` 的网关日志 + 一条平台日志——「审核未执行」必须事后可追。
 
-HTTP 面用迷你 app + 依赖覆盖；服务面（run_queue / violation_guard）全部内存桩。
+HTTP 面用最小 app + 依赖覆盖；服务面（run_queue / violation_guard）全部内存桩。
 """
 
 from __future__ import annotations
@@ -205,7 +205,7 @@ def world(monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch):
-    """迷你 app：只挂 agent 路由，用户由依赖覆盖注入。"""
+    """最小 app：只注册 agent 路由，用户由依赖覆盖注入。"""
     verify_calls: list[tuple] = []
 
     async def verify(password, hashed):
@@ -236,7 +236,7 @@ async def test_ttl_expires_and_entry_is_cleared() -> None:
     assert (
         await agent_unlock.is_unlocked(STUDENT, now=time.monotonic() + 1801) is False
     )
-    # 过期判定顺手清掉记录：之后普通查询也不会再「复活」。
+    # 过期判定同时清理记录：之后普通查询不会再「重新生效」。
     assert await agent_unlock.is_unlocked(STUDENT) is False
 
 
@@ -270,7 +270,7 @@ async def test_redis_unlock_window_is_shared_and_has_ttl() -> None:
     cache._install_client_for_tests(fake)
 
     until = await agent_unlock.mark_unlocked(STUDENT)
-    # 清掉进程内镜像：只允许共享键放行，模拟另一台 worker。
+    # 清掉进程内副本：只允许共享键放行，模拟另一台 worker。
     agent_unlock._unlocked.clear()
 
     assert until.tzinfo is not None
@@ -370,7 +370,7 @@ def test_reject_requires_unlock(client, world, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# run_queue.submit：门禁与审核
+# run_queue.submit：解锁校验与审核
 # ---------------------------------------------------------------------------
 
 
@@ -435,9 +435,9 @@ async def test_submit_rejects_unrelated_request_and_records_signal(world, monkey
 
 @pytest.mark.asyncio
 async def test_admin_bypasses_moderation_without_a_warning_record(world) -> None:
-    """admin 旁路审核：不记违规、不写「跳过审核」告警行，run 照常入队。
+    """admin 跳过审核：不记违规、不写「跳过审核」告警行，run 仍正常入队。
 
-    旁路是行为（``is_admin`` 让审核分支根本不进入），留痕由 executor 每轮审计的
+    跳过审核是行为（``is_admin`` 让审核分支根本不进入），留痕由 executor 每轮审计的
     ``roles_snapshot`` 承担；入队阶段不再产出 ``status='warning'`` 流水与平台日志。
     """
     await agent_unlock.mark_unlocked(ADMIN)

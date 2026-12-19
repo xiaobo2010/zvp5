@@ -15,7 +15,7 @@ export const DEVICE_UNLOCK_REASON = '平板访问附件需要验证密码，解�
 /** 临时凭证的默认寿命，与后端 `jwt_encode(type="temporary")` 一致。 */
 const UNLOCK_TTL_MS = 5 * 60 * 1000
 
-/** 提前作废的余量：剩 5 秒内就当作过期，避免卡着临界点发请求。 */
+/** 提前作废的余量：剩 5 秒内就当作过期，避免在临界点发出请求。 */
 const EXPIRY_SKEW_MS = 5 * 1000
 
 interface UnlockCache {
@@ -77,7 +77,7 @@ export function clearDeviceUnlock(): void {
  *
  * 非学海设备直接 resolve（返回空串，调用方无需分支）；有效缓存直接复用；
  * 否则弹密码框换一张 5 分钟临时凭证。用户取消会 reject，且不写缓存——
- * 调用方应当中止当前动作，不要吞掉这个 reject。
+ * 调用方应当中止当前动作，不要忽略这个 reject。
  */
 export async function ensureDeviceUnlock(options?: {
   reason?: string

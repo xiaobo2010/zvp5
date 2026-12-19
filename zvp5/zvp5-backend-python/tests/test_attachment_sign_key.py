@@ -1,14 +1,14 @@
 """附件签名密钥的取源契约：绝对路径、缺失即失败、不再退化成公开可算的空键。
 
 为什么单独锁这一条：签名 URL 的 HMAC 键派生自 ``aes_key.txt``。旧实现用相对
-cwd 的 ``open("aes_key.txt")`` 并吞掉 ``OSError``，一旦工作目录不是后端根，键就
+cwd 的 ``open("aes_key.txt")`` 并忽略 ``OSError``，一旦工作目录不是后端根，键就
 变成 ``sha256(b"filesign")``——任何拿到源码的人都算得出，签名链接可任意伪造。
 
 ``tests/test_aes_key_permissions.py`` 覆盖的是 ``util.cert`` 的权限自检（文件
 权限收紧），与附件模块的取源路径是两回事；本文件补的是「取哪个文件 + 取不到
 怎么办」。
 
-跑法：``.venv/bin/python -m pytest tests/test_attachment_sign_key.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_attachment_sign_key.py -q``
 """
 
 from __future__ import annotations

@@ -37,13 +37,3 @@ export function releaseRequest(config?: InternalAxiosRequestConfig): void {
     inFlight.delete(key)
   }
 }
-
-/**
- * @description Abort every request that is currently in flight.
- */
-export function cancelInFlightRequests(): void {
-  for (const controller of inFlight.values()) {
-    controller.abort()
-  }
-  inFlight.clear()
-}

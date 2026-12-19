@@ -79,7 +79,7 @@ def put(
 
 
 def get(run_id: str) -> dict | None:
-    """取快照；过期或不存在返回 ``None``（过期项顺手删掉）。
+    """取快照；过期或不存在返回 ``None``（过期项一并删除）。
 
     命中会把这个 key 挪到 LRU 队尾（「刚被用过」）。返回的是**条目内的只读引用**，
     **调用方不得原地修改** ``row`` / ``events`` / ``proposals``：那会污染后续所有
@@ -105,7 +105,7 @@ def get(run_id: str) -> dict | None:
 
 
 def invalidate(run_id: str) -> None:
-    """丢掉一个 run 的快照（取消、收尾之后必须调用）。"""
+    """丢弃一个 run 的快照（取消、收尾之后必须调用）。"""
     _entries.pop(str(run_id), None)
 
 

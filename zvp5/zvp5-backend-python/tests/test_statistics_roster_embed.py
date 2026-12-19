@@ -10,7 +10,7 @@
 同模式内各桶名单互斥且并集 = 该模式候选集合，条目只含
 ``{_id, id, name, duration}``，绝不外泄 password / session_id。
 
-本模块钉死三件事：
+本模块固定三件事：
 
 1. **零额外查询**：加字段前后 repo 调用次数一致（``list_by_class`` 1 次、
    ``list_by_users`` 1 次、``list_by_activity`` 1 次、``get_many_by_oids`` 1 次、

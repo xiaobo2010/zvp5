@@ -245,7 +245,7 @@ function toggleDarkMode() {
   const doc = document as Document & {
     startViewTransition?: (callback: () => void) => unknown
   }
-  // 整屏快照交叉淡化，避免逐个组件生硬切换
+  // 整屏快照交叉淡化，避免逐个组件直接切换
   if (typeof doc.startViewTransition === 'function' && !reduceMotion()) {
     doc.startViewTransition(() => {
       dark.value = next

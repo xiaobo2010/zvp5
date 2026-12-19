@@ -1,13 +1,13 @@
 """登录端点频控：按账号 5 次/分钟 + 按 IP 60 次/分钟（Redis 共享，进程内回退）。
 
-钉住的契约：
+覆盖的契约：
 
 * 同账号第 6 次尝试在窗口内被挡下，返回 429 + ``AUTH_RATE_LIMITED``；
-* 文案只有一句话，**不含**任何阈值/窗口数字（否则等于把爆破预算告诉攻击者）；
+* 文案只有一句话，**不含**任何阈值/窗口数字（否则等于向攻击者泄露请求节流上限）；
 * IP 档明显宽于账号档：校园 NAT 下整班同学共用一个出口 IP，账号轮换也拦得住；
-* 两个维度互不污染：换账号换个 IP 照常走到底，同一 IP 的其他账号不受累。
+* 两个维度互不污染：换账号换个 IP 仍能完成请求，同一 IP 的其他账号不受影响。
 
-离线：users repo 一律查不到人，凭据校验直接判错，日志与风控全部打桩。
+离线：users repo 一律查不到人，凭据校验直接判错，日志与风控全部使用测试桩。
 """
 
 from __future__ import annotations
@@ -185,7 +185,7 @@ async def test_full_ip_tier_rejects_without_counting_the_account_tier(fake_redis
     「IP 档已满的那次尝试」消耗账号档名额。
     """
     ip = "10.0.0.5"
-    # 灌满 IP 档：每个账号只来一次，账号档永远不超限。
+    # 填满 IP 档：每个账号只来一次，账号档永远不超限。
     for index in range(login_throttle.IP_LIMIT):
         await login_throttle.check(f"seed-{index}", ip)
 

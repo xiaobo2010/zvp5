@@ -17,7 +17,7 @@
  *   - read        ：serverRead 与 pendingRead 的合并结果，响应式共享，
  *                   横幅 / 收件页 / 资料页看到的是同一份视图。
  *
- * 合并一律「取大」：较慢的旧响应不能把刚写入的版本打回去（脏读防护）。
+ * 合并一律「取大」：较慢的旧响应不能覆盖刚写入的版本（并发覆盖防护）。
  */
 import { reactive, toRaw } from 'vue'
 
@@ -237,7 +237,7 @@ const accountStates = reactive<Record<string, AccountNotificationState>>({})
  *
  * markNotificationRead 是纯函数，只拿到一份状态对象；通过这张反查表可以判断
  * 它的 read 是不是某个账号的共享映射，是的话顺带把这次写入记进该账号的
- * pendingRead ——否则下一次同步重算映射时，这条刚标记的通知会被冲掉。
+ * pendingRead ——否则下一次同步重算映射时，这条刚标记的通知会被清除。
  *
  * 键用的是「原始对象」：Vue 的 reactive() 返回的是代理，代理与原对象不是同一个
  * 引用，查询时统一 toRaw() 才能对上。
@@ -267,7 +267,7 @@ export function accountNotificationState(
 
 /**
  * 绑定账号：载入本地持久化部分，并把上云前的历史已读标记作为待补写项。
- * 每个账号只载入一次：重复载入会冲掉「不再显示」与待补写的已读。
+ * 每个账号只载入一次：重复载入会清除「不再显示」与待补写的已读。
  */
 export function bindAccountNotificationState(
   accountId: string | number | null | undefined,
@@ -324,7 +324,7 @@ function refreshReadMap(state: AccountNotificationState): void {
 
 /**
  * 应用服务端 read 映射：服务端版本更大时生效，
- * 已被服务端确认的待写项随之清除（脏读防护：旧响应不能把新写入打回去）。
+ * 已被服务端确认的待写项随之清除（并发覆盖防护：旧响应不能覆盖新写入）。
  */
 export function applyServerReadMap(
   accountId: string | number | null | undefined,
@@ -492,7 +492,7 @@ export function loadLegacyReadMap(
  * 认领一次「写穿」机会：这条已读还没被服务端确认、也还没发出去过。
  *
  * 返回 true 的调用方负责发出写穿请求；发完由 confirmReadMark / clearSentReadMark
- * 收尾。这样「本地标记已读 → 写服务端」只有一条路径，不会重复 POST。
+ * 完成处理。这样「本地标记已读 → 写服务端」只有一条路径，不会重复 POST。
  */
 export function claimReadWrite(
   accountId: string | number | null | undefined,
@@ -578,7 +578,7 @@ export function clearSentReadMark(
 /**
  * 合并多份已读映射：同一个 oid 取版本号较大者。
  *
- * 取最大值而不是「后者覆盖前者」，是为了防脏读：
+ * 取最大值而不是「后者覆盖前者」，是为了防止旧响应覆盖新状态：
  *   - 一次较慢的同步可能带回比本地乐观写入更旧的版本，直接覆盖会把用户刚读过的
  *     通知打回未读；
  *   - 服务端的已读记录只增不减，因此「取大」与服务端真源不冲突。
@@ -642,7 +642,7 @@ export function collectUnreadNotifications<T extends NotificationMarker>(
  * state.read 通常是账号共享的响应式映射（横幅 / 收件页 / 资料页共用同一份），
  * 所以这里就地写入并原样返回该映射：所有视图会同时看到这条通知不再算未读。
  * 若这份映射属于某个账号，本次写入同时记进该账号的待确认集合，
- * 下一次同步重算映射时不会被冲掉；真正的版本对齐交给 saveNotificationState
+ * 下一次同步重算映射时不会被清除；真正的版本对齐交给 saveNotificationState
  * （写穿服务端）与 confirmReadMark。
  */
 export function markNotificationRead<T extends NotificationMarker>(

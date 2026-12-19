@@ -142,11 +142,11 @@ def test_middleware_records_route_templates_not_urls():
 
 
 def test_include_router_prefix_is_preserved_in_recorded_template():
-    """FastAPI >=0.16x 懒挂载：scope["route"].path 丢 include 前缀，须还原。
+    """FastAPI >=0.16x 延迟注册：scope["route"].path 丢失 include 前缀，须还原。
 
     回归背景：升级到 FastAPI 0.162 后，perf_endpoints 里出现无前缀模板
     （``/{user_id}/time``），把 ``/api/v1/users/{user_id}/time`` 记错并与其他
-    前缀的同名模板撞车。完整模板在 ``_IncludedRouter._effective_candidates``。
+    前缀的同名模板冲突。完整模板在 ``_IncludedRouter._effective_candidates``。
     """
     from fastapi import APIRouter
 

@@ -4,8 +4,8 @@
 
 鉴权两层：
 
-1. 系统管理员闸（``_require_system_admin``）：严格 ``admin`` + 即时查库复核，
-   与 ``routers/system_router.py`` 同源，不吃 token 里的权限快照。
+1. 系统管理员校验（``_require_system_admin``）：严格 ``admin`` + 即时查库复核，
+   与 ``routers/system_router.py`` 同源，不使用 token 中的权限快照。
 2. 写操作分两类：``mkdir`` / ``upload`` / ``rename`` / ``chmod`` 额外要求另一位
    管理员的 TOTP（``util/dual_auth.require_dual_auth``）；``edit`` / ``delete``
    不再要求双人码，只写审计。需求明确取消这两类的双人审批（日常改文本、清临时
@@ -75,7 +75,7 @@ class EditRequest(BaseModel):
 
 class ChmodRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
-    # strict=True：字符串 "640" 不能被悄悄当成十进制 640（那样会撞上 0o777 上限），
+    # strict=True：字符串 "640" 不能被静默当成十进制 640（那样会触发 0o777 上限），
     # 由校验层直接 422，避免前后端对进制理解不一致。
     mode: int = Field(strict=True)
     totp_code: str = ""
@@ -275,7 +275,7 @@ async def edit_file(payload: EditRequest, user=Depends(get_current_user)):
 @router.post("/delete")
 @_translates_file_errors
 async def delete_file(payload: DeleteRequest, user=Depends(get_current_user)):
-    # 删除已取消双人审批（见模块 docstring）：只过管理员闸，动作后写审计留痕。
+    # 删除已取消双人审批（见模块 docstring）：只通过管理员校验，动作后写审计留痕。
     await _require_system_admin(user)
 
     data = await asyncio.to_thread(

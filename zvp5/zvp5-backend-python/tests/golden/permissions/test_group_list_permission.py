@@ -3,7 +3,7 @@
 Pins ``GET /api/v1/groups``（合并后的唯一实现，原 groups_v2_router）：只有
 admin / department 能列；普通学生与团支书一律 403。合并前的未版本化
 ``GET /api/groups``（含 ``type`` 过滤与「学生静默降级到班级侧」）没有前端调用方
-（前端统一打 ``/v1/groups``，见 ``src/api/group/crud.ts``），本次收口时删除，
+（前端统一打 ``/v1/groups``，见 ``src/api/group/crud.ts``），本次统一清理时删除，
 这里不再为其保留断言。
 
 No database, no network: the groups repo is a fake spy injected with

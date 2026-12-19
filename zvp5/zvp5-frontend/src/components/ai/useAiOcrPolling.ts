@@ -120,7 +120,7 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
     }
   }
 
-  /** 开始跟踪一个附件的识别进度；已在跟踪（含 poll 在飞）时忽略。 */
+  /** 开始跟踪一个附件的识别进度；已在跟踪（含 poll 进行中）时忽略。 */
   function start(oid: string) {
     if (!oid || activeTokens.has(oid)) {
       return

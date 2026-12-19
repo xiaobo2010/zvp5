@@ -1,18 +1,18 @@
 """班级内建号（``POST /api/v1/users``）的学号轻校验契约。
 
 背景：学号格式限制从建号口移除——班级内建号的编号规则由各班级自定，不再要求
-8 位纯数字 + 年份窗口 + 班号/座号范围。**只剩三类硬约束**（会真的炸后端的）：
+8 位纯数字 + 年份窗口 + 班号/座号范围。**只剩三类硬约束**（会导致后端出错的）：
 
 1. strip 后非空（空登录名无法登录 / 无法被 ``find_by_business_id`` 命中）；
 2. 长度不超过 ``users.business_id`` 的列宽 —— ``VARCHAR2(32 CHAR)``；
-3. 不含空白与控制字符（登录表单与审计日志的脏数据来源）。
+3. 不含空白与控制字符（登录表单与审计日志中的非法数据来源）。
 
-唯一性（预检 409 + ``uq_users_business_id`` 兜底）、班级存在性、角色白名单全部
+唯一性（预检 409 + ``uq_users_business_id`` 保证）、班级存在性、角色白名单全部
 保持不变，这里一并回归。改学号端点现在也走同一套 ``_normalize_student_id``
-（不再做 8 位数字/年份窗口/班号座号格式闸），相关回归见
+（不再做 8 位数字/年份窗口/班号座号格式校验），相关回归见
 ``tests/test_v4242_user_admin.py``。
 
-全离线：真跑 ``routers.users_router``（真 bcrypt），只把 users repo 换成内存
+全离线：实际运行 ``routers.users_router``（真 bcrypt），只把 users repo 换成内存
 假实现、``inject_log`` 换成桩。需从仓库根运行 pytest（import 时读密钥文件）。
 """
 
@@ -124,7 +124,7 @@ def test_non_eight_digit_number_can_be_created(monkeypatch, student_id) -> None:
 
 def test_old_school_year_window_no_longer_blocks_creation(monkeypatch) -> None:
     # 旧 validate_number 会因年份不在窗口内拒绝（如 2019 年的学号）；
-    # 建号口放宽后这类学号照常放行。
+    # 建号口放宽后这类学号仍按原行为放行。
     http, created, _ = _make_client(monkeypatch)
 
     response = _post(http, {"id": "20190101", "name": "留级生"})
@@ -185,7 +185,7 @@ def test_whitespace_or_control_char_is_400(monkeypatch, student_id) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. 放宽不能把唯一性 / 权限闸一起放掉
+# 3. 放宽不能把唯一性 / 权限校验一起放掉
 # ---------------------------------------------------------------------------
 
 
@@ -245,7 +245,7 @@ def test_initial_password_stays_weak_for_common_custom_numbers(
     monkeypatch, student_id
 ) -> None:
     # 短于 8 位或只含单一/两字符类 → pwd_strength < 3 → 「弱密码 → 5 分钟临时
-    # 令牌 → 强制改密」闭环照旧触发。
+    # 令牌 → 强制改密」闭环仍然触发。
     http, _, _ = _make_client(monkeypatch)
 
     response = _post(http, {"id": student_id, "name": "新生"})
@@ -259,7 +259,7 @@ def test_known_edge_strong_looking_number_skips_forced_change(monkeypatch) -> No
 
     ``pwd_strength`` 是「8-14 位、≥3 个字符类」的形状判定，与「是不是学号」无关。
     若某个班级把学号定成 ``Abc12345`` 这类 8 位以上、大小写+数字齐活的值，单看
-    强度它是**强**密码。强制改密由登录侧的另一条前置判定兜住（密码 == 学号 →
+    强度它是**强**密码。强制改密由登录侧的另一条前置判定保证（密码 == 学号 →
     无条件临时令牌），见下面 ``test_*_login_*`` 的登录链路用例。
     """
     http, _, _ = _make_client(monkeypatch)
@@ -281,7 +281,7 @@ LOGIN_PREFIX = "/api/users"
 
 
 class _SilentLog:
-    """登录链路的审计桩：只吞掉写入，不连库。"""
+    """登录链路的审计桩：只忽略写入，不连库。"""
 
     def __init__(self, *args, **kwargs):
         pass
@@ -386,7 +386,7 @@ def test_eight_digit_number_login_keeps_old_behaviour(monkeypatch) -> None:
 
 
 def test_changed_password_login_still_gets_access_token(monkeypatch) -> None:
-    # 已改过密码（密码 != 学号、且强度达标）→ 照常长效 token，不误伤正常用户。
+    # 已改过密码（密码 != 学号、且强度达标）→ 仍然签发长效 token，不误伤正常用户。
     from util.cert import hash_password
 
     student_id = "Abc12345"

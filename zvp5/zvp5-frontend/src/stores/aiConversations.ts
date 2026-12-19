@@ -45,13 +45,13 @@ import type {
  * 轮询节奏：前台 2 秒一次，页面不可见时降到 5 秒（别在后台标签页里
  * 刷请求）。run 落到终态立刻停：没有活跃 run 就不该有常驻定时器。
  * 跑满 60 秒还没终态就指数退避（上限 5 秒）：长 run 仍然要能看到进展，
- * 但不值得每 2 秒打一次库。
+ * 但不值得每 2 秒请求一次后端。
  */
 
 /** 前台轮询间隔（毫秒）。 */
 export const POLL_INTERVAL_MS = 2_000
 
-/** 提交之后的快探间隔（毫秒）：先抢首帧，别让人干等。 */
+/** 提交之后的快探间隔（毫秒）：优先尽早获取首帧，减少用户等待。 */
 export const POLL_FAST_INTERVAL_MS = 750
 
 /** 快探次数：连着快探这么多次之后回落到常规间隔。 */
@@ -63,7 +63,7 @@ export const POLL_INTERVAL_HIDDEN_MS = 5_000
 /** 连续轮询多久之后开始退避（毫秒）。 */
 export const POLL_BACKOFF_AFTER_MS = 60_000
 
-/** 退避上限（毫秒）：再慢用户就看不出「它还在跑」了。 */
+/** 退避上限（毫秒）：再慢用户就无法判断任务仍在运行。 */
 export const POLL_BACKOFF_MAX_MS = 5_000
 
 /** run 的终态：落在这里就不再轮询。 */
@@ -128,7 +128,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /* 后台执行（run）                                                        */
   /* --------------------------------------------------------------------- */
 
-  /** 当前会话里正在跑（或刚跑完）的那一次执行。 */
+  /** 当前会话里正在执行（或刚执行完）的那一次执行。 */
   const activeRun = ref<AiRun | null>(null)
   /** run 的事件留痕（增量追加）。 */
   const runEvents = ref<AiRunDetail['events']>([])
@@ -159,7 +159,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   const liveTools = ref<AiRunLiveTool[]>([])
   /** 当前部署不支持 SSE（多 worker 503），已自动回退轮询。 */
   const streamFallback = ref(false)
-  /** 流内错误码；网络级失败会走 runError / 轮询兜底。 */
+  /** 流内错误码；网络级失败会走 runError / 轮询回退。 */
   const streamError = ref<string | null>(null)
 
   let streamController: AbortController | null = null
@@ -167,7 +167,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
 
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let pollingRunId = ''
-  /** 还剩几次快探：提交后先用 750ms 抢首帧，再回落到 2s。 */
+  /** 还剩几次快探：提交后先用 750ms 间隔尽早获取首帧，再回落到 2s。 */
   let fastPollBudget = 0
   /** 本次轮询开始的时刻：超过 60 秒仍未终态就退避。 */
   let pollStartedAt = 0
@@ -185,7 +185,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /* 派生状态                                                               */
   /* --------------------------------------------------------------------- */
 
-  /** 消息按 seq 排好（服务端已排序，这里再兜一层）。 */
+  /** 消息按 seq 排好（服务端已排序，这里再做一次排序保障）。 */
   const orderedMessages = computed(() =>
     [...messages.value].sort((a, b) => a.seq - b.seq)
   )
@@ -648,7 +648,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /**
    * 停掉 SSE。
    *
-   * `clearLive=false` 留给「刚收到终态」的路径：最终消息还在补拉，先把连接收掉，
+   * `clearLive=false` 留给「刚收到终态」的路径：最终消息还在补拉，先关闭连接，
    * 但不要把最后一帧文本闪掉；消息落库后由 reset/下一次 run 清。
    */
   function stopStreaming(clearLive = true): void {
@@ -669,7 +669,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       : Boolean((error as { name?: string } | null)?.name === 'AbortError')
   }
 
-  /** SSE 不可用时静默回退轮询：用户仍能看到进度，只是退化为 2 秒一拍。 */
+  /** SSE 不可用时静默回退轮询：用户仍能看到进度，只是退化为每 2 秒轮询一次。 */
   function fallbackToPolling(runId: string): void {
     stopStreaming()
     if (activeRun.value?.oid === runId && !isTerminalRun(activeRun.value.status)) {
@@ -753,7 +753,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         }
         if (result.completed && !result.error) {
           stopStreaming(false)
-          // 终态后 assistant 消息已落库：补一次增量做兜底，再收掉 ephemeral 文本。
+          // 终态后 assistant 消息已落库：补一次增量作为最后拉取，再清除 ephemeral 文本。
           await refreshMessages()
           liveAssistantText.value = ''
           liveAssistantRound.value = 0
@@ -790,7 +790,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
    */
   function abortAllRuns(reason = 'aborted'): void {
     pendingRecoveryRunIds.clear()
-    // 先停连接再复位：避免下一拍/下一帧把刚清掉的 activeRun 又填回来。
+    // 先停连接再复位：避免下一次轮询/渲染帧把刚清掉的 activeRun 又填回来。
     stopStreaming()
     stopPolling()
     resetRun()
@@ -919,7 +919,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     await cancelRunApi(run.oid)
   }
 
-  /** 问一次「有没有在跑的」，用于重连接管。 */
+  /** 查询一次是否有正在运行的 run，用于重连接管。 */
   async function loadActiveRuns(): Promise<AiRun[]> {
     try {
       const runs = await fetchActiveRunsApi()
@@ -1001,11 +1001,11 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     stopPolling()
     pollingRunId = runId
     polling.value = true
-    // 提交后的头几拍用快节奏：首帧早到 0.75 秒，人不用盯着空消息区干等。
+    // 提交后的头几次轮询用较短间隔：首帧约 0.75 秒到达，避免用户长时间面对空消息区。
     fastPollBudget = POLL_FAST_TICKS
     pollStartedAt = Date.now()
     pollBackoffMs = 0
-    // 轮询也要能被全局中止（封禁后继续轮询只是把注定失败的请求刷一遍）。
+    // 轮询也要能被全局中止（封禁后继续轮询只会重复发送注定失败的请求）。
     unregisterPollAbort = registerAiAbort(() => {
       stopPolling()
       resetRun()
@@ -1046,8 +1046,8 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /**
    * 下一拍的间隔：前 60 秒按基础节奏，之后每次翻倍（上限 5 秒）。
    *
-   * 长 run（10 轮工具调用可以跑几分钟）不该一直按 2 秒打一次；但也不能慢到
-   * 用户以为页面死了。退避只影响节奏，不影响增量协议：每拍照样带
+   * 长 run（10 轮工具调用可以跑几分钟）不该一直按 2 秒轮询一次；但也不能慢到
+   * 让用户以为页面卡死。退避只影响节奏，不影响增量协议：每拍仍会带
    * after_round / since_msg_seq。
    */
   function nextPollDelay(base: number): number {
@@ -1075,7 +1075,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     }
     if (isTerminalRun(detail.run.status)) {
       stopPolling()
-      // 终态后 assistant 消息已落库：再补一次增量做兜底，接着不用轮询了。
+      // 终态后 assistant 消息已落库：再补一次增量作为最后拉取，接着不用轮询了。
       await refreshMessages()
       return
     }

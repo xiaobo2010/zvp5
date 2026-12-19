@@ -1,6 +1,6 @@
 """run 的进程内实时事件总汇（SSE）。
 
-设计约束只有一条：**发布方永远不阻塞**。executor 正在跑工具/等上游，慢客户端
+设计约束只有一条：**发布方永远不阻塞**。executor 正在执行工具/等待上游，慢客户端
 不能让它排队。所以每个订阅者是一个有界队列，满了就按事件类型丢弃/合并：
 
 * ``assistant``：同一 ``stream_key`` 只保留**最新累计文本**（原地替换，不增长）；
@@ -11,7 +11,7 @@
   推导，保证「最终 snapshot → terminal → [DONE]」的顺序。
 
 跨进程说明：这是单 worker 的内存 hub。多 worker 部署下各进程的订阅互不可见，
-所以路由层在 :func:`multi_worker` 为真时直接回 503，而不是假装流式可用。
+所以路由层在 :func:`multi_worker` 为真时直接回 503，而不是误报为流式可用。
 """
 
 from __future__ import annotations
@@ -215,7 +215,7 @@ def clear_live(run_id: str) -> None:
 
 
 def clear_round(run_id: str, round_no: int) -> None:
-    """轮提交后丢掉该轮的 ephemeral 状态（快照已经有持久化版本）。"""
+    """轮提交后丢弃该轮的 ephemeral 状态（快照已经有持久化版本）。"""
     key = str(run_id)
     stream_key = f"{key}:{int(round_no)}"
     _live_assistant.get(key, {}).pop(stream_key, None)
@@ -230,7 +230,7 @@ def cleanup(run_id: str, *, drop_seq: bool = False) -> None:
     """释放该 run 的 live 状态（没有订阅者时）；``drop_seq`` 仅在确认收尾后使用。
 
     断线重连时不能丢 ``seq``：客户端还带着上一段的最后序号，若从 0 重新开始，
-    去重逻辑会把新帧当旧帧丢掉。
+    去重逻辑会把新帧当旧帧丢弃。
     """
     key = str(run_id)
     if _subs.get(key):

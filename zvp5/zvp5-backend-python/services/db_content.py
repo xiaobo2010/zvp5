@@ -1,14 +1,14 @@
 """数据库内容管理原语（Stage 2，契约 §4）。
 
 本模块只做「标识符校验 + SQL 组装 + 行序列化」，不碰 FastAPI / 鉴权 / 审计；
-路由层负责管理员闸、双人 TOTP 与审计。这样只读闸、标识符闸、LOB 序列化都能
+路由层负责管理员校验、双人 TOTP 与审计。这样只读校验、标识符校验、LOB 序列化都能
 脱离 HTTP 单独测试，也不必为了单测去连真库。
 
 三条不可让步的边界：
 
 * 标识符只用于**拼接**（先过正则、再查数据字典、最后大写加双引号），值一律走
   绑定参数。请求里的值永远不进 SQL 文本，注入面因此只剩「已存在的真实列名」。
-* ``/query`` 是只读闸：多语句、写关键字、非 ``SELECT``/``WITH`` 开头一律拒绝。
+* ``/query`` 是只读校验：多语句、写关键字、非 ``SELECT``/``WITH`` 开头一律拒绝。
   写入口只有带双人码的 ``/ddl``，读接口被绕过的代价太高（一条 UPDATE 就能改
   掉全表，而且不需要审批）。
 * 分页靠 ``limit+1`` 判定 ``has_more``，不做 ``COUNT(*)``：ADB 上对大表做全表
@@ -38,18 +38,18 @@ MAX_ROW_LIMIT = 200
 MAX_QUERY_LIMIT = 500
 
 # 契约 §4.3.3：30s 超时。优先设置驱动的 call_timeout（服务端真能中断），
-# 外层再套 asyncio.wait_for 兜底（替身会话 / 驱动不支持时也能释放请求）。
+# 外层再套 asyncio.wait_for 作为后备限制（替身会话 / 驱动不支持时也能释放请求）。
 QUERY_TIMEOUT_SECONDS = 30
 
 # 契约 §4.5：LOB 只回长度与前 2KB 预览。2048 字符是「够前端判断内容类型、
-# 又不至于把 10MB 的 CLOB 塞进 JSON」的折中值。
+# 又不至于把 10MB 的 CLOB 放入 JSON」的折中值。
 LOB_PREVIEW_CHARS = 2048
 
 # 契约 §4.2：1-30 位、字母开头。``$`` / ``#`` 是 Oracle 允许的标识符字符，
 # 收紧到 30 位是因为 19c 之前的标识符上限是 30 字节，线上 DDL 都按这个约束写。
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,29}$")
 
-# 只读闸的禁用词（契约 §4.3.2）。用词边界匹配：``CREATED_AT`` 不会被 ``CREATE``
+# 只读校验的禁用词（契约 §4.3.2）。用词边界匹配：``CREATED_AT`` 不会被 ``CREATE``
 # 误伤，``DELETE``/``DELETE_X`` 的边界也分得清。
 _FORBIDDEN_WORDS: tuple[str, ...] = (
     "INSERT",
@@ -130,14 +130,14 @@ _PROTECTED_READ_TABLES: tuple[str, ...] = (
 # Column values that must never be returned by the generic content console.
 # `PAYLOAD` is the archived user row (password hash + session id included);
 # `*_HASH` covers PASSWORD_HASH / CODE_HASH / TOKEN_HASH; `*_CIPHER` covers
-# API_KEY_CIPHER / SECRET_CIPHER —— 密文虽然不可直接使用，但它是离线爆破素材，
+# API_KEY_CIPHER / SECRET_CIPHER —— 密文虽然不可直接使用，但它是离线破解材料，
 # 且 `SECRET` 的列名规则漏掉了 `API_KEY_CIPHER`（本次补上）。
 _SENSITIVE_COLUMNS: frozenset[str] = frozenset(
     {"PASSWORD_HASH", "SESSION_ID", "CODE_HASH", "TOKEN_HASH", "PAYLOAD"}
 )
 
 # 列名判定挡不住别名（``SELECT TOKEN_HASH AS x`` 的返回列名就是 ``x``），所以
-# 再加一层**按值**兜底：形状本身就是凭据的值，无论在哪一列都脱敏。
+# 再加一层**按值**检查作为后备：形状本身就是凭据的值，无论在哪一列都脱敏。
 # 刻意不收 24 位 hex：那是业务对象 oid（活动/成员/用户），脱敏了就不可用。
 _CREDENTIAL_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # bcrypt / argon2 口令散列
@@ -145,7 +145,7 @@ _CREDENTIAL_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\$argon2"),
     # JWT（header 恒以 eyJ 开头：{"alg":...
     re.compile(r"^eyJ[A-Za-z0-9_-]{8,}\."),
-    # sha256 / 密钥指纹（64 位 hex）与 md5 级摘要（32 位 hex）
+    # sha256 / 密钥摘要（64 位 hex）与 md5 级摘要（32 位 hex）
     re.compile(r"^[0-9a-fA-F]{64}$"),
     re.compile(r"^[0-9a-fA-F]{32}$"),
     # 常见 API key 前缀与 Authorization 头
@@ -241,14 +241,14 @@ def _is_sensitive_column(name: str) -> bool:
 
 
 def _looks_like_credential(value: str) -> bool:
-    """值的形状就是凭据（散列 / JWT / 长 hex 指纹 / token 前缀）。"""
+    """值的形状就是凭据（散列 / JWT / 长 hex 摘要 / token 前缀）。"""
     return any(pattern.match(value) is not None for pattern in _CREDENTIAL_VALUE_PATTERNS)
 
 
 def _redact_cell(column: str, value: Any) -> Any:
     """Hide credential material while keeping the row/column shape stable.
 
-    列名命中之外再按值兜底：别名（``SELECT TOKEN_HASH AS x``）会把敏感列伪装成
+    列名匹配之外再按值检查：别名（``SELECT TOKEN_HASH AS x``）会把敏感列伪装成
     普通列名，只有值本身还能说明它是凭据。
     """
     if value is None:
@@ -286,7 +286,7 @@ def strip_string_literals(sql: str) -> str:
 
 
 def validate_readonly_sql(sql: str) -> str:
-    """只读闸：返回去注释后的单条语句，或抛 :class:`DbContentError`。"""
+    """只读校验：返回去注释后的单条语句，或抛 :class:`DbContentError`。"""
     body = strip_comments(sql).strip()
     if not body:
         raise DbContentError(400, "SQL 不能为空")
@@ -351,7 +351,7 @@ def _is_destructive(verb: str, scannable: str) -> bool:
 def _summarize(statement: str, verb: str, target: str | None) -> str:
     """``DROP TABLE USERS`` 这种「动词 + 名词 + 目标」的短摘要（≤500 字）。
 
-    刻意丢掉后面所有内容：摘要要进审计与响应，不该把整条 INSERT 的列值带出去。
+    刻意丢弃后面所有内容：摘要要进审计与响应，不应把整条 INSERT 的列值带出去。
     """
     words = statement.split()
     if target and len(words) >= 2:
@@ -370,7 +370,7 @@ def _summarize(statement: str, verb: str, target: str | None) -> str:
 def validate_ddl_sql(
     sql: str, confirm: str | None, *, allow_protected: bool = False
 ) -> dict[str, Any]:
-    """``/ddl`` 的静态闸：返回执行计划，或抛 :class:`DbContentError`。
+    """``/ddl`` 的静态校验：返回执行计划，或抛 :class:`DbContentError`。
 
     返回的 ``sql`` 已去掉结尾分号（Oracle 不需要），内部若有分号直接拒——
     契约 §4.4.4 只允许一条语句，而 ``BEGIN ... END;`` 这类匿名块天然带内部分号，
@@ -478,7 +478,7 @@ def _lob_kind_of_object(lob: Any) -> str:
 def _lob_payload(value: Any, kind: str) -> dict[str, Any]:
     """LOB 值的统一形态：``{"$lob","length","preview"}``（契约 §4.5）。
 
-    BLOB 的 preview 恒为 ``None``：把二进制塞进 JSON 既浪费带宽，前端也没法渲染。
+    BLOB 的 preview 恒为 ``None``：把二进制放入 JSON 既浪费带宽，前端也无法渲染。
     """
     kind = "BLOB" if kind.upper() == "BLOB" else "CLOB"
     if isinstance(value, (bytes, bytearray, memoryview)):
@@ -503,7 +503,7 @@ def _lob_payload(value: Any, kind: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - LOB 已释放/连接已断：宁可少信息也不 500
         preview = ""
     if not length:
-        # 驱动没给 size（0/None）时用实际读到的长度兜底，别回一个假的 0。
+        # 驱动未提供 size（0/None）时用实际读到的长度作为后备值，不要返回虚假的 0。
         length = len(preview)
     return {"$lob": kind, "length": length, "preview": preview[:LOB_PREVIEW_CHARS]}
 
@@ -559,7 +559,7 @@ _LOB_TYPES = frozenset({"CLOB", "NCLOB", "BLOB"})
 
 
 def _serialize_cell(value: Any, data_type: str) -> Any:
-    """有列元数据时按列类型判定 LOB，而不是靠值的 Python 类型猜。
+    """有列元数据时按列类型判定 LOB，而不是依赖值的 Python 类型推断。
 
     原因：同一个 CLOB 列在不同驱动/精度下可能回 ``str`` 也可能回 ``LOB`` 对象，
     而 ``VARCHAR2`` 永远是 ``str``——只有列类型能可靠区分。
@@ -823,7 +823,7 @@ def _coerce_value(column: str, value: Any, data_type: str) -> Any:
     无法可靠往返 TSTZ）：
 
     * ``TIMESTAMP WITH TIME ZONE``：内容管理页无法保留偏移，**拒绝写入**，
-      避免悄悄改写时间点；
+      避免静默改写时间点；
     * ``TIMESTAMP WITH LOCAL TIME ZONE``：接受 UI 读回来的 naive 会话本地时间
       （Oracle 会按数据库时区归一化），拒绝带偏移的输入，避免二次换算；
     * 朴素列：保持原策略，带偏移的输入按 UTC 归一化为 naive 值。
@@ -919,10 +919,10 @@ def _check_key(key: dict[str, Any], primary_key: list[str]) -> list[tuple[str, A
 async def _writable_table(
     session: Any, raw_name: str, *, allow_protected: bool = False
 ) -> str:
-    """行 CRUD 的表闸：自保护表一律 403（契约 §4.4.2 的「任何 DML」部分）。
+    """行 CRUD 的表校验：自保护表一律 403（契约 §4.4.2 的「任何 DML」部分）。
 
     行 CRUD 也是 DML：``DELETE /table/DUAL_AUTH_USES/rows`` 能删掉重放记录，
-    效果与 ``DELETE FROM dual_auth_uses`` 完全一样，所以必须走同一道闸。
+    效果与 ``DELETE FROM dual_auth_uses`` 完全一样，所以必须走同一道校验。
     """
     table = validate_identifier(raw_name, what="表名")
     if table in _PROTECTED_TABLES and not allow_protected:
@@ -1057,7 +1057,7 @@ async def _set_call_timeout(session: Any, seconds: float) -> None:
         driver = getattr(raw, "driver_connection", None)
         if driver is not None:
             driver.call_timeout = int(seconds * 1000)
-    except Exception:  # noqa: BLE001 - 超时兜底不是关键路径
+    except Exception:  # noqa: BLE001 - 超时保护不是关键路径
         return
 
 
@@ -1067,15 +1067,15 @@ async def _execute_user_sql(session: Any, sql: str) -> Any:
     ``/query`` 与 ``/ddl`` 都不接受绑定参数，所以 SQL 里的 ``:`` 必须是字面量。
     若走 SQLAlchemy 的 ``text()``，它会把形如 ``:name`` 的片段当成绑定参数（连
     字符串字面量里也不放过），这类合法 Oracle SQL（JSON/时间格式/注释等）会在
-    真正到达数据库前抛 ``StatementError`` → 500。驱动级执行既保留了只读闸与
-    标识符闸（都在这之前），也让控制台的行为符合「输入什么就执行什么」。
+    真正到达数据库前抛 ``StatementError`` → 500。驱动级执行既保留了只读校验与
+    标识符校验（都在这之前），也让控制台的行为符合「输入什么就执行什么」。
     """
     connection = await session.connection()
     return await connection.exec_driver_sql(sql)
 
 
 async def run_query(session: Any, sql: str, *, limit: int = 100) -> dict[str, Any]:
-    """只读查询（契约 §4.3/§4.5）：无双人码，但有严格只读闸。"""
+    """只读查询（契约 §4.3/§4.5）：无双人码，但有严格只读校验。"""
     body = validate_readonly_sql(sql)
     limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
 

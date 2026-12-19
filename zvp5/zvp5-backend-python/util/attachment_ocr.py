@@ -7,7 +7,7 @@
 引擎由入队方先选一个（``services.ai.ocr.enqueue`` 已扣用户额度与那一份站点
 额度），本模块只**跟随**：第一次尝试必须是入队时的那一行——即使它在入队后被改名
 或禁用，也先如实记一次失败。之后的回退由 :func:`services.ai.ocr.select_engine`
-提供候选：同一套 ``priority`` 顺序、同一个 ``site_consume`` 闸门，回退的每一次
+提供候选：同一套 ``priority`` 顺序、同一个 ``site_consume`` 校验，回退的每一次
 尝试都要新扣一份站点额度、并写一条审计。
 
 失败不回退额度（上游可能已经计费）：只有「站点额度已扣、用户额度竞态失败」才由
@@ -123,8 +123,8 @@ async def process_ocr(
     不影响状态机。
 
     一次识别的**所有**尝试共用同一个 ``request_id``（本函数生成）：入队那一条
-    （``units=1``）与后续每一次回退因此能串成一条链，不必再靠「同用户 + 相邻
-    时间」去猜。
+    （``units=1``）与后续每一次回退因此能串成一条链，不必再依赖「同用户 + 相邻
+    时间」推断。
 
     Drives ``set_ocr`` transitions and writes ``file_ocr`` + ``file_events``.
     Any failure lands the file in ``failed`` (retry bumped) and is swallowed so a
@@ -205,13 +205,13 @@ async def _recognize(
                 # 站点额度）；已经试过的名字跳过，不会重复计费。
                 row = (await ai_ocr.select_engine(exclude=tried))["row"]
         except RouteError as exc:
-            # 没有下一个候选（引擎表空 / 全试过 / 全部站点额度打满）。
+            # 没有下一个候选（引擎表为空 / 全部尝试过 / 全部站点额度耗尽）。
             last_error = last_error or exc
             break
         except Exception as exc:  # noqa: BLE001 - 取行失败等于这一次尝试失败
             last_error = exc
             # 只有确实知道引擎名时才记账/排除：拿 kind 当名字会把同名的另一行
-            # 一起挡掉（回退候选本来可能是好的）。
+            # 一并拦截（回退候选本来可能是好的）。
             if engine_name:
                 tried.add(engine_name)
                 await _audit_attempt(
@@ -385,7 +385,7 @@ LINES_KEY = "_zvms_lines"
 def _raw_payload(result: dict) -> dict:
     """落库用的 raw：厂商 raw 原样 + 保留键 ``_zvms_lines``。
 
-    行数据在适配器出口本来就有（``_result`` 的 ``lines``），历史上写库时被丢掉，
+    行数据在适配器出口本来就有（``_result`` 的 ``lines``），历史上写入数据库时被丢弃，
     于是「框选校对」这类需要坐标的功能无从下手。坐标结构保持引擎原样（腾讯是
     ``{X,Y,Width,Height}``，阿里/百度是点集），前端按引擎区分渲染，这里不做归一。
     """

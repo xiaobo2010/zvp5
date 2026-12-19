@@ -131,7 +131,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 })
 
 // 本文件把 vue-i18n 整体桩掉了，组件渲染只回显 key；但 resolveErrorMessage 的
-// 兜底文案直接读消息表，而 ai.* 字典已改为路由懒加载，这里先装载一次。
+// 默认文案直接读消息表，而 ai.* 字典已改为路由懒加载，这里先装载一次。
 beforeAll(async () => {
   const { loadNamespace } = await import('@/i18n/locales/namespaces')
   await loadNamespace('ai')
@@ -380,7 +380,7 @@ function run(overrides: Partial<AiRun> = {}): AiRun {
   }
 }
 
-/** 提案骨架：新契约多了 preview / requires_dual_auth / dual_auth_cached。 */
+/** 提案结构：新契约多了 preview / requires_dual_auth / dual_auth_cached。 */
 function proposal(overrides: Partial<AiAgentProposal> = {}): AiAgentProposal {
   return {
     oid: 'a'.repeat(32),
@@ -411,7 +411,7 @@ const RISK_KEY = 'zvms.agent.riskAck.u1'
    工具
    --------------------------------------------------------------------------- */
 
-/** 假定时器下的「等一切落定」：推进 0 毫秒并把微任务链跑完。 */
+/** 假定时器下的等待全部完成：推进 0 毫秒并把微任务链执行完。 */
 async function settle(times = 8): Promise<void> {
   for (let index = 0; index < times; index += 1) {
     await vi.advanceTimersByTimeAsync(0)
@@ -438,7 +438,7 @@ async function sendText(wrapper: VueWrapper, text: string) {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  // 视口回到默认桌面尺寸：短视口用例自己改，别污染其他用例。
+  // 视口回到默认桌面尺寸：短视口用例自己改，避免影响其他用例。
   viewport.width = 1024
   viewport.height = 768
   // 风险标识默认已确认：既有用例不被首次使用弹窗挡住；
@@ -756,7 +756,7 @@ describe('手动压缩上下文', () => {
 
     expect(elMessageWarningSpy).toHaveBeenCalledWith('ai.chat.sessions.context.nothingToCompact')
     expect(elMessageSuccessSpy).not.toHaveBeenCalled()
-    // 只有进页面时那一次详情兜底？没有：空会话不拉详情。这里是零次。
+    // 只有进页面时那一次详情请求？没有：空会话不拉详情。这里是零次。
     expect(getConversation).not.toHaveBeenCalled()
 
     wrapper.unmount()
@@ -1294,7 +1294,7 @@ describe('视口适配', () => {
     const wrapper = mountPage()
     await settle()
 
-    // 纵向像素优先给消息区：设置卡默认收成一行摘要，要改模型再摊开
+    // 纵向像素优先给消息区：设置卡默认折叠为一行摘要，要改模型再展开
     expect(wrapper.find('.ai-chat__settings').classes()).toContain('is-folded')
     expect(wrapper.find('.ai-chat__settings-summary').exists()).toBe(true)
 
@@ -1458,7 +1458,7 @@ describe('首次使用风险警示', () => {
     expect(dialog.text()).toContain('ai.agent.risk.ban')
     expect(dialog.text()).toContain('ai.agent.risk.audit')
 
-    // 门禁没放行：既没建会话，也没把最近的会话选进来
+    // 风险确认未通过：既没建会话，也没把最近的会话选进来
     expect(createConversation).not.toHaveBeenCalled()
     expect(listMessages).not.toHaveBeenCalled()
 
@@ -1478,7 +1478,7 @@ describe('首次使用风险警示', () => {
     expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(false)
     // 确认落库到服务端（幂等 POST）：换设备进入时 GET 能找回这次确认
     expect(ackAgentRisk).toHaveBeenCalled()
-    // 门禁放行后接回最近会话
+    // 风险确认通过后接回最近会话
     expect(listMessages).toHaveBeenCalledWith('agent1', expect.objectContaining({ afterSeq: 0 }))
     wrapper.unmount()
 
@@ -1503,7 +1503,7 @@ describe('首次使用风险警示', () => {
     expect(createConversation).not.toHaveBeenCalled()
     expect(submitRun).not.toHaveBeenCalled()
 
-    // 取消后点「新建会话」：门禁重新弹框，依然不建
+    // 取消后点「新建会话」：风险确认重新弹框，依然不建
     await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
     await settle()
     expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(true)
@@ -1653,7 +1653,7 @@ describe('双人动态码', () => {
 
     expect(authOpenSpy).toHaveBeenCalledTimes(3)
     expect(confirmProposal).toHaveBeenCalledTimes(3)
-    // 每次都回话（换码重试），循环退出时再把弹层收掉
+    // 每次都回调（换码重试），循环退出时再关闭弹层
     expect(authFailSpy).toHaveBeenCalledTimes(3)
     expect(authCancelSpy).toHaveBeenCalledTimes(1)
 

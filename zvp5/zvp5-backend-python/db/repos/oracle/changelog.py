@@ -51,7 +51,7 @@ from db.oracle.session import session_scope
 Row = dict[str, Any]
 
 #: 全量列表的 TTL。版本号挂在列表首行，改动只发生在管理员编辑变更日志时
-#: （一年几次），且写路径主动 bump epoch；TTL 只是兜底，可以给到 30 分钟。
+#: （一年几次），且写路径主动 bump epoch；TTL 只是后备保障，可以给到 30 分钟。
 _LIST_TTL_SECONDS = 1800.0
 #: 缓存域：``cache.epoch`` 的 scope（写时 INCR，旧 key 靠 TTL 自然淘汰）。
 _CACHE_SCOPE = "changelog"
@@ -158,7 +158,7 @@ class OracleChangelogRepo:
             return await self._list_all()
         version = await cache.epoch(_CACHE_SCOPE)
         key = f"{cache.NS}:changelog:{version}:all"
-        # ±10% 抖动：多进程同时冷启动时别让这一条 key 在同毫秒一起过期。
+        # ±10% 抖动：多进程同时冷启动时避免该 key 在同一毫秒同时过期。
         ttl = _LIST_TTL_SECONDS * (1.0 + random.uniform(-0.1, 0.1))
         return await cache.remember(key, ttl, self._list_all, async_backfill=True)
 

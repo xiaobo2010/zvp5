@@ -1,10 +1,10 @@
-"""智谱 OCR 适配器的出站契约：真 httpx 组包，MockTransport 收口。
+"""智谱 OCR 适配器的出站契约：真 httpx 组包，MockTransport 接管请求。
 
-与 Groq 的每一处差异都来自官方文档或实测，逐条钉在这里防止被「对齐」掉：
+与 Groq 的每一处差异都来自官方文档或实测，逐条固定在这里防止被「对齐」：
 
 * **只有** ``response_format={"type":"json_object"}``：官方无 ``json_schema``/
   ``strict``，且明说「不能保证返回数据始终合法」→ 软约束，解析后必须校验形状。
-* ``box`` 恒 ``None``：官方无 grounding / 行级坐标契约。模型自己塞的坐标一律丢弃。
+* ``box`` 恒 ``None``：官方无 grounding / 行级坐标契约。模型自己传入的坐标一律丢弃。
 * ``temperature`` 官方区间 (0,1)：传 0 不合法；默认 0.6 对 OCR 偏发散，用 0.1。
 * 429 业务码 1302（账户并发）/ 1305（平台过载），错误体无 ``Retry-After``。
 
@@ -25,9 +25,9 @@ from services.ai import ocr_engines
 
 @pytest.fixture(autouse=True)
 def _fresh_http_client():
-    """``AsyncClient`` 现在进程级复用：用例之间必须丢掉缓存。
+    """``AsyncClient`` 现在进程级复用：用例之间必须清空缓存。
 
-    每个用例都跑自己的事件循环（``asyncio.run``），跨循环复用旧 client 没有
+    每个用例都运行自己的事件循环（``asyncio.run``），跨循环复用旧 client 没有
     意义；``_reset_http_client`` 只断引用不 close，见其 docstring。
     """
     ocr_engines._reset_http_client()
@@ -150,7 +150,7 @@ def test_posts_to_chat_completions_with_bearer_auth(monkeypatch) -> None:
 
 
 def test_model_comes_from_config_not_hardcoded(monkeypatch) -> None:
-    # 智谱的免费视觉型号换代很快（4V → 4.1V → 4.6V），写死等于埋定时 400。
+    # 智谱的免费视觉模型更新很快（4V → 4.1V → 4.6V），硬编码会导致将来返回 400。
     assert ocr_engines.ZHIPU_DEFAULT_MODEL == "glm-4.6v-flash"
     calls = _install(monkeypatch)
 
@@ -164,7 +164,7 @@ def test_model_comes_from_config_not_hardcoded(monkeypatch) -> None:
 def test_glm_4_7_flash_is_not_the_default_because_it_is_text_only() -> None:
     """``glm-4.7-flash`` 存在但是纯文本模型，传图进去不会被识别。
 
-    这条不是凑数：默认值一旦被改成「最顺眼的 flash」，整条通道会静默输出
+    这条断言并非多余：默认值一旦被改成纯文本的 flash 型号，整条通道会静默输出
     与图片无关的文字，比报错难查得多。
     """
     assert ocr_engines.ZHIPU_DEFAULT_MODEL != "glm-4.7-flash"
@@ -182,7 +182,7 @@ def test_response_format_is_json_object_only(monkeypatch) -> None:
 
     response_format = _body(calls[0])["response_format"]
     assert response_format == {"type": "json_object"}
-    # 官方没有 json_schema/strict；硬塞会 400，或者被静默忽略后失去约束。
+    # 官方没有 json_schema/strict；强制传入会返回 400，或者被静默忽略后失去约束。
     assert "json_schema" not in response_format
     assert "strict" not in response_format
 

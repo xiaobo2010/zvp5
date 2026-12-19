@@ -10,7 +10,7 @@
 * **条件③（镜像）**：无需代码——``ai_messages`` / ``ai_runs`` 的镜像关系不变，
   脱敏后的内容进镜像仍然合规。
 
-工具声明与执行两道闸都钉住：声明层不给写工具，执行层就算模型编出一个写工具名也
+工具声明与执行两道校验都固定：声明层不提供写工具，执行层即使模型编出一个写工具名也
 只得到 ``denied``。
 """
 
@@ -297,7 +297,7 @@ async def test_volunteer_is_a_valid_readonly_scene(repos) -> None:
 
 
 def test_volunteer_scene_prompt_pins_the_current_subject() -> None:
-    """会话键不带义工 oid：prompt 必须把「本轮 reference 优先」和对象确认写死。"""
+    """会话键不带义工 oid：prompt 必须固定「本轮 reference 优先」和对象确认规则。"""
     prompt = executor.SCENE_PROMPTS["volunteer"]
 
     assert "义工分析" in prompt
@@ -481,7 +481,7 @@ async def test_submit_scene_registers_the_override_for_that_run_only(
 async def test_submit_scene_without_overrides_touches_no_run_state(
     repos, monkeypatch
 ) -> None:
-    """不传 = 与今天完全一致：没有覆盖登记，执行器照旧读会话值。"""
+    """不传 = 与当前行为完全一致：没有覆盖登记，执行器仍读取会话值。"""
     repos.conv.seed(CONV, scene="terminal")
 
     async def _insert_queued(**kwargs):
@@ -496,7 +496,7 @@ async def test_submit_scene_without_overrides_touches_no_run_state(
 
 @pytest.mark.asyncio
 async def test_plain_submit_still_needs_the_password_gate(repos, monkeypatch) -> None:
-    """同一个管理员、普通会话：门禁照旧（豁免只对只读场景生效）。"""
+    """同一个管理员、普通会话：权限校验仍生效（豁免只对只读场景生效）。"""
     repos.conv.seed(CONV, scene=None)
     await agent_unlock.clear_state()
 
@@ -827,7 +827,7 @@ def test_scene_allows_is_a_pure_role_intersection() -> None:
 
 
 def test_scene_allows_is_fail_closed_for_unknown_scenes() -> None:
-    """不在 ``SCENES`` 里的值谁都进不去（admin 也不行）：拼错不该变成放行。"""
+    """不在 ``SCENES`` 里的值一律拒绝（admin 也不行）：拼错不应变成放行。"""
     admin = {"per": ["admin"]}
 
     assert conversations.scene_allows(admin, "terminal2") is False
@@ -867,7 +867,7 @@ def test_department_reaches_the_activity_scene(submitted) -> None:
 def test_department_still_cannot_reach_the_admin_only_scenes(
     submitted, scene: str
 ) -> None:
-    """放宽 activity 不许顺手把另外三个也放出去：角色集合逐场景钉住。"""
+    """放宽 activity 不得同时放宽另外三个：角色集合逐场景固定。"""
     response = _client({"id": DEPARTMENT, "per": ["department"]}).post(
         f"/api/ai/scenes/{scene}/runs", json={"content": "看看"}
     )
@@ -923,7 +923,7 @@ def test_unknown_scene_is_a_400_before_the_role_gate(submitted) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 队列层密码门：豁免判据跟着 SCENE_MIN_ROLES 走，不再写死 admin
+# 队列层密码门：豁免判据跟随 SCENE_MIN_ROLES，不再固定为 admin
 # ---------------------------------------------------------------------------
 
 DEPARTMENT_USER = {"id": DEPARTMENT, "per": ["department"]}
@@ -942,7 +942,7 @@ def _stub_run_insert(repos, monkeypatch) -> list[dict]:
 
 
 def _allow_screen(monkeypatch) -> None:
-    """department 走到灰区闸门会联网：这里直接放行，只测密码门。"""
+    """department 进入灰区判定会联网：这里直接放行，只测密码校验。"""
 
     async def _screen(*args, **kwargs):
         return SimpleNamespace(allowed=True, category=None, unavailable=False)
@@ -954,7 +954,7 @@ def _allow_screen(monkeypatch) -> None:
 async def test_department_activity_submit_passes_the_password_gate(
     repos, monkeypatch
 ) -> None:
-    """路由层放行 + 队列层写死 admin = 部门提交仍 422；两层判据必须同一张表。
+    """路由层放行 + 队列层硬编码 admin = 部门提交仍 422；两层判据必须同一张表。
 
     这里直接进 ``run_queue.submit``（不经路由），断言未被
     ``AI_AGENT_UNLOCK_REQUIRED`` 拦下、run 真的入队。
@@ -975,7 +975,7 @@ async def test_department_activity_submit_passes_the_password_gate(
     assert result["status"] == "queued"
     assert len(inserted) == 1
     assert inserted[0]["owner_oid"] == DEPARTMENT
-    # 只读场景的豁免不打开解锁状态：门禁是「跳过」而不是「解锁」。
+    # 只读场景的豁免不打开解锁状态：该豁免是「跳过」而不是「解锁」。
     assert await agent_unlock.is_unlocked(DEPARTMENT) is False
 
 
@@ -984,7 +984,7 @@ async def test_department_activity_submit_passes_the_password_gate(
 async def test_department_admin_only_scenes_still_need_the_unlock(
     repos, monkeypatch, scene: str
 ) -> None:
-    """放宽 activity 不许顺手放宽另外三个：即使绕过路由直进队列，也仍要求解锁。"""
+    """放宽 activity 不得同时放宽另外三个：即使绕过路由直进队列，也仍要求解锁。"""
     repos.conv.seed(CONV, owner_oid=DEPARTMENT, scene=scene, title="场景会话")
     await agent_unlock.clear_state()
 
@@ -1016,7 +1016,7 @@ def test_department_reaches_only_activity_at_the_router(
 
 @pytest.mark.asyncio
 async def test_admin_activity_submit_is_unchanged(repos, monkeypatch) -> None:
-    """admin 行为不变：场景里免密码、入队照旧。"""
+    """admin 行为不变：场景里免密码、入队流程不变。"""
     repos.conv.seed(CONV, scene="activity", title="义工活动分析")
     inserted = _stub_run_insert(repos, monkeypatch)
     await agent_unlock.clear_state()
@@ -1044,14 +1044,14 @@ async def test_unknown_scene_at_the_queue_layer_is_fail_closed(repos, monkeypatc
 
 
 def test_activity_scene_prompt_pins_read_only_and_the_current_activity() -> None:
-    """会话键只有 (owner, scene)：prompt 必须钉住「只读」与「本轮活动」两条。"""
+    """会话键只有 (owner, scene)：prompt 必须固定「只读」与「本轮活动」两条。"""
     prompt = executor.SCENE_PROMPTS["activity"]
 
     assert "义工活动分析" in prompt
     # 只读声明。
     assert "只读" in prompt
     assert "不得执行任何写操作" in prompt
-    # 对象锚定：本轮 reference 优先，回答开头复述活动名 + OID。
+    # 对象约束：本轮 reference 优先，回答开头复述活动名 + OID。
     assert "reference" in prompt
     assert "以本轮参考内容为准" in prompt
     assert "OID" in prompt

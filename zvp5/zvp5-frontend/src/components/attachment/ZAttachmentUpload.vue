@@ -80,7 +80,7 @@ const props = withDefaults(
     entityType?: string
     // 上传时绑定到的实体 oid；两者需同时提供才会随上传提交
     entityOid?: string
-    // 上传成功后自动入队 OCR（由调用方显式开启，默认关闭，避免偷偷消耗额度）
+    // 上传成功后自动入队 OCR（由调用方显式开启，默认关闭，避免未经提示消耗额度）
     autoOcr?: boolean
   }>(),
   {
@@ -334,7 +334,7 @@ async function loadStored(oid: string) {
     target.url = url
     target.meta = meta
     target.status = 'done'
-    // 上一次识别还没跑完（对话框关过、或别人发起的）：接上轮询，
+    // 上一次识别还没完成（对话框关过、或他人发起的）：继续轮询，
     // 不让状态永远停在「识别中」。
     const metaOcrStatus = meta?.ocr_status
     if (canOcr.value && (metaOcrStatus === 'pending' || metaOcrStatus === 'processing')) {
@@ -343,7 +343,7 @@ async function loadStored(oid: string) {
     }
   } catch (err) {
     const http = (err as { response?: { status?: number } }).response?.status
-    // 404/410：存量附件已不存在或已软删，静默移除，不污染父级
+    // 404/410：存量附件已不存在或已软删，静默移除，不影响父级状态
     if (http === 404 || http === 410) {
       dropStoredItem(oid)
       return

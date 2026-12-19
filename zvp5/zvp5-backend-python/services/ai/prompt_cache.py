@@ -12,15 +12,15 @@
   它属于「未知字段」，严格校验请求体的实现直接 400。因此它挂在独立的白名单
   （``prompt_cache_breakpoint_hosts``）后面、且默认是空集——explicit 默认关。
 
-为什么 key 用**稳定前缀指纹**而不是每次随机：
+为什么 key 用**稳定前缀哈希**而不是每次随机：
 
-    随机 key 每次都不同 → 上游的路由亲和每次都被打散 → 缓存永远不命中，还多花
-    一个字段的带宽。反过来，指纹只覆盖「稳定前缀」（model + tools + 开头连续的
-    system/developer 消息），多轮对话的尾部变化不进指纹：同一段会话在轮次推进时
+    随机 key 每次不同 → 上游的路由亲和每次被打散 → 缓存永远不会命中，还多消耗
+    一个字段的带宽。相反，哈希只覆盖「稳定前缀」（model + tools + 开头连续的
+    system/developer 消息），多轮对话的尾部变化不进入哈希：同一段会话在轮次推进时
     仍然映射到同一个 key，命中率才成立。
 
-为什么按 host 而不是按 provider 名判断：与 ``providers.wants_stream_usage`` 同
-一个理由——网关里的 provider 名是运维起的标签，与上游真实实现没有绑定关系
+为什么按 host 而非 provider 名判断：与 ``providers.wants_stream_usage`` 相同
+——网关中的 provider 名是运维设定的标签，与上游真实实现没有绑定关系
 （``ai_credentials.kind`` 只有一个 ``openai_compat``）。
 
 本模块只产出「发给上游的 body」与「用于审计的 cache_key」，不落库：NULL 的语义
@@ -46,7 +46,7 @@ KEY_MAX_LEN = 64
 # 参与「稳定前缀」的角色。``developer`` 是 OpenAI 给 ``system`` 的新名字。
 _SYSTEM_ROLES = ("system", "developer")
 
-# 指纹长度：16 个 hex 字符（64 bit）。碰撞概率对「同机房内区分路由」足够，又给
+# 哈希长度：16 个 hex 字符（64 bit）。碰撞概率对「同机房内区分路由」足够，又给
 # ``prefix:`` 留出足够空间（默认前缀 3 字符 + 冒号 + 16 = 20 << 64）。
 _FINGERPRINT_LEN = 16
 
@@ -69,16 +69,16 @@ def host_of(entry: dict) -> str:
 
 
 def prefix_fingerprint(payload: dict) -> str:
-    """稳定前缀的指纹（16 位 hex）；没有任何稳定成分时返回空串。
+    """稳定前缀的哈希（16 位 hex）；没有任何稳定成分时返回空串。
 
     参与计算的只有三样：``model``、``tools``（存在即整段参与）、以及 ``messages``
     里**从 index 0 开始连续**的 ``system`` / ``developer`` 消息。第一条非系统消息
-    之后的内容一律不看：那里是多轮的尾部（用户改一个字就变），拿它算 key 等于
-    每次换一个路由。
+    之后的内容一律不看：那里是多轮的尾部（用户改一个字就变），用它计算 key 会
+    导致每次路由不同。
 
     规范化用 ``json.dumps(sort_keys=True)``：dict 的键序是 Python 的实现细节，
     不同构造路径写出同一个字典时键序可能不同，但语义相同——不排序就会出现「同一
-    前缀两个 key」，白白丢掉亲和。
+    前缀两个 key」，失去路由亲和性。
     """
     if not isinstance(payload, dict):
         return ""
@@ -97,7 +97,7 @@ def prefix_fingerprint(payload: dict) -> str:
         components["messages"] = leading
 
     if len(components) == 1:
-        # 只有空的 model：连「这段请求长什么样」都没法描述。
+        # 只有空的 model：无法描述请求特征。
         return ""
 
     try:
@@ -116,8 +116,8 @@ def prefix_fingerprint(payload: dict) -> str:
 def request_body(payload: Any, entry: Any) -> tuple[Any, str | None]:
     """``(发给上游的 body, 审计用的 cache_key)``。
 
-    ``payload`` 原样不动：调用方还要用它算估算字符数、记审计。所有变更都在浅拷贝
-    上做，只有真要改的那一层（``messages`` 列表 / 其中的 message）才再拷一次。
+    ``payload`` 保持不变：调用方还要用它计算估算字符数、记录审计。所有变更都在浅拷贝
+    上进行，仅在确实需要修改时才复制对应层级（``messages`` 列表 / 其中的 message）。
 
     第二项只在「确实往 body 里放了 key」或「客户端自带 key」时非空；其余情况是
     ``None``，落库后就是 NULL（= 这次没参与缓存路由），不要用空串代替。
@@ -130,8 +130,8 @@ def request_body(payload: Any, entry: Any) -> tuple[Any, str | None]:
         return payload, None
 
     host = host_of(entry)
-    # 惰性拷贝：什么都没注入时直接把原 payload 传回去，省一次无意义的 dict 复制
-    # （大 payload 的浅拷贝不贵，但「返回值恒等入参」让调用方更容易断言）。
+    # 惰性拷贝：未注入任何字段时直接返回原 payload，省去一次无意义的 dict 复制
+    # （大 payload 的浅拷贝开销不大，但保持返回值与入参同一对象便于调用方断言）。
     body: Any = payload
     cache_key: str | None = None
 
@@ -139,7 +139,7 @@ def request_body(payload: Any, entry: Any) -> tuple[Any, str | None]:
         existing = payload.get("prompt_cache_key")
         if isinstance(existing, str) and existing.strip():
             # 客户端自己算的 key（例如它想让多个会话共享缓存）：原样保留，不覆盖。
-            # 审计只存截断后的值，超长部分是客户端的问题，不该撑爆审计列。
+            # 审计只存截断后的值，超长部分是客户端的问题，不应超出审计列宽。
             cache_key = existing.strip()[:KEY_MAX_LEN]
         else:
             fingerprint = prefix_fingerprint(payload)
@@ -149,7 +149,7 @@ def request_body(payload: Any, entry: Any) -> tuple[Any, str | None]:
                 body = dict(payload)
                 body["prompt_cache_key"] = key
                 cache_key = key
-            # 指纹为空（例如只有一条 user 消息）：不注入。凭空的随机 key 只会
+            # 哈希为空（例如只有一条 user 消息）：不注入。随机生成的 key 只会
             # 打散路由亲和，比不传更糟。
 
     if mode == "explicit" and _allowed(host, ai_config.prompt_cache_breakpoint_hosts()):
@@ -213,8 +213,8 @@ def _inject_system_breakpoint(body: dict) -> bool:
 
     if isinstance(content, str):
         if not content:
-            # 空串不换：``[{"type":"text","text":""}]`` 会被要求「text 非空」的实现
-            # 拒绝，而空系统消息本来也没有可缓存的内容。
+            # 空串不转换：``[{"type":"text","text":""}]`` 会被要求「text 非空」的实现
+            # 拒绝，而空系统消息本身也没有可缓存的内容。
             return False
         new_content: Any = [
             {"type": "text", "text": content, "cache_control": _ephemeral()}
@@ -226,8 +226,8 @@ def _inject_system_breakpoint(body: dict) -> bool:
             or last.get("type") != "text"
             or "cache_control" in last
         ):
-            # 只认「最后一块是 text 且还没标记」：多模态块（image 等）不是断点的
-            # 合法落点，已有 cache_control 说明调用方比我们更清楚该断在哪。
+            # 只处理「最后一块是 text 且尚未标记」：多模态块（image 等）不能作为断点位置，
+            # 已有 cache_control 说明调用方已明确指定断点位置。
             return False
         new_content = list(content)
         patched = dict(last)

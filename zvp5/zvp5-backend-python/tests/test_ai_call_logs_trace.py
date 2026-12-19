@@ -1,6 +1,6 @@
 """AI_CALL_LOGS 的可审计粒度：token 列、attempt_no、purpose、拒绝流水、统计。
 
-这一层钉的是「一行流水能不能独立回答四个问题」：**谁花了多少**（token / units
+这一层固定的是「一行流水能否独立回答四个问题」：**谁花了多少**（token / units
 是否同源）、**第几次尝试**（多 provider 重试 / 多引擎回退）、**哪个场景在用**
 （purpose）、**被拒的算不算**（拒绝路径也要落行）。
 
@@ -383,7 +383,7 @@ def test_scene_header_is_normalised_to_fit_the_column(
 
 
 # ---------------------------------------------------------------------------
-# 拒绝路径：每一道闸门都留一行 rejected
+# 拒绝路径：每个校验点都留一行 rejected
 # ---------------------------------------------------------------------------
 
 
@@ -561,7 +561,7 @@ def test_stream_purpose_is_recorded(
 
 
 def test_stream_request_body_is_left_alone_for_unknown_hosts() -> None:
-    """非白名单 host：请求体逐字节不变（宁缺勿坏）。"""
+    """非白名单 host：请求体逐字节不变（宁可缺失，不可返回错误数据）。"""
     body = providers.stream_request_body(
         {"model": "m", "stream": True}, _entry()
     )

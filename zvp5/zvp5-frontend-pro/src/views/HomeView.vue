@@ -76,7 +76,7 @@ const suspiciousLogs = ref<Awaited<ReturnType<typeof fetchSuspiciousLogs>>>([])
 const workErrors = ref({ pending: '', agent: '', logs: '' })
 const groupName = ref('')
 
-// 首帧即确定登录状态，避免先闪骨架再跳到「需要登录」。
+// 首帧即确定登录状态，避免先显示加载占位再跳转到「需要登录」。
 const initiallySignedIn = isLoggedIn()
 
 const loading = ref(initiallySignedIn)
@@ -472,7 +472,7 @@ function playRefreshAnimation(): Promise<void> {
       )
     })
 
-    // 进度条从 0 生长到新比例。用 transform 而不是 width，避免刷新时触发布局。
+    // 进度条从 0 过渡到新比例。用 transform 而不是 width，避免刷新时触发布局。
     panel.querySelectorAll<HTMLElement>('.hour-category__fill').forEach((el, index) => {
       const target = (widths[index] ?? 0) / 100
       animations.push(
@@ -1766,7 +1766,7 @@ onUnmounted(() => {
   width: 100%;
   border-radius: var(--radius-pill);
   transform-origin: left center;
-  /* 比例由 :style 以 scaleX 绑定，刷新时用 WAAPI 从 0 生长，不触发布局。 */
+  /* 比例由 :style 以 scaleX 绑定，刷新时用 WAAPI 从 0 过渡，不触发布局。 */
 }
 
 .hour-category__fill--green {

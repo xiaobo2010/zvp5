@@ -1,19 +1,19 @@
 """崩溃自愈：自动来源的陈旧维护态（设计 §6.4）。
 
-场景：清理编排把全站切进维护态（``updated_by='auto:retention'``）之后进程崩了
+场景：清理编排把全站切进维护态（``updated_by='auto:retention'``）之后进程异常退出
 —— ``finally`` 没机会执行，SQLite 里留下 ``enabled=1``。重启后进程内探针必然
 为 ``False``，这一行必须被判为**未维护**并惰性清除，否则全站永久 503。
 
-钉子（验收要求）：
+固定要求（验收要求）：
 1. ``enabled=1`` + ``updated_by='auto:retention'`` + 探针 ``False`` ⇒
    ``is_enabled()`` 为 ``False``，行被清除（``enabled=0``），``maintenance_events``
    里多一条自愈审计 —— 且**只写一次**（并发/多请求下也只有一条）。
 2. 反例：人工维护（``updated_by`` 是管理员 oid）**永不**自愈。
-3. 反例：清理仍在跑（探针 ``True``）**不**自愈。
+3. 反例：清理仍在执行（探针 ``True``）**不**自愈。
 4. 探针未注册 / 探针抛异常 ⇒ 无法判定 ⇒ **保守地不自愈**。
 
 全部离线：状态库用 ``ZVP5_SYSTEM_DB`` 隔离到 ``tmp_path``，不连业务库、不发
-HTTP。跑法：``.venv/bin/python -m pytest tests/test_maintenance_auto_heal.py -q``
+HTTP。运行方式：``.venv/bin/python -m pytest tests/test_maintenance_auto_heal.py -q``
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def _state_row(path: Path) -> tuple:
 
 
 def _enable_auto() -> None:
-    """模拟「清理编排刚把全站切进维护态，然后进程崩了」。"""
+    """模拟「清理编排刚把全站切进维护态，然后进程异常退出」。"""
     system_state.set_state(True, REASON, ANNOUNCEMENT, AUTO_ACTOR)
     system_state.invalidate_cache()
 
@@ -176,7 +176,7 @@ def test_stale_cached_true_is_lost_after_the_ttl(state_db, probe, monkeypatch):
     _enable_auto()
     assert system_state.is_enabled() is True  # 预热缓存（此刻探针为 True）
 
-    probe["live"] = False  # 进程崩了（本进程仍是同一个进程，探针翻脸）
+    probe["live"] = False  # 进程退出（本进程仍是同一个进程，探针返回 False）
     assert system_state.is_enabled() is True  # 缓存未过期 —— 已知窗口
 
     system_state.invalidate_cache()
@@ -190,7 +190,7 @@ def test_stale_cached_true_is_lost_after_the_ttl(state_db, probe, monkeypatch):
 
 
 def test_manual_maintenance_is_never_healed(state_db, probe):
-    probe["live"] = False  # 探针说「没有清理在跑」
+    probe["live"] = False  # 探针表示「没有清理在执行」
     system_state.set_state(True, "升级数据库", None, ADMIN_OID)
     system_state.invalidate_cache()
 
@@ -229,7 +229,7 @@ def test_live_auto_source_is_not_healed(state_db, probe):
 
 
 def test_running_cleanup_then_restart_is_healed_once_it_is_gone(state_db, probe):
-    """同一进程内：清理在跑（True）不自愈；探针翻 False（进程没了）后自愈。"""
+    """同一进程内：清理正在执行（True）不自愈；探针变为 False（进程没了）后自愈。"""
     probe["live"] = True
     _enable_auto()
     assert system_state.is_enabled() is True
@@ -255,7 +255,7 @@ def test_unregistered_probe_never_heals(state_db):
 
 
 def test_failing_probe_is_treated_as_unknown(state_db, probe):
-    """探针坏了不能把准入路径带崩，也不能误清维护态。"""
+    """探针故障不能导致准入路径崩溃，也不能误清维护态。"""
 
     def _boom() -> bool:
         raise RuntimeError("probe down")

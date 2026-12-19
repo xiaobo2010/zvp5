@@ -1,14 +1,14 @@
-"""路由、熔断与全局并发闸门（纯内存状态 + Redis 共享状态两条路径）。
+"""路由、熔断与全局并发限制（纯内存状态 + Redis 共享状态两条路径）。
 
 三个契约：
 
 * ``candidates`` 只按目录顺序过滤冷却项，**不重排**——目录顺序就是「个人 > 共享 >
-  服务端」的优先级，重排等于让平台 key 抢走管理员的 personal key。
+  服务端」的优先级，重排等于让平台 key 优先于管理员的 personal key。
 * 熔断键是 ``entry["key"]``（``scope:oid``），不是 provider 名：同名项在两层同时
   存在时，用名字做键会让一层的失败把另一层也熔掉。
 * ``slot()`` 满员时快速失败成 ``AI_BUSY``/429，而不是把请求堆在事件循环里等。
 
-熔断状态有两条路径：配了 Redis 走共享 KV（多 worker 一份真相），未配置或原语
+熔断状态有两条路径：配了 Redis 走共享 KV（多 worker 共享同一状态），未配置或原语
 失败时回退进程内 dict。默认没有 Redis，所以用例默认覆盖回退路径。
 
 时钟用 ``routing._now`` 的替身推进，不用 ``sleep``（只影响进程内路径）。
@@ -45,8 +45,8 @@ GAMMA = _entry("gamma", "c" * 24, scope="server")
 def _fresh_state():
     """每个用例从空的熔断表与未缓存的信号量开始。
 
-    信号量会绑定创建它的 event loop；跨用例复用会炸在「bound to a different
-    event loop」上，所以这里直接把它丢掉（它只是缓存，重建无副作用）。
+    信号量会绑定创建它的 event loop；跨用例复用会在「bound to a different
+    event loop」上抛错，所以这里直接把它丢弃（它只是缓存，重建无副作用）。
     """
     routing.reset_state()
     routing._semaphore = None
@@ -274,14 +274,14 @@ def test_cooldown_falls_back_when_redis_fails(clock, fake_redis):
 
 
 # ---------------------------------------------------------------------------
-# 并发闸门
+# 并发限制
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_slot_fails_fast_when_saturated(monkeypatch):
     monkeypatch.setattr(ai_config, "max_concurrency", lambda: 1)
-    # 别让用例真的等 2 秒：闸门的超时是模块级常量，替换即可。
+    # 别让用例真的等 2 秒：并发限制的超时是模块级常量，替换即可。
     monkeypatch.setattr(routing, "SLOT_TIMEOUT_SECONDS", 0.01)
 
     async with routing.slot():

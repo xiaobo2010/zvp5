@@ -104,10 +104,6 @@ export function isLowPerfDevice(env?: PerfEnv): boolean {
   )
 }
 
-function hasLowGpu(doc: Document): boolean {
-  return doc.documentElement?.hasAttribute(LOW_GPU_ATTR) ?? false
-}
-
 /**
  * 按当前环境给 `<html>` 设置/移除 `data-low-gpu`。
  * 由 main.ts 在 `app.mount` 之前调用；任何 API 缺失都静默跳过，绝不阻断启动。
@@ -195,10 +191,4 @@ export function installPageVisibilityFlag(doc?: Document): () => void {
   sync()
 
   return cleanup
-}
-
-/** 供样式/调试使用：当前文档是否已处于低 GPU 档。 */
-export function isLowGpuActive(doc?: Document): boolean {
-  const docRef = doc ?? (typeof document !== 'undefined' ? document : undefined)
-  return docRef ? hasLowGpu(docRef) : false
 }

@@ -18,7 +18,7 @@
   靠又一次迁移回滚。运维数据的正确归属是「运维脚本 + 管理端 editable 的表」。
 * 换算口径：``rate = round(score / 56.16, 4)``，基准是 ``THUDM/GLM-Z1-9B-0414``
   （56.16 分 → 1.0000）。基准行的倍率**硬编码**为 1.0000，启动时校验（表里那行
-  被改坏就退出 2，而不是悄悄把全表价格平移）。
+  被改坏就退出 2，而不是静默平移全表价格）。
 * 没有智力分的任务型模型（翻译 / 识图 / OCR）按 1.0 占位，``notes`` 记
   ``task-priced: <计价单位>``——它们的真实成本不是 per-token，用 1.0 表示「本脚本
   不替它定价」，而 notes 把「该按什么计价」留给运营读。
@@ -28,13 +28,13 @@
 
 * 行不存在 → ``create``（rate / enabled=1 / notes / 渠道名）；
 * 行存在且 notes 是**本脚本写的标记**（``seed:ai-models`` / ``task-priced:``）→
-  只在 ``rate = 1`` 时补上算出来的倍率（首次落地 / 上次半途中断）；
+  只在 ``rate = 1`` 时补上算出来的倍率（首次写入 / 上次中途中断）；
 * 行存在但不是脚本写的（notes 空或管理员手写）→ 默认 ``skip``：管理员把倍率设成
   1.0 是**决定**，不是漏配；
 * ``provider`` 只在为空时补（来自「唯一一个配了它的凭据名」），``display_name``
   一律不动。
 
-**--dry-run**：默认行为就是 dry-run？不是——不带任何开关会真写；``--dry-run``
+**--dry-run**：默认行为不是 dry-run——不带任何开关会实际写入；``--dry-run``
 只演算并打印计划，一行不写库、不调 ``invalidate``。
 
 **--force-rate**：把内嵌表里的倍率**强制**写回所有已存在的行（含管理员手改过的
@@ -90,7 +90,7 @@ BASE_RATE = 1.0
 RATE_DIGITS = 4
 
 #: 路由层的倍率上限（``routers/ai_models_router.RATE_MAX``）。这里再挡一次：
-#: 脚本直接调服务层，绕过路由校验时需要一道同口径的闸。
+#: 脚本直接调服务层，绕过路由校验时需要一道同口径的校验。
 RATE_MAX = 1000.0
 
 #: 内置表写进 ``notes`` 的前缀：**幂等判定的唯一依据**。改这个前缀 = 下一次跑
@@ -147,8 +147,8 @@ class SeedError(Exception):
 def rate_from_score(score: object) -> float:
     """智力分 → 倍率：``round(score / 56.16, 4)``，非法分直接失败。
 
-    非法输入**不**兜回 1.0：兜底会让一行填错的分数变成「按基准价计费」，账上看
-    不出来。宁可退出 2 让人修表。
+    非法输入**不**回退到 1.0：隐式回退会让一行填错的分数变成「按基准价计费」，账面上看
+    不出来。宁可退出 2 让人修复数据表。
     """
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         raise SeedError(f"分数必须是数字: {score!r}")
@@ -206,10 +206,6 @@ class Target:
     score: float | None
     billing: str
     notes: str | None
-
-    @property
-    def is_priced(self) -> bool:
-        return self.score is not None or self.notes is not None
 
 
 def target_for(model: str) -> Target | None:
@@ -284,7 +280,7 @@ def _model_ids(value: object) -> list[str]:
     """
     try:
         return credentials.model_ids(value)
-    except Exception:  # noqa: BLE001 - 脏数据不该让整个脚本停下
+    except Exception:  # noqa: BLE001 - 非法数据不该让整个脚本停止
         return []
 
 
@@ -342,10 +338,10 @@ def plan_row(
     判定顺序与 docstring 里的幂等规则一一对应：
 
     * 没有定价知识（不在内置表里）→ ``skip``，理由 ``no-price``。**不**建一行
-      rate=1.0：稀疏覆盖层里「有行 = 有人表过态」，凭空造行只会让管理页多出一堆
+      rate=1.0：稀疏覆盖层里「有行 = 有人明确设置过」，无依据地创建行只会让管理页多出一堆
       没有依据的 1.0；
     * 没有现状行 → ``create``；
-    * 有现状行 → 只补空值 / 只补脚本自己留下的坑，其余 ``skip``。
+    * 有现状行 → 只补空值 / 只补脚本自己留下的缺项，其余 ``skip``。
     """
     model = (target.model if target is not None else "")
     if target is None:
@@ -395,7 +391,7 @@ def plan_row(
                 changes["notes"] = target.notes
                 reasons.append("notes:refresh")
     elif current_rate == model_rates.DEFAULT_RATE and seed_owned:
-        # 上次跑到一半 / 首次落地时 rate 还是占位值：补齐。管理员手改成 1.0 的行
+        # 上次执行到一半 / 首次写入时 rate 还是占位值：补齐。管理员手动改成 1.0 的行
         # 不是 seed 标记，走不到这里。
         if target.rate != current_rate:
             changes["rate"] = target.rate

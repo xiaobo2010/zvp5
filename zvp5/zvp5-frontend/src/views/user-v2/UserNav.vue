@@ -26,7 +26,7 @@ import { useI18n } from 'vue-i18n'
 import { pad, getTabletType } from '@/plugins/ua'
 import { prefetchRoute, prefetchRoutesWhenIdle } from '@/utils/routePrefetch'
 import ZUserAvatar from '@/components/user/ZUserAvatar.vue'
-// 直接引模块而非 @/views barrel：barrel 会把整包用户视图拖进导航 chunk。
+// 直接引模块而非 @/views barrel：barrel 会把整包用户视图打进导航 chunk。
 import { modifyPasswordDialogs } from '@/views/user/modifyPasswordDialogs'
 
 const user = useUserStore()
@@ -39,7 +39,7 @@ const { t, locale } = useI18n({
 
 /* 高亮的唯一真源是 route.path（不含 query/hash）：judge 内部用 startsWith 比较，
    之前传 fullPath 时 `/user?tab=1`、`/me#section` 这类地址会判不中，高亮整项丢失。
-   这里只保留一个「点击后、路由尚未落地」窗口期的乐观值，路由一变立刻让位给真实路径。 */
+   这里只保留一个「点击后、路由尚未完成跳转」窗口期的乐观值，路由一变立刻让位给真实路径。 */
 const optimisticPath = ref<string | null>(null)
 const highlightPath = computed(() => optimisticPath.value ?? route.path)
 
@@ -143,15 +143,15 @@ function routeTo(page: string) {
 }
 
 /* ---- 弹性滑动指示器：显式弹簧动画（WAAPI），不依赖 CSS transition ----
-   高亮真源仍是 route.path（乐观路径只补「点击后、路由尚未落地」的窗口期），
-   这里只负责把药丸量到激活项上并播放一段弹簧。
+   高亮真源仍是 route.path（乐观路径只补「点击后、路由尚未完成跳转」的窗口期），
+   这里只负责把指示器定位到激活项上并播放一段弹簧动画。
 
    为什么不用 CSS transition：实测切到 /me 时，页面挂载过程中的样式重算会把在途的
    transform transition 直接取消（transitioncancel + 瞬间落到终点），表现正是
    「第一次有动画、之后再点没有」。改为每次高亮变化都显式读当前渲染位移、新建一个
    Web Animation：动画实例独立于样式重算，只有下一次切换才会主动取消它，任何导航项
    都能稳定播放。时长/曲线仍取 --yg-dur-page / --yg-ease-spring，减少动效时不播放。
-   首帧、字体就绪与尺寸校正走 instant：取消动画并直接写入位置，避免药丸从 (0,0) 飞入。 */
+   首帧、字体就绪与尺寸校正走 instant：取消动画并直接写入位置，避免指示器从 (0,0) 滑入。 */
 const itemsRef = ref<HTMLElement>()
 const pillRef = ref<HTMLElement>()
 const indicator = ref({ x: 0, y: 0, w: 0, h: 0, visible: false })
@@ -213,7 +213,7 @@ function playIndicator(target: { x: number; y: number }) {
   if (Math.abs(from.x - target.x) < 0.5 && Math.abs(from.y - target.y) < 0.5) return
 
   stopIndicatorAnimation()
-  /* 先以左端为锚点收缩，再弹到目标项；目标项同时由 CSS 向外突出并带阴影。 */
+  /* 先以左端为基准收缩，再移动到目标项；目标项同时由 CSS 向外突出并带阴影。 */
   const midX = from.x + (target.x - from.x) * 0.34
   const midY = from.y + (target.y - from.y) * 0.34
   const animation = pill.animate(
@@ -313,7 +313,7 @@ function updateIndicator(instant = false) {
 }
 
 /* 尺寸/位置始终由这里输出；动画只覆写 transform 的中间帧，终点与行内样式一致，
-   高亮类挂到哪一项，药丸就落在哪一项。 */
+   高亮类挂到哪一项，指示器就移到哪一项。 */
 const indicatorStyle = computed(() => ({
   width: indicator.value.w + 'px',
   height: indicator.value.h + 'px',
@@ -336,7 +336,7 @@ onMounted(() => {
   if (itemsRef.value) resizeObserver.observe(itemsRef.value)
   window.addEventListener('resize', onResize)
 
-  /* 首帧兜底：mounted 后连续两帧时字体、Vite 异步注入的 yg-glass-nav.css、ElIcon
+  /* 首帧校正：mounted 后连续两帧时字体、Vite 异步注入的 yg-glass-nav.css、ElIcon
      里的 svg 都可能还没参与布局，offset* 会读到 0，小圈就贴在左上角。这里连续两帧、
      以及字体就绪后再各校一次（字体变化会改变图标/项宽，位置会整体平移）。 */
   rafHandles = [
@@ -356,11 +356,11 @@ onMounted(() => {
 /* 平板导航体验：可见导航项的路由 chunk 在空闲时预取，悬停/触摸按下时
    （pointerenter，见模板）立即补一发。用 watch 而非 mounted 一次性快照：
    position 是登录后由 App.vue refreshUser() 异步拉回来的，首帧快照会漏掉
-   管理/服务器/AI 项，position 落地后 visibleNavs 重算会再次触发预取；
+   管理/服务器/AI 项，position 加载完成后 visibleNavs 重算会再次触发预取；
    utils/routePrefetch 内部 Set 幂等，重复触发零成本。
    idle 只预取普通用户高频轻页（首页/活动/我的/通知）——管理/服务器/AI/登记
    是重 chunk（ManageHome/AIHome/VolunteerRegister 合计 ~400KB），登录后
-   2 秒内全部拉下会与首屏抢带宽；它们的导航项保留 pointerenter 即时预取。 */
+   2 秒内全部加载会与首屏争用带宽；它们的导航项保留 pointerenter 即时预取。 */
 const stopNavPrefetch = watch(
   () =>
     visibleNavs.value
@@ -398,7 +398,7 @@ const navSignature = computed(() =>
 
 watch(
   /* flush: 'post' 保证回调跑在 DOM 已经切到新高亮项之后：弹簧的起点取自元素当前
-     的 computed 位移（含正在播放的中间态），因此不需要在 pre 时机抢读旧 .is-active。
+     的 computed 位移（含正在播放的中间态），因此不需要在 pre 时机提前读取旧 .is-active。
      依赖里补上「内容签名」而非 length，长度不变但换了项（如 admin 的活动↔创建）
      同样要重算；user.position 变化会改变 show，进而补齐/移除导航项。 */
   [highlightPath, verticalMode, navSignature, () => user.position.join('|')],
@@ -406,7 +406,7 @@ watch(
   { flush: 'post' }
 )
 
-/* ---- 深浅色切换：图标旋转一圈 + View Transitions 整屏丝滑过渡 ---- */
+/* ---- 深浅色切换：图标旋转一圈 + View Transitions 整屏平滑过渡 ---- */
 const spinning = ref(false)
 let spinTimer = 0
 
@@ -414,7 +414,7 @@ function reduceMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 }
 
-/** 与 --yg-dur-page 同源；读不到令牌就返回 0（宁可少拦一次点击，也不能把开关锁死） */
+/** 与 --yg-dur-page 同源；读不到令牌就返回 0（宁可少拦一次点击，也不能让开关无法操作） */
 function themeSpinMs() {
   const raw = getComputedStyle(document.documentElement).getPropertyValue('--yg-dur-page').trim()
   const value = Number.parseFloat(raw)
@@ -424,7 +424,7 @@ function themeSpinMs() {
   return 0
 }
 
-/** 解锁旋转态：animationend、快照过渡结束、令牌兜底三路都汇到这里，重复调用无副作用 */
+/** 解锁旋转态：animationend、快照过渡结束、令牌定时三路都汇到这里，重复调用无副作用 */
 function endThemeSpin() {
   window.clearTimeout(spinTimer)
   spinTimer = 0
@@ -438,7 +438,7 @@ function toggleDark() {
   }
 
   /* 减少动效：base.css 把 animation-duration 压到 0.01ms，animationend 不再保证派发，
-     此时挂上 spinning 会等不到解锁、把主题开关永久锁死。这里干脆不挂旋转态，直接
+     此时挂上 spinning 会等不到解锁、让主题开关永久无法操作。这里不挂旋转态，直接
      换肤（整屏快照过渡已由 yg-glass-nav.css 的 reduce 块降级为瞬时）。 */
   if (reduceMotion()) {
     apply()
@@ -452,7 +452,7 @@ function toggleDark() {
   } else {
     apply()
   }
-  /* 兜底：动画事件可能被系统策略吞掉，这里按同一令牌时长无条件解锁 */
+  /* 最后保障：动画事件可能被系统策略忽略，这里按同一令牌时长无条件解锁 */
   spinTimer = window.setTimeout(endThemeSpin, themeSpinMs())
 }
 
@@ -473,7 +473,7 @@ function handleNavClick(path: string) {
 }
 
 /* ---- 账号菜单：旧顶栏被移除后，账号入口迁到导航末尾 ---- */
-/* 竖屏是底部药丸，菜单向上弹；横屏是左侧玻璃栏，菜单向右弹。 */
+/* 竖屏是底部悬浮导航，菜单向上弹出；横屏是左侧玻璃栏，菜单向右弹出。 */
 const accountMenuOpen = ref(false)
 /* 固定引用：内联字面量会让每次 patch 都触发 popper 重新定位。 */
 const accountPopperOptions = {

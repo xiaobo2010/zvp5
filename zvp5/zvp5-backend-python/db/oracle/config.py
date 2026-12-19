@@ -75,11 +75,6 @@ def load_config(active: Optional[str] = None) -> OracleConfig:
     )
 
 
-def get_config() -> OracleConfig:
-    """Alias for :func:`load_config` using the active instance."""
-    return load_config()
-
-
 def build_async_url(config: Optional[OracleConfig] = None) -> str:
     """Build the SQLAlchemy async URL for python-oracledb.
 

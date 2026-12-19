@@ -1,7 +1,7 @@
 """shield 中间件的 418 路径不再等待审计写库。
 
 外部爬虫 / 探针能把这个分支变成 DB 写放大：原先 ``await insert_log()`` 之后
-才回 418。这里钉住：
+才回 418。这里固定：
 
 * 418 立即返回（审计再慢也不拖响应）；
 * 审计失败只记 ``logger.warning``，不影响响应，也不往 stdout 打 print；
@@ -65,7 +65,7 @@ def test_418_is_returned_without_waiting_for_the_audit_write(monkeypatch):
 
 def test_audit_failure_does_not_change_the_418(monkeypatch):
     monkeypatch.setattr(main, "ZVMSLog", _FailingLog)
-    # 本用例钉的是盾牌 418；诱饵默认开启，先把扫描器分支关掉。
+    # 本用例固定 shield 418；诱饵默认开启，先关闭扫描器分支。
     monkeypatch.setattr(scanner_decoy, "_enabled", lambda: False)
 
     client = TestClient(main.app)

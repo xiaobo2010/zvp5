@@ -84,7 +84,7 @@ async def is_unlocked(user_oid: str, now: float | None = None) -> bool:
     if state.redis_configured():
         if await state.kv_get(f"{_OK_KEY}{oid}") is not None:
             return True
-        # 未命中：可能真的没解锁，也可能 Redis 刚降级。继续用进程内状态兜底 ——
+        # 未命中：可能确实未解锁，也可能 Redis 刚降级。继续使用进程内状态作为后备 ——
         # 那里只会有本进程自己写过的窗口，方向保守。
     return _local_is_unlocked(oid, now)
 
@@ -141,7 +141,7 @@ async def record_unlock_failure(user_oid: str, now: float | None = None) -> bool
     """记一次解锁失败；返回「本次之后是否已锁定」。
 
     Redis 可用时计数走 ``kv_incr``（每次自增都重设 TTL：持续尝试会一直留在
-    计数窗口里，而不是攒够 5 次后永久锁死）；不可用时回退到进程内计数。
+    计数窗口里，而不是累计 5 次后永久锁定）；不可用时回退到进程内计数。
     """
     oid = str(user_oid)
     lock_seconds = unlock_lock_seconds()

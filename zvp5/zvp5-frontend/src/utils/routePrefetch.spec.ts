@@ -4,7 +4,7 @@ import { defineComponent } from 'vue'
 
 import { prefetchRoute, prefetchRoutesWhenIdle, warmupFonts } from './routePrefetch'
 
-/* prefetchedPaths 是模块级 Set（保证运行时幂等），测试间会互相串味：
+/* prefetchedPaths 是模块级 Set（保证运行时幂等），测试间会互相影响：
    给每个用例一个独立的路由命名空间，互不重叠。 */
 let seq = 0
 
@@ -22,8 +22,8 @@ function makeRouter() {
   return { router, factory, root }
 }
 
-/* 某个用例失败后也要把 fake timers / stub 全局恢复，避免污染后续用例
-   （真实翻过车：断言抛错导致 useRealTimers 未执行，下一个用例的
+/* 某个用例失败后也要把 fake timers / stub 全局恢复，避免影响后续用例
+   （实际曾出现问题：断言抛错导致 useRealTimers 未执行，下一个用例的
    setTimeout 永远不触发，整组超时）。 */
 afterEach(() => {
   vi.useRealTimers()
@@ -135,7 +135,7 @@ describe('warmupFonts 字体预热', () => {
     ).not.toThrow()
     expect(load).toHaveBeenCalledTimes(2)
 
-    // 走一个微任务节拍，确认 rejection 被吞掉而不是 unhandled
+    // 走一个微任务节拍，确认 rejection 已被捕获处理而不是 unhandled
     await Promise.resolve().then(() => {})
 
     if (originalDescriptor) Object.defineProperty(document, 'fonts', originalDescriptor)

@@ -119,7 +119,7 @@ def _decode(token: str, key: bytes) -> str:
 
 
 def encrypt_secret(plaintext: str) -> str:
-    """随机 nonce + 密文 + tag 打包成一段 urlsafe base64，便于塞进 VARCHAR2。"""
+    """随机 nonce + 密文 + tag 打包成一段 urlsafe base64，便于存入 VARCHAR2。"""
     if not isinstance(plaintext, str):
         raise TypeError("plaintext must be str")
     cipher = AES.new(_key(), AES.MODE_GCM, nonce=os.urandom(_NONCE_BYTES))

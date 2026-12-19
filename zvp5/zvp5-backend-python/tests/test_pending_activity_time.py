@@ -1,6 +1,6 @@
 """「审核中活动」在后端口径里必须整体不可见：明细、描述、时长缓存三条路径。
 
-钉住两件事：
+固定两件事：
 
 1. ``util/statement.build_statement_data`` 的明细行与 ``generate_description``
    只在**活动 effective 且成员 effective** 时才算数，与
@@ -230,7 +230,7 @@ def status_state(monkeypatch):
         return list(state["members"])
 
     async def count_distinct_members(oid):
-        # 人数闸门按 DISTINCT 成员算：同一人多条 mode 行只算一个。
+        # 人数上限校验按 DISTINCT 成员计算：同一人多条 mode 行只算一个。
         return len({row["member"] for row in state["members"]})
 
     async def bulk(user_ids, date_start=None, date_end=None, allow_cache=True, session=None):

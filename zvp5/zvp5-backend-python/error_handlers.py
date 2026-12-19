@@ -1,6 +1,6 @@
-"""异常处理器：422 中文本地化、``InvalidOid`` → 400、兜底 500。
+"""异常处理器：422 中文本地化、``InvalidOid`` → 400、默认 500 处理。
 
-响应体形状/状态码/文案都是前端契约，逐字从 ``main.py`` 搬过来，不顺手改措辞。
+响应体形状/状态码/文案都是前端契约，逐字从 ``main.py`` 迁移过来，不额外改动措辞。
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _localize_validation_message(message: str) -> str:
 
 
 async def validation_exception_handler(_: Request, exc: RequestValidationError):
-    """把 Pydantic 的校验错误翻成中文整句，供前端直接显示。"""
+    """把 Pydantic 的校验错误转换为中文整句，供前端直接显示。"""
     errors = exc.errors()
     formatted_errors = []
 

@@ -133,7 +133,7 @@ async function copyValue(value: string | null | undefined) {
         </p>
       </div>
 
-      <!-- 远程命令：等宽 + 可滚动，不撑破页面 -->
+      <!-- 远程命令：等宽 + 可滚动，不溢出页面 -->
       <div v-else-if="view.kind === 'command'" class="ai-preview__code">
         <p class="ai-preview__meta">{{ t('ai.agent.previewFields.target') }}：{{ view.target }}</p>
         <pre class="ai-preview__mono">{{ view.command }}</pre>
@@ -416,7 +416,7 @@ async function copyValue(value: string | null | undefined) {
   min-width: 0;
 }
 
-/* diff：逐行着色。max-height + overflow 让长差异在卡片内滚动，不撑破页面 */
+/* diff：逐行着色。max-height + overflow 让长差异在卡片内滚动，不溢出页面 */
 .ai-preview__diff {
   display: flex;
   flex-direction: column;
@@ -613,7 +613,7 @@ async function copyValue(value: string | null | undefined) {
   font-size: var(--yg-font-size-xs);
 }
 
-/* 窄屏：预览区继续在卡内滚动，不横向撑破整页 */
+/* 窄屏：预览区继续在卡内滚动，不横向溢出整页 */
 @media (max-width: 640px) {
   .ai-preview__diff,
   .ai-preview__mono,

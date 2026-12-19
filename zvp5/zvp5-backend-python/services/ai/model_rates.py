@@ -16,9 +16,9 @@
 2. 裸模型名（``model``）精确命中——``AI_MODELS`` 的主键就是裸名；
 3. 都没有 → 默认 1.0（基准价）。
 
-读库失败**不抛**：计费不能因为一次目录查询失败把已经生成的答案丢掉。失败时
+读库失败**不抛**：计费不能因为一次目录查询失败而丢弃已经生成的答案。失败时
 沿用上一次成功的快照（没有就是空表 → 全部按 1.0），并在一个 TTL 内不再重试，
-避免每次请求都去撞一个挂掉的库。最坏后果是「60 秒内按基准价计费」，而不是
+避免每次请求都访问一个不可用的库。最坏后果是「60 秒内按基准价计费」，而不是
 「请求 500」。
 
 单 worker 前提与 :mod:`services.ai.credentials` 的目录缓存一致：多 worker 各自
@@ -53,7 +53,7 @@ def _norm(model: object) -> str:
 
 
 def _clean_rate(rate: object) -> float:
-    """坏倍率一律回 1.0（与 ``usage.af_units`` 的兜底同一口径）。"""
+    """坏倍率一律回 1.0（与 ``usage.af_units`` 的默认规则同一口径）。"""
     if isinstance(rate, bool) or not isinstance(rate, (int, float)):
         return DEFAULT_RATE
     value = float(rate)

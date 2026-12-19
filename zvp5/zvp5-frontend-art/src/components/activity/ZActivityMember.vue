@@ -133,7 +133,7 @@ async function resetMemberPassword() {
     initialPassword.value = password
     initialPasswordVisible.value = true
   } catch (error) {
-    // 取消密码框是正常中止，不提示；其余失败给兜底提示（与全局拦截器文案相同时由 grouping 去重）
+    // 取消密码框是正常中止，不提示；其余失败给默认提示（与全局拦截器文案相同时由 grouping 去重）
     if (!isTemporaryTokenCancelled(error)) {
       ElMessage({
         message: resolveErrorMessage(error, 'manage.personalPanel.resetPasswordFailed'),

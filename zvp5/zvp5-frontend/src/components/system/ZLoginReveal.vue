@@ -10,7 +10,7 @@ const props = withDefaults(
     active?: boolean
     /**
      * 预热模式：登录页空闲时先挂一个不可见实例，把样式解析、六边形底纹
-     * 的 SVG 路径和合成层创建提前付掉；不启动时间线、不读屏、不抢焦点。
+     * 的 SVG 路径和合成层创建提前完成；不启动时间线、不读屏、不抢占焦点。
      */
     prewarm?: boolean
   }>(),
@@ -59,10 +59,10 @@ function isDesktop(): boolean {
 }
 
 // 粒子只做 transform / opacity 动画。最晚结束时间 = 生成 2020ms + 延迟 80ms + 时长 650ms = 2750ms，
-// 早于 2800ms 的 done，父级卸载时不会把还在飞的粒子硬切掉。
+// 早于 2800ms 的 done，父级卸载时不会把仍在运动的粒子直接截断。
 function buildParticles(boxes: DOMRect[]): Particle[] {
   const count = isDesktop() ? PARTICLE_COUNT.desktop : PARTICLE_COUNT.mobile
-  // 颜色交给主题令牌：浅色幕布上白粒子会消失，必须由 CSS 按主题换成深色碎屑。
+  // 颜色交给主题令牌：浅色覆盖层上白粒子会消失，必须由 CSS 按主题换成深色碎屑。
   const palette = [
     'var(--reveal-particle-1)',
     'var(--reveal-particle-2)',
@@ -96,7 +96,7 @@ function buildParticles(boxes: DOMRect[]): Particle[] {
   return list
 }
 
-// 生成几何切片：从文字行切出若干矩形片段，向不同方向飞散。
+// 生成几何切片：从文字行切出若干矩形片段，向不同方向散开。
 // 最晚结束时间 = 生成 2000ms + 延迟 (5×30+60)ms + 时长 380ms = 2590ms。
 function buildSlices(boxes: DOMRect[]): Slice[] {
   const list: Slice[] = []
@@ -128,7 +128,7 @@ function buildSlices(boxes: DOMRect[]): Slice[] {
 }
 
 /**
- * 在挂载后（幕布等待期）一次性测量文字盒子并预生成碎片。
+ * 在挂载后（覆盖层等待期）一次性测量文字盒子并预生成碎片。
  *
  * 原来是在 2000ms 处现场 getBoundingClientRect() + 随机生成 32 个节点，
  * 正好和文字消散同一帧，低端平板会掉帧。现在把这一笔成本移到等待期；
@@ -198,7 +198,7 @@ const TOTAL_MS = 2800
 const REDUCED_MS = 1000
 const SLICE_SPAWN_MS = 2000
 const PARTICLE_SPAWN_MS = 2020
-// 碎片动画最晚 2750ms 结束；清理只是兜底（父级没卸载时释放节点），放在全部动画之后。
+// 碎片动画最晚 2750ms 结束；清理只是最后保障（父级未卸载时释放节点），放在全部动画之后。
 const CLEANUP_MS = TOTAL_MS + 200
 
 let doneTimer: number | undefined
@@ -241,7 +241,7 @@ onMounted(() => {
   if (props.prewarm) {
     return
   }
-  // 等待期/首帧后就把文字盒子和随机碎片算好，避免 2000ms 与文字消散抢同一帧。
+  // 等待期/首帧后就把文字盒子和随机碎片算好，避免 2000ms 与文字消散在同一帧争用。
   nextTick(() => cacheDissolve())
   if (props.active) {
     startTimeline()
@@ -294,7 +294,7 @@ onBeforeUnmount(() => {
         <div class="login-reveal__hazard login-reveal__hazard--bottom"></div>
       </div>
 
-      <!-- 幕布：带网格纹理，2400ms 后拉开 -->
+      <!-- 揭示覆盖层：带网格纹理，2400ms 后展开 -->
       <div class="login-reveal__panel login-reveal__panel--top" aria-hidden="true">
         <span class="login-reveal__rule"></span>
       </div>
@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 认证进度：和 2400ms 的幕布开启对齐 -->
+      <!-- 认证进度：和 2400ms 的覆盖层展开对齐 -->
       <div class="login-reveal__progress" aria-hidden="true">
         <span class="login-reveal__progress-label">AUTH // SEQUENCE</span>
         <span class="login-reveal__progress-track">
@@ -397,7 +397,7 @@ onBeforeUnmount(() => {
   animation: reveal-atmosphere-out 360ms ease 2400ms forwards;
 }
 
-/* 幕布开启时氛围层同步淡出，避免六边形/危险条盖在首页上 */
+/* 覆盖层展开时氛围层同步淡出，避免六边形/危险条遮挡首页 */
 @keyframes reveal-atmosphere-out {
   to {
     opacity: 0;
@@ -537,7 +537,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ========== 幕布 ========== */
+/* ========== 揭示覆盖层 ========== */
 .login-reveal__panel {
   position: absolute;
   left: 0;
@@ -565,7 +565,7 @@ onBeforeUnmount(() => {
   animation: reveal-panel-down 400ms cubic-bezier(0.76, 0, 0.24, 1) 2400ms forwards;
 }
 
-/* 幕布接缝发光线 */
+/* 覆盖层接缝发光线 */
 .login-reveal__rule {
   position: absolute;
   left: 0;
@@ -641,7 +641,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ========== 舞台 ========== */
+/* ========== 揭示内容区 ========== */
 .login-reveal__stage {
   position: absolute;
   inset: 0;
@@ -713,7 +713,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 认证进度：2400ms 刚好走满，幕布同时开启 */
+/* 认证进度：2400ms 刚好走满，覆盖层同时展开 */
 .login-reveal__progress {
   position: absolute;
   z-index: 3;
@@ -826,7 +826,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 稀疏故障：只改 text-shadow，不和组装/退场的 transform 抢属性 */
+/* 稀疏故障：只改 text-shadow，不和组装/退场的 transform 争用属性 */
 @keyframes reveal-brand-glitch {
   0%,
   66%,
@@ -1030,7 +1030,7 @@ onBeforeUnmount(() => {
 }
 
 /* ========== 浅色主题 ========== */
-/* 浅色下不再使用黑幕：幕布换成冷白/浅青纸面，粒子换成深色碎屑，
+/* 浅色下不再使用黑色覆盖层：覆盖层换成冷白/浅青纸面，粒子换成深色碎屑，
    否则原来的白色粒子与霓虹描边在浅底上几乎不可见。 */
 html[data-theme='light'] .login-reveal {
   --reveal-cyan: #0b9f93;
@@ -1148,7 +1148,7 @@ html[data-theme='light'] .login-reveal__slice {
   animation: none;
 }
 
-/* 减少动效时氛围层没有信息价值，直接移出渲染树，避免静态用户白付合成成本 */
+/* 减少动效时氛围层没有信息价值，直接移出渲染树，避免为静态用户额外产生合成成本 */
 .login-reveal.is-reduced .login-reveal__atmosphere,
 .login-reveal.is-reduced .login-reveal__hud,
 .login-reveal.is-reduced .login-reveal__progress {
@@ -1174,7 +1174,7 @@ html[data-theme='light'] .login-reveal__slice {
 }
 
 /* ========== Waiting State ========== */
-/* 等待态：暂停所有动画（含 reduced 下根节点的淡出），移除合成层，保持不透明幕布 */
+/* 等待态：暂停所有动画（含 reduced 下根节点的淡出），移除合成层，保持不透明覆盖层 */
 .login-reveal.is-waiting,
 .login-reveal.is-waiting * {
   animation-play-state: paused !important;

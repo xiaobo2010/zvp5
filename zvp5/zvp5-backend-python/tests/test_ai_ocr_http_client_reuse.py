@@ -1,7 +1,7 @@
 """百度/Groq/智谱的 ``httpx.AsyncClient`` 必须**复用**。
 
 每次识别都新建 client 会重付一次 TCP + TLS（跨境时就是每页几百毫秒）。这里把
-两件事钉死：
+两件事固定：
 
 * 多次识别（含百度的换 token + OCR 两次请求）共用同一个 client 实例；
 * :func:`services.ai.ocr_engines.aclose` 之后下一次调用会重新建一个，不会用到
@@ -44,7 +44,7 @@ class _Factory:
 
 @pytest.fixture(autouse=True)
 def _fresh_http_client():
-    """复用的 client 是进程级状态，用例之间必须丢干净。"""
+    """复用的 client 是进程级状态，用例之间必须清理干净。"""
     ocr_engines._reset_http_client()
     yield
     ocr_engines._reset_http_client()
@@ -148,5 +148,5 @@ def test_aclose_rebuilds_the_client(monkeypatch) -> None:
     _run(run())
 
     assert len(factory.clients) == 2
-    # 重复 aclose 是幂等的（启动/退出各调一次也不炸）
+    # 重复 aclose 是幂等的（启动/退出各调一次也不会出错）
     _run(ocr_engines.aclose())

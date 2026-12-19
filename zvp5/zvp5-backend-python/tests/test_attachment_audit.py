@@ -1,17 +1,17 @@
 """管理员附件审计面：列表过滤 / 单条详情 / 状态裁决。
 
-三条链路各自的「静默出错」点，这里逐个钉住：
+三条链路各自的「静默出错」点，这里逐个验证：
 
 * **列表过滤**：参数必须真的落到仓储（过滤条件解析错一天，审计界面就少一批
   图）；非法取值必须 400，不能返回空页（空页等于「没有素材」，没人会去查）；
-  ``scope=all`` 的 manager 闸不能被新增的 ``owner_oid`` 参数绕过。
+  ``scope=all`` 的 manager 校验不能被新增的 ``owner_oid`` 参数绕过。
 * **``has_ocr``**：整页一次聚合查询。逐行 ``get_ocr`` 会把每行的 CLOB + raw
   JSON 拉回来只为回答一个布尔值，所以这里同时断言「批查询 1 次、逐行查询 0 次」。
 * **状态裁决**：400 / 409 / 200 三种结局，以及 ``FILE_EVENTS`` 落的动作名必须
   是 ``audit_verified`` / ``audit_rejected``（与旧 ``/verify`` 的 ``verify`` 分开，
   否则事件线里分不清「审计判的」和「上传者自查证」）。
 
-离线：files/users 仓储逐方法打桩，``inject_log`` 换假日志；不连 ADB。
+离线：files/users 仓储逐方法使用测试桩，``inject_log`` 换假日志；不连 ADB。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_attachment_audit.py -q
 """
@@ -315,7 +315,7 @@ def test_list_items_stay_backwards_compatible(harness):
 
     item = harness.client.get(f"{PREFIX}", params={"scope": "all"}).json()["data"][0]
 
-    # 现有字段一个不少（旧前端照旧能渲染），只是多了两个字段。
+    # 现有字段一个不少（旧前端仍能渲染），只是多了两个字段。
     assert set(item) >= {
         "_id",
         "kind",

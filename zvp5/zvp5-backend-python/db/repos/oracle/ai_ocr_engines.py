@@ -92,7 +92,7 @@ def _list_all_stmt(enabled_only: bool):
     """``priority`` 升序 + ``name`` 升序（后者是确定性排序键）。"""
     stmt = select(*_columns())
     if enabled_only:
-        # 过滤放在 SQL：路由路径上取回一堆 disabled 行再在 Python 里丢掉，
+        # 过滤放在 SQL：路由路径上取回一堆 disabled 行再在 Python 里丢弃，
         # 既浪费往返也容易漏掉某条分支。
         stmt = stmt.where(ai_ocr_engines_tbl.c.enabled == 1)
     return stmt.order_by(
@@ -194,7 +194,7 @@ def _config_dict(raw: Any) -> dict:
             parsed = json.loads(raw)
         except ValueError:
             # 约束保证入库的是合法 JSON；真出现坏串时按空 dict 处理而不是让整个
-            # 引擎列表 500 —— 一个引擎的配置坏了不该拖垮其它引擎的路由。
+            # 引擎列表 500 —— 一个引擎的配置损坏不应影响其他引擎的路由。
             _logger.warning("ai_ocr_engines.config_json 不是合法 JSON，按空配置处理")
             return {}
     else:
@@ -249,7 +249,7 @@ class OracleAIOcrEnginesRepo:
         enabled: bool = True,
         priority: int = 100,
     ) -> str:
-        """插入一行并返回新 ``_id``；撞 ``name`` 唯一键抛 :class:`DuplicateOcrEngine`。"""
+        """插入一行并返回新 ``_id``；触发 ``name`` 唯一键冲突抛 :class:`DuplicateOcrEngine`。"""
         oid = new_oid()
         now = _now()
         stmt = _insert_stmt(

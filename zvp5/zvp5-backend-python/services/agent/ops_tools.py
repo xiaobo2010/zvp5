@@ -13,7 +13,7 @@
    403（见 :func:`_ensure_generic_table_write`）——这些表的管理动作由
    ``services.agent.tools_domain`` 的专用工具承担，创建人/审核人/角色等字段由
    服务端从当前登录用户派生。
-3. **权限现查**。``permission=_admin_only`` 只是快速否决；真正的闸是
+3. **权限现查**。``permission=_admin_only`` 只是快速否决；真正的校验是
    ``guard=ops_auth.ensure_system_admin``（每次查库、封禁与权限重算）。
 
 同步服务放在 ``asyncio.to_thread`` 里跑：``file_ops`` 是纯同步 IO，直接调用会卡住
@@ -185,7 +185,7 @@ def _translates_service_errors(
 
 
 def _cap(payload: dict, limit: int = MAX_TOOL_RESULT_CHARS) -> dict:
-    """结果兜底截断：结构不重要时降级成「前缀文本 + 截断标记」。"""
+    """结果后备截断：结构不重要时降级成「前缀文本 + 截断标记」。"""
     text = tool_impl.to_json_text(payload)
     if len(text) <= limit:
         return payload
@@ -231,7 +231,7 @@ def _draft(summary: str, preview: dict) -> ProposalDraft:
 
 
 def _admin_only(user: dict) -> bool:
-    """快速否决：``per`` 里没有 admin 的直接拒（真正的闸是 ``guard``）。"""
+    """快速否决：``per`` 里没有 admin 的直接拒绝（真正的校验是 ``guard``）。"""
     return "admin" in (user.get("per") or [])
 
 
@@ -241,7 +241,7 @@ def _admin_only(user: dict) -> bool:
 
 
 def _ensure_generic_table_write(table: object, user: dict) -> None:
-    """通用行 CRUD 的目标表闸：命中 ``GENERIC_WRITE_BLOCKED_TABLES`` → 403。
+    """通用行 CRUD 的目标表校验：命中 ``GENERIC_WRITE_BLOCKED_TABLES`` → 403。
 
     **prepare 与 impl 各调一次**，缺一不可：
 
@@ -263,7 +263,7 @@ def _ensure_generic_table_write(table: object, user: dict) -> None:
 
 
 def _ensure_generic_ddl_allowed(sql: str, user: dict) -> None:
-    """``db_ddl`` 的语句闸：任何被保护表出现在语句里就拒。
+    """``db_ddl`` 的语句校验：任何被保护表出现在语句里就拒绝。
 
     ``db_ddl`` 是一条任意 SQL，目标表可能藏在 ``WHERE ... IN (SELECT ...)`` 里，
     所以按**整句**扫描而不是只看第一个动词后的表名。先用 ``db_content`` 的
@@ -392,7 +392,7 @@ async def _impl_db_rows(
 
 @_translates_service_errors
 async def _impl_db_query(user: dict, sql: str, limit: int = DB_QUERY_MAX_ROWS) -> dict:
-    # 先做只读闸：不合格的 SQL 不该浪费时间建会话（也避免半途事务）。
+    # 先做只读校验：不合格的 SQL 不应浪费时间建会话（也避免半途事务）。
     db_content.validate_readonly_sql(sql)
     limit = max(1, min(int(limit), DB_QUERY_MAX_ROWS))
     async with session_scope() as session:
@@ -653,7 +653,7 @@ async def _impl_db_delete(user: dict, table: str, key: dict) -> dict:
 async def _prepare_db_ddl(user: dict, sql: str, confirm: str | None = None) -> Any:
     # 表级边界先跑：账号/义工表连提案都不该建（旧提案确认时 impl 还会再拦一次）。
     _ensure_generic_ddl_allowed(sql, user)
-    # 静态闸随后：非法 SQL 连提案都不该建（否则用户要为一条注定失败的语句输码）。
+    # 静态校验随后：非法 SQL 连提案都不应创建（否则用户要为一条注定失败的语句输入验证码）。
     plan = db_content.validate_ddl_sql(sql, confirm)
     suffix = "（破坏性语句）" if plan["destructive"] else ""
     return _draft(
@@ -710,7 +710,7 @@ async def _audit_ssh(
             detail=detail[:500],
             log_type="system_ssh_command",
         )
-    except Exception:  # noqa: BLE001 - 审计是旁路，写失败不改变业务结论
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径，写失败不改变业务结论
         logger.warning("agent %s audit write failed", action, exc_info=True)
 
 

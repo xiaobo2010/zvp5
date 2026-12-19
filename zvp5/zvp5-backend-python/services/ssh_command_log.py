@@ -20,12 +20,12 @@
 * 单行上限 :data:`MAX_COMMAND_CHARS`，超出部分丢弃并标记 ``…(truncated)``：
   误解是把 ``cat`` 大文件的内容粘进终端，不设上限会按 8KB/帧灌进日志库。
 * 未闭合的转义序列超过 :data:`MAX_ESCAPE_CHARS` 就整行作废、丢到下一个换行
-  重同步：否则一个始终不结束的 OSC 能把之后所有输入都吞掉，变成审计盲区。
+  重同步：否则一个始终不结束的 OSC 会把之后所有输入都缓冲掉，变成审计盲区。
 * 纯空白行不记。
 * 一次 ``feed`` 可以产出多行（粘贴多行脚本）。
 
 已知取舍：Tab 只触发远端补全，不进入缓冲；补全后 shell 实际执行的命令可能
-与缓冲不同（补全结果只在终端输出里）。这里不猜补全结果，宁可少记也不记错。
+与缓冲不同（补全结果只在终端输出里）。这里不推断补全结果，宁可少记也不记错。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ MAX_COMMAND_CHARS = 512
 TRUNCATED_MARK = "…(truncated)"
 INTERRUPT_MARK = "^C"
 # 未闭合转义序列的容忍长度。正常的 CSI/OSC 都在几十字节内结束；一直不结束
-# 只能是坏客户端，不能让它把后续输入无限吞掉（那等于开一条审计盲区）。
+# 只能是异常客户端，不能让它无限缓冲后续输入（否则会形成审计盲区）。
 MAX_ESCAPE_CHARS = 64
 
 _CSI_FINAL_MIN = "@"
@@ -46,8 +46,8 @@ _BACKSPACE = ("\x7f", "\b")
 class CommandLineBuffer:
     """输入字节流 → 完整命令行列表。纯状态机，无 I/O，可单测。
 
-    ``feed`` 返回本次输入**结束掉**的行；未结束的尾巴留在缓冲里，等下一条
-    输入（或 Ctrl-C）再产出。会话结束时要不要冲刷尾巴由调用方决定——半行
+    ``feed`` 返回本次输入**结束掉**的行；未结束的剩余部分留在缓冲里，等下一条
+    输入（或 Ctrl-C）再产出。会话结束时是否冲刷剩余部分由调用方决定——半行
     没按回车，远端并没有执行，本模块默认不把它当成命令。
     """
 
@@ -94,7 +94,7 @@ class CommandLineBuffer:
         if self._state != "text":
             self._escape_len += 1
             if self._escape_len > MAX_ESCAPE_CHARS:
-                # 坏客户端/恶意输入：未闭合序列不能一直吞输入，整行作废并重同步。
+                # 异常客户端/恶意输入：未闭合序列不能一直缓冲输入，整行作废并重同步。
                 self._state = "discard"
                 self._escape_len = 0
                 self._reset()
@@ -140,7 +140,7 @@ class CommandLineBuffer:
                 # 连续 ESC 是新一轮序列的开头，状态不前进也不退出。
                 self._state = "esc"
             else:
-                # 两字符转义（如 ESC 7 / ESC 8）：第二个字符吃掉即可。
+                # 两字符转义（如 ESC 7 / ESC 8）：跳过第二个字符即可。
                 self._state = "text"
             return
         if self._state == "csi":

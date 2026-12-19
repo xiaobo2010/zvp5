@@ -54,7 +54,7 @@ def _answer_text(result: object) -> str | None:
 def _stream_answer_text(raw: bytes) -> str | None:
     """SSE 帧里的 content 增量拼成完整回答（只为留存，不参与响应）。
 
-    解析失败一律跳过该帧：留存是旁路，不能因为上游吐了一帧坏 JSON 就把一次已经
+    解析失败一律跳过该帧：留存是独立辅助路径，不能因为上游返回一帧坏 JSON 就把一次已经
     成功返回的响应变成 500。
     """
     parts: list[str] = []
@@ -122,7 +122,7 @@ async def _blocking_completion(
             async with routing.slot():
                 result = await providers.chat_completion(body, entry, api_key)
         except RouteError as exc:
-            # AI_BUSY 是我们自己的并发闸门，不是上游的错：算进熔断会把健康供应商
+            # AI_BUSY 是我们自己的并发限制，不是上游的错：计入熔断会把健康供应商
             # 也熔掉。
             if exc.code != "AI_BUSY":
                 await routing.mark_failure(key)

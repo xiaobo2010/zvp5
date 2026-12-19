@@ -1,13 +1,13 @@
 """``safety_guard`` 在各接入入口上的行为：``/v1/chat/completions`` 与定时任务。
 
-两条链路各钉住两件事：
+两条链路各固定两件事：
 
 * **拒绝发生在产生副作用之前**：OpenAI 兼容面 403 + OpenAI 错误信封，不调上游、
   不扣额度、不占频控窗口；定时任务跳过本周期、不产生 run。
 * **两种拒绝对外同一个错误码**（``AI_SAFETY_REJECTED``），对内只有「判定成立」
-  才写违规证据；「判定跑不起来」只拒绝回答。
+  才写违规证据；「判定无法执行」只拒绝回答。
 
-外部依赖全部打桩：不连库、不出网。
+外部依赖全部使用测试桩：不连库、不出网。
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def test_department_jwt_is_rejected_before_any_upstream_call(chat_env) -> None:
 
 
 def test_unavailable_screen_rejects_without_recording(chat_env) -> None:
-    """判定跑不起来：同一个错误码、同样不调上游，但不写违规证据。"""
+    """判定无法执行：同一个错误码、同样不调上游，但不写违规证据。"""
     chat_env.guard = safety_guard.unavailable()
 
     response = _chat(_client({"id": DEPARTMENT_OID, "per": ["department"]}))
@@ -184,7 +184,7 @@ def test_admin_is_not_screened_and_passes(chat_env, monkeypatch) -> None:
 
     assert response.status_code == 200
     assert len(chat_env.chat_calls) == 1
-    assert chat_env.consume_calls  # 正常请求照旧扣额度
+    assert chat_env.consume_calls  # 正常请求仍然扣额度
 
 
 def test_api_key_owner_department_is_rejected(chat_env) -> None:

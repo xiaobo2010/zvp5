@@ -8,7 +8,7 @@
   已于 2026-11-19 删除，成员列表只剩复数 ``/users``；
 * 建班以 v3 为唯一实现（前端 ``createGroupV3``；legacy ``createGroup`` 零调用方）。
 
-**注册顺序是契约**：静态子段（``/users``、``/template`` …）先于任何可能兜底的
+**注册顺序是契约**：静态子段（``/users``、``/template`` …）先于任何可能作为后备匹配的
 参数段注册，``/{group_id}`` 单段路由不会被后注册的静态路由遮蔽。
 """
 
@@ -19,7 +19,7 @@ from typing import Optional
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from config import (
@@ -79,7 +79,7 @@ async def _ensure_group_read_scope(user: dict, group_id: str) -> None:
     """班级级数据（成员、活动、时长）只对管理员或本班学生开放。
 
     ``GET /groups/{id}`` 早已按这条规则收敛；成员/活动/时长三个列表此前漏了
-    同一道闸，任何登录学生只要拿到班号就能翻别的班。超级权限组（权限组）没有
+    同一道校验，任何登录学生只要拿到班号就能查看别的班。超级权限组（权限组）没有
     ``class_id``，因此自然只对 admin/department 开放。
 
     ``user`` 来自 ``get_current_user``：真实请求一定带 ``class_id``（可能为
@@ -138,7 +138,7 @@ async def get_groups_v2(
     page: int = Query(1, ge=1),
     size: int = Query(10, ge=1, le=100),
     # 查询串会进 Redis key（缓存代理只带摘要），但仍要硬上限：超长原文
-    # 连摘要前的日志/审计空间都不该被灌。
+    # 超长原文不应占用摘要前的日志/审计空间。
     query: str = Query("", max_length=64),
     user=Depends(get_current_user),
 ):
@@ -422,8 +422,6 @@ async def stat_group_compliance(
             members, allow_cache=True, session=session
         )
 
-    member_time_counts = []
-
     on_campus = defaultdict(int)
     off_campus = defaultdict(int)
     social_practice = defaultdict(int)
@@ -520,7 +518,7 @@ async def stat_group_compliance(
         # so the response shape never depends on the data it carries.
         "member_rosters": member_rosters,
     }
-    return response
+    return JSONResponse(response)
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@
 * ``GET /violations`` 是 admin 的证据列表，与 ``/records``、``/devices`` 同口径。
 
 ``detail`` 在入口截断到 500 字符（DB 列宽）：超长文本不该让整批上报 422，
-客户端也不该因为一条调试信息丢掉证据。
+客户端也不该因为一条调试信息丢弃证据。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ router = APIRouter()
 #: 服务端入口要能写这条信号，两个口径的差别就落在这个过滤上。
 #:
 #: 未知信号仍然**原样透传**：服务层按白名单忽略未知值，「信号名拼错」不该让
-#: 同一批里的合法信号一起丢掉（见 ``tests/test_violation_api.py``）。
+#: 同一批里的合法信号一并丢弃（见 ``tests/test_violation_api.py``）。
 _SERVER_ONLY_SIGNALS = frozenset({"agent_jailbreak"})
 
 
@@ -76,7 +76,7 @@ async def report_violations(
 
     只拒绝 ``_SERVER_ONLY_SIGNALS``（``agent_jailbreak``）：它只能由服务端审核
     写入，客户端提交的**静默剔除**——与「未知信号不 422」的既有风格一致，
-    一次上报里的合法信号不该因为夹带一个越权信号就整批丢掉。
+    一次上报里的合法信号不该因为夹带一个越权信号就整批丢弃。
     """
     signals = [
         {

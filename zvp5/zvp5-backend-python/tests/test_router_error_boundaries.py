@@ -75,7 +75,7 @@ def test_user_time_rejects_non_boolean_allow_cache(monkeypatch):
     http = _client(users_router.router, "/api/v1/users")
 
     # 合并后唯一实现（v2）没有 start/end 区间参数；可校验的是 ``allow_cache``
-    # 这个布尔开关——非法值在校验层 422，绝不带着坏参数进计算。
+    # 这个布尔开关——非法值在校验层 422，绝不带着非法参数进计算。
     response = http.get(
         f"/api/v1/users/{TARGET}/time",
         params={"allow_cache": "garbage"},

@@ -374,7 +374,7 @@ async def test_timeout_raises_504_and_writes_audit(tmp_path: Path, monkeypatch) 
     assert [p.stem for p in inbox_files] == [req_id]
     assert len(audits) == 1
     assert audits[0]["log_type"] == log_events.NGINX_IP_BAN
-    # 超时不能记 failed 伪装「未执行」
+    # 超时不能记为 failed 以误表示「未执行」
     assert "outcome=unknown" in audits[0]["detail"]
     assert f"request_id={req_id}" in audits[0]["detail"]
 
@@ -708,7 +708,7 @@ async def test_timeout_marks_unknown_and_late_execution_stays_idempotent(
     assert f"request_id={req_id}" in audits[0]["detail"]
     assert not deny_file.exists()
 
-    # systemd path 稍后拉起 helper：请求照常执行并落 result
+    # systemd path 稍后拉起 helper：请求仍正常执行并落 result
     assert helper_mod.process_inbox(cfg) == 1
     assert "deny 8.8.8.8;" in deny_file.read_text(encoding="utf-8")
     assert list((state_dir / "inbox").iterdir()) == []

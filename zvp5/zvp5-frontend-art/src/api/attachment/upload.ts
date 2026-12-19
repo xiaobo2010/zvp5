@@ -6,8 +6,6 @@ import type {
   AttachmentUploadResult
 } from '@/../types'
 
-export const VOLUNTEER_ORDER: AttachmentPurpose = 'volunteer_order'
-
 export async function upload(
   files: File | FileList | File[],
   purpose: AttachmentPurpose = 'volunteer_order',

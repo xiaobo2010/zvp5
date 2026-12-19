@@ -179,7 +179,7 @@ function phaseLabel(phase: string | null | undefined): string {
 }
 
 async function previewRetentionNow() {
-  // 预览在飞时忽略二次触发:慢网下连点会叠出多个预览请求,后到的旧结果会盖掉新的统计
+  // 预览在途时忽略二次触发:慢网下连点会叠出多个预览请求,后到的旧结果会盖掉新的统计
   if (previewLoading.value) return
   previewLoading.value = true
   retentionError.value = null
@@ -196,7 +196,7 @@ async function previewRetentionNow() {
 
 async function onRunRetention() {
   if (!retentionPreview.value || progressRunning.value) return
-  // 确认框是异步弹出的:从点按钮到 runLoading 落地之间还有一帧,
+  // 确认框是异步弹出的:从点击按钮到 runLoading 置位之间还有一帧,
   // 这段时间里再点一次会开出第二个确认框,清理这种不可逆操作只允许确认一次。
   if (retentionPending.value) return
   retentionPending.value = true
@@ -406,7 +406,7 @@ function stopBackupPolling() {
 }
 
 async function onRunBackup() {
-  // 同清理:确认框弹出到请求落地之间锁住二次点击
+  // 同清理:确认框弹出到请求完成之间锁住二次点击
   if (backupPending.value) return
   backupPending.value = true
   try {
@@ -1056,7 +1056,7 @@ const tablespaceTotals = computed(() => {
 })
 
 // ---------- MAGI 状态单元：把本页最要紧的读数顶到最上面 ----------
-// 实例状态是本页唯一的总开关读数：降级即危险色，配色沿用六边形单元的语气。
+// 实例状态是本页唯一的总开关读数：降级即危险色，配色沿用六边形单元的颜色约定。
 const dbStateTone = computed<'ok' | 'danger' | 'idle'>(() => {
   if (loading.value) return 'idle'
   if (!dbStatus.value) return 'idle'

@@ -53,7 +53,7 @@ function stopClock() {
 function startClock() {
   stopClock()
   now.value = Date.now()
-  // 弹窗开着时有效期要跟着走：分钟数每秒不会变，5 秒一次足够。
+  // 弹窗打开期间需持续更新有效期：分钟数每秒不变，每 5 秒更新一次即可。
   tickTimer = setInterval(() => {
     now.value = Date.now()
   }, 5_000)

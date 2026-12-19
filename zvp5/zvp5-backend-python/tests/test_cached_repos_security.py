@@ -5,7 +5,7 @@
 1. ``CachedUsersRepo.ban_unit`` 只在**内层提交之后**失效一次。事务内
    （``_use_cache=False`` 的 caller-owned session）的 ``set_ban`` /
    ``set_ban_if_stronger`` / ``clear_ban`` 不得提前 ``FORGET``：提交前删 key
-   等于把旧值重新灌进缓存，提交后又没人再删。
+   等于把旧值重新写入缓存，提交后又没人再删。
 2. ``list_classes`` / ``list_permission_groups`` 的 Redis key 只带查询串摘要，
    用户输入的原文（可能是姓名片段、班级名）不落 key 空间。
 """
@@ -169,7 +169,7 @@ async def test_group_list_keys_hide_query_text(remembered_keys) -> None:
     ]
     assert len(remembered_keys) == 5
     assert all("阿" not in key and "波" not in key for key in remembered_keys)
-    # 不同 query 不撞 key；同一 query 的 key 稳定复用。
+    # 不同 query 的 key 不冲突；同一 query 的 key 稳定复用。
     assert remembered_keys[0] != remembered_keys[1]
     assert remembered_keys[0] == remembered_keys[2]
     assert remembered_keys[3] != remembered_keys[4]

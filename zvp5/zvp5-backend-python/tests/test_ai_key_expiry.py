@@ -4,13 +4,13 @@
 
 * 创建/更新都收 ISO 8601 字符串；``None`` = 永不过期；
 * 更新是**三态**：不传 = 不改，字符串 = 设置，显式 ``null`` = 清除；
-* 过去的时间与坏格式一律 400 ``AI_KEY_BAD_EXPIRY``（静默接受等于存一条立刻
+* 过去的时间与格式错误一律 400 ``AI_KEY_BAD_EXPIRY``（静默接受等于存一条立刻
   过期的凭据，管理员只会看到查不出原因的 401）；
 * 过期条目**不进生效目录**：与 disabled 走同一条路径，于是 ``/v1/models`` 自然
   不再列出它的模型，路由也不会把它当候选。
 
 仓储是内存桩（不连库、不出网）；SQL 形状由 ``test_ai_repo_sql`` 与
-``test_ai_ddl_mirror`` 守。
+``test_ai_ddl_mirror`` 覆盖。
 """
 
 from __future__ import annotations
@@ -262,7 +262,7 @@ async def test_update_without_the_key_keeps_the_expiry(repo):
 
 
 # ---------------------------------------------------------------------------
-# 校验：过去的时间 / 坏格式 / 非字符串
+# 校验：过去的时间 / 格式错误 / 非字符串
 # ---------------------------------------------------------------------------
 
 
@@ -311,7 +311,7 @@ def test_is_expired_compares_against_now():
     assert credentials._is_expired(None) is False  # NULL = 永不过期
     assert credentials._is_expired(datetime.now() - timedelta(seconds=1)) is True
     assert credentials._is_expired(datetime.now() + timedelta(days=1)) is False
-    # 坏值按「不过期」处理：一行坏数据不该让整个目录消失。
+    # 无效值按「不过期」处理：一行异常数据不该让整个目录消失。
     assert credentials._is_expired("garbage") is False
 
 

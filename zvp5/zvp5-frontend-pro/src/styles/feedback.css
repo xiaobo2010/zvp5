@@ -91,7 +91,7 @@
   .glass-feedback__body { animation: feedback-bubble var(--feedback-motion) var(--ease-settle) backwards; }
 }
 
-/* One outline grows a lobe from the seed, then pinches down to a shared point. */
+/* One outline expands from a small shape, then contracts to a shared point. */
 @keyframes feedback-form {
   from {
     opacity: 0;

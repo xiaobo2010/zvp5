@@ -1,6 +1,6 @@
 """独立 API key（``/api/ai/api-keys`` + ``/v1/*`` 鉴权）的离线契约。
 
-三块各守一件事，都是「写错了不会报错、只会在生产上静默出事」的形状：
+三块各固定一件事，都是「写错了不会报错、只会在生产上静默出事」的形状：
 
 * **明文只出现一次**：创建响应里有 ``token``，列表/更新/删除的响应里既没有
   ``token`` 也没有 ``token_hash``。落库的是 sha256，读路径没有解密分支。
@@ -553,7 +553,7 @@ def test_cache_hit_is_shared_through_redis(repo, users, monkeypatch):
     monkeypatch.setattr(repo, "get_by_hash", _counting)
 
     asyncio.run(api_keys.authenticate(token))
-    # 缓存进 Redis，进程内 dict 不再留第二份真相。
+    # 缓存进 Redis，进程内 dict 不再保留第二份副本。
     assert f"zvms:state:kv:ai:key:{digest}" in client.kv
     assert api_keys._cache == {}
 
@@ -640,7 +640,7 @@ def _entry(models=("gpt-x",)) -> dict:
 
 @pytest.fixture
 def gateway(monkeypatch, quiet_ai_governance):
-    """上游 / 目录 / 额度的桩：让 ``/v1/*`` 能跑到 200。"""
+    """上游 / 目录 / 额度的桩：让 ``/v1/*`` 能返回 200。"""
     async def _catalog(user_oid: str) -> list[dict]:
         return [_entry()]
 
@@ -686,7 +686,7 @@ def test_models_endpoint_accepts_an_api_key(repo, users, gateway):
     )
 
     assert response.status_code == 200
-    # 对外 id 是合格 ID（provider/model），不再回裸名。
+    # 对外 id 是合格 ID（provider/model），不再返回无前缀模型名。
     assert [item["id"] for item in response.json()["data"]] == ["team/gpt-x"]
 
 

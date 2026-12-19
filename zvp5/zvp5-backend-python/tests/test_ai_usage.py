@@ -1,11 +1,11 @@
 """``services.ai.usage``：usage 解析与 token → 额度的折算。
 
-这层守的是**一个不变式**：token 列全 NULL ⟺ 该行的 units 是估算值。它一旦破了，
-报表里「实扣」与「估算」就混在一列里，对账时没人分得清差在哪。
+这层保证的是**一个不变式**：token 列全 NULL ⟺ 该行的 units 是估算值。它一旦破了，
+报表里「实扣」与「估算」会混在一列，对账时无法区分差异来源。
 
 流式那一侧还要能处理真实的字节形态：一帧可能被 TCP 切成两段、多帧可能挤在一段、
-最后一帧可能没有空行收尾。这些都用字节级用例钉住——它们不会报错，只会在生产上
-悄悄丢掉 usage。
+最后一帧可能没有空行收尾。这些都用字节级用例覆盖——它们不会报错，只会在生产上
+静默丢失 usage。
 """
 
 from __future__ import annotations
@@ -227,10 +227,10 @@ def test_af_units_multiplies_by_rate_and_never_drops_below_one(
 
 
 def test_af_units_does_not_lose_a_unit_to_float_dust() -> None:
-    """``round(..., 9)`` 防浮点尘：本应整除的组合不能多收 1 AF。"""
+    """``round(..., 9)`` 防止浮点误差：本应整除的组合不能多收 1 AF。"""
     assert usage.af_units(3000, 1.0) == 3
     assert usage.af_units(700, 1.4) == 1  # 0.98
-    assert usage.af_units(5000, 0.2) == 1  # 1.0000000000000002 的诱饵
+    assert usage.af_units(5000, 0.2) == 1  # 1.0000000000000002 的浮点误差样例
     assert usage.af_units(10_000, 0.1) == 1
 
 
@@ -333,7 +333,7 @@ def test_tracker_handles_several_frames_in_one_chunk() -> None:
 
 
 def test_tracker_releases_consumed_frames_from_its_buffer() -> None:
-    """已解析的帧立刻从缓冲区丢掉（bytearray 原地删除，不整段复制）。"""
+    """已解析的帧立即从缓冲区移除（bytearray 原地删除，不整段复制）。"""
     tracker = usage.StreamUsageTracker()
 
     for _ in range(1000):
@@ -383,7 +383,7 @@ def test_tracker_tolerates_malformed_json() -> None:
 
 
 def test_tracker_tolerates_non_sse_bytes_and_does_not_grow_without_bound() -> None:
-    """上游吐的不是 SSE：缓冲区超限即丢弃，绝不吃穿内存。"""
+    """上游输出的不是 SSE：缓冲区超限即丢弃，不会无限占用内存。"""
     tracker = usage.StreamUsageTracker()
     tracker.feed(b"x" * (usage.MAX_BUFFER_BYTES + 1))
     tracker.close()
@@ -410,7 +410,7 @@ def test_tracker_usage_frame_with_empty_usage_is_not_captured() -> None:
 
 
 def test_end_to_end_units_match_the_formula() -> None:
-    """流式拿到 usage 时，units 与 token 列同源（同一把尺子）。"""
+    """流式拿到 usage 时，units 与 token 列同源（使用同一换算规则）。"""
     tracker = usage.StreamUsageTracker()
     tracker.feed(USAGE_FRAME)
     tracker.close()
@@ -420,12 +420,12 @@ def test_end_to_end_units_match_the_formula() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 完成侧字符数：只数正文，不数 SSE 帧壳
+# 完成侧字符数：只统计正文，不统计 SSE 帧封装
 # ---------------------------------------------------------------------------
 
 
 def test_tracker_counts_only_the_content_delta_chars() -> None:
-    """估算口径的正确来源：``delta.content`` 的字符数（帧壳不算）。"""
+    """估算口径的正确来源：``delta.content`` 的字符数（帧封装不计入）。"""
     tracker = usage.StreamUsageTracker()
     tracker.feed(DELTA_FRAME)  # content = "hi"
     tracker.feed(
@@ -438,7 +438,7 @@ def test_tracker_counts_only_the_content_delta_chars() -> None:
 
 
 def test_tracker_content_chars_ignores_frame_overhead() -> None:
-    """同样的正文，帧壳越大 ``content_chars`` 不变（按字节估会翻好几倍）。"""
+    """同样的正文，帧封装越大 ``content_chars`` 不变（按字节估会放大数倍）。"""
     fat = b'data: {"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
     lean = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
 
@@ -454,7 +454,7 @@ def test_tracker_content_chars_ignores_frame_overhead() -> None:
 
 
 def test_tracker_content_chars_tolerates_usage_and_done_frames() -> None:
-    """usage 帧 / ``[DONE]`` / 坏 JSON 都不贡献字符数。"""
+    """usage 帧 / ``[DONE]`` / 异常 JSON 都不贡献字符数。"""
     tracker = usage.StreamUsageTracker()
     tracker.feed(USAGE_FRAME)
     tracker.feed(b"data: {not json}\n\n")

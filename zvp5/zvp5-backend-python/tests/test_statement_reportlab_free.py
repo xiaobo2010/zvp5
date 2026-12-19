@@ -2,12 +2,12 @@
 
 每日导出早已从 PDF 改成 JSON，PDF 渲染整条链路（reportlab import、
 ``VolunteerStatementGenerator``、``create_statement_from_kernel_data``）已
-删除；这个用例把「模块级不再依赖 reportlab」钉死。
+删除；这个用例固定「模块级不再依赖 reportlab」。
 
 手法：在**子进程**里先往 ``sys.meta_path`` 插一个拒绝 reportlab 的 finder，
-再 import ``util.statement`` 并跑一遍 ``statement_data_to_json``。走子进程是
-为了避免本进程已导入的模块被 reload —— reload 会让 pydantic 类身份漂移，
-波及同会话其它用例。子进程里先自证封锁生效（``import reportlab`` 会炸），
+再 import ``util.statement`` 并执行一次 ``statement_data_to_json``。使用子进程是
+为了避免本进程已导入的模块被 reload —— reload 会让 pydantic 类身份发生变化，
+波及同会话其它用例。子进程里先验证封锁生效（``import reportlab`` 会抛错），
 所以「能 import 成功」不是因为 reportlab 恰好没装。
 
 Run from the repository root::

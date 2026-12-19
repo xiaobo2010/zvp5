@@ -1,7 +1,7 @@
 """``_invalidate_proposals`` 的集合式路径（删会话时作废待确认提案）。
 
-``db/`` 在本批改动里属于另一条车道，所以「按 request_id 批量查 run + 批量 CAS」
-落在服务层；这里用一个记录语句的假 session 钉住三件事：
+``db/`` 在本批改动里属于另一项并行任务，所以「按 request_id 批量查 run + 批量 CAS」
+落在服务层；这里用一个记录语句的假 session 验证三件事：
 
 * run 归属只查一次（一条 ``IN`` 查询），不按 proposal 逐条 ``get``；
 * 提案只更新一次，且 ``WHERE status = 'proposed'`` 的 CAS 条件还在；

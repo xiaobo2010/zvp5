@@ -78,14 +78,14 @@ export async function resetToInitial(user: string, token: string) {
     })
     return
   }
-  // 一次性初始密码只在本次响应中出现，后端不落库、不写日志
+  // 一次性初始密码只在本次响应中出现，后端不写入数据库、不写日志
   return result.data.initial_password
 }
 
 /**
  * 登录请求可选项。
  *
- * `suppressErrorToast` 只压制 axios 拦截器的通用兜底 toast：登录页要用
+ * `suppressErrorToast` 只压制 axios 拦截器的通用后备 toast：登录页要用
  * ZAuthAlert 自己呈现失败原因，否则同一次失败会先弹动画对话框、又冒出一条
  * 右上角提示。改密流程的二次校验（short-token.ts）不传它，保持原有提示。
  */

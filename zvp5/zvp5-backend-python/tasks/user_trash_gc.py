@@ -18,7 +18,7 @@
 
 审计：ltype ``user_trash_gc`` / level ``warning``。为什么是 ``warning``——``warning``
 是 ``app_logs`` 清理保护集（``db/repos/oracle/app_logs.py::PROTECTED_LEVEL``）的
-判据，回收站的清理记录属于「不可逆删除的证据」，必须不会被 90 天日志清理顺手删掉；
+判据，回收站的清理记录属于「不可逆删除的证据」，必须不会被 90 天日志清理一并删除；
 ``user_trash_gc`` 同时进 ``PROTECTED_LTYPES`` 的同类语义（该元组本身在
 ``app_logs.py`` 里，L3A 白名单不允许改，故只靠 level 保证不被清理——见报告「未决项」）。
 ``user`` 归属 ``scheduler``：定时触发没有登录主体，与
@@ -140,7 +140,7 @@ async def write_audit_row(deleted: int, remaining: int, user: str, cutoff: datet
 
 
 async def run_trash_gc(actor: str = SCHEDULER_USER) -> dict:
-    """执行一轮回收站清理并返回计数（不吞异常；供测试与将来的手动入口调用）。
+    """执行一轮回收站清理并返回计数（不忽略异常；供测试与将来的手动入口调用）。
 
     返回 ``{"deleted", "remaining", "cutoff", "retention_days"}``。
     """
@@ -167,7 +167,7 @@ async def run_trash_gc(actor: str = SCHEDULER_USER) -> dict:
 async def purge_expired_trash() -> int:
     """定时入口（``daily_user_trash_gc``）；返回物理删除的行数。
 
-    失败一律**打印不抛**：坏行或瞬时数据库错误不能把调度器/进程带崩（与
+    失败一律**打印不抛**：坏行或瞬时数据库错误不能让调度器/进程崩溃（与
     ``tasks/retention.py::purge_expired_records``、
     ``tasks/files_retention.py::purge_expired_attachments`` 同一约定）。
     """

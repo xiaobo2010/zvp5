@@ -1,16 +1,16 @@
 """后台 run 队列（``services/agent/run_queue.py``）：入队 / 领取 / 心跳 / 取消 / 收敛。
 
-这一层出错的代价最高：一个「看起来成功」的假象背后可能是重复计费、僵尸 run 一直
-占着唯一索引，或者一条半残的工具链让下次回放被上游 400。所以这里钉的都是**不变量**
+这一层出错代价最高：表面「看起来成功」的结果背后可能是重复计费、残留 run 一直
+占用唯一索引，或者不完整的工具链让下次回放被上游返回 400。所以这里验证的都是**不变量**
 而不是实现细节：
 
 * 入队幂等（同一 ``client_msg_id`` 只写一条用户消息、只扣一次费）；
-* 活跃 run 的 409 由应用层先判、数据库唯一索引兜底；
+* 活跃 run 的 409 由应用层先判、数据库唯一索引保证；
 * 心跳与上游等待解耦（不是只在轮边界刷）；
 * 取消 / watchdog / 崩溃三种收尾都只能 CAS 一次，不能覆盖终态；
 * 一轮的 assistant + 全部 tool 消息**一次** ``append_batch``（同一事务）。
 
-executor 是 mock：本车道只验证「怎么调」与「回调怎么写库」，不验证上游协议。
+executor 是 mock：本文件只验证「怎么调」与「回调怎么写库」，不验证上游协议。
 """
 
 from __future__ import annotations
@@ -521,8 +521,8 @@ def env(monkeypatch) -> SimpleNamespace:
 @pytest_asyncio.fixture(autouse=True)
 async def _fresh_queue():
     run_queue.reset()
-    # agent 提交现在自带 30 分钟密码门：本文件验证的是队列机制，不是门禁，
-    # 所以把两个参与者预置成已解锁（门禁本身由 test_agent_unlock 守着）。
+    # agent 提交现在自带 30 分钟密码校验：本文件验证的是队列机制，不是权限校验，
+    # 所以把两个参与者预置成已解锁（解锁校验本身由 test_agent_unlock 覆盖）。
     await agent_unlock.clear_state()
     await agent_unlock.mark_unlocked(OWNER)
     await agent_unlock.mark_unlocked(OTHER)
@@ -944,7 +944,7 @@ async def test_replay_carries_seq_and_tool_chain(env, monkeypatch) -> None:
     assert messages[1]["tool_calls"][0]["id"] == "call_9"
     assert messages[2]["tool_call_id"] == "call_9"
     assert messages[2]["name"] == "fs_read"
-    # 摘要为空时不额外塞任何 system 行。
+    # 摘要为空时不额外添加任何 system 行。
     assert calls[0]["summary"] is None
 
 
@@ -1212,7 +1212,7 @@ async def test_manual_compact_marks_degraded_and_still_refreshes_tokens(
 
 @pytest.mark.asyncio
 async def test_manual_compact_surfaces_insufficient_quota(env, monkeypatch) -> None:
-    """额度不足不是瞬态故障：手动压缩如实抛 429，而不是偷偷硬截断。"""
+    """额度不足不是瞬态故障：手动压缩如实抛 429，而不是静默硬截断。"""
     _seed_history(env)
 
     async def boom(**_kwargs):
@@ -1407,7 +1407,7 @@ async def test_startup_recovery_interrupts_running_but_keeps_queued(env) -> None
 
     assert recovered == 1
     assert env.runs.rows[running["_id"]]["status"] == "interrupted"
-    # queued 保留：起泵后自然会续跑（它只有一个持久化副作用：那条用户消息）。
+    # queued 保留：启动队列后自然会继续执行（它只有一个持久化副作用：那条用户消息）。
     assert env.runs.rows[queued["_id"]]["status"] == "queued"
 
 
@@ -1417,7 +1417,7 @@ async def test_startup_recovery_converges_a_half_cancelled_queued_run(env) -> No
 
     生产形态：用户点了取消，进程在 ``request_cancel`` 与
     ``mark_cancelled_if_queued`` 之间退出。它既不会被 ``claim_next`` 领取
-    （跳过已取消），也不会被 watchdog 判僵尸（只看 running），于是该会话之后
+    （跳过已取消），也不会被 watchdog 判定为超时（只看 running），于是该会话之后
     每次提交都 409。
     """
     stuck = env.runs.seed(conversation_oid=CONV, status="queued", cancel_requested=True)
@@ -1448,7 +1448,7 @@ async def test_watchdog_cancels_the_coroutine_of_a_stale_run(env, monkeypatch) -
 
     async def handler(*, on_round, should_stop, on_summary=None, record):
         started.set()
-        await asyncio.sleep(30)  # 永远不自己结束：只能被 watchdog 掐掉
+        await asyncio.sleep(30)  # 不会自行结束：只能被 watchdog 中断
         return {"stop_reason": None, "rounds": 0}
 
     install_executor(monkeypatch, handler)
@@ -1474,8 +1474,8 @@ async def test_watchdog_cancels_the_coroutine_of_a_stale_run(env, monkeypatch) -
 async def test_watchdog_terminal_reaches_cache_and_sse(env, monkeypatch) -> None:
     """watchdog 写的终态也必须送到前端，不能等执行方那次注定失败的 CAS。
 
-    watchdog 先 ``interrupt_stale`` 再掐协程，执行方随后的 ``_finish`` 会因
-    CAS 失败被丢弃。如果收尾通知只挂在「写成功」分支上，SSE 订阅者会一直停在
+    watchdog 先 ``interrupt_stale`` 再取消协程，执行方随后的 ``_finish`` 会因
+    CAS 失败被丢弃。如果收尾通知只注册在「写成功」分支上，SSE 订阅者会一直停在
     「执行中」等一个永远不来的终态帧，轮询快照也会继续返回 running。
     """
     started = asyncio.Event()
@@ -1546,7 +1546,7 @@ async def test_watchdog_leaves_fresh_runs_alone(env, monkeypatch) -> None:
 
     await run_queue.watchdog_tick()
 
-    assert submitted["run_id"] in run_queue._in_flight  # 心脏还在跳，不掐
+    assert submitted["run_id"] in run_queue._in_flight  # run 仍在执行，不应中断
     release.set()
     await wait_idle()
 
@@ -1555,7 +1555,7 @@ def test_stale_threshold_never_drops_below_the_floor(monkeypatch) -> None:
     monkeypatch.setattr(run_queue.settings, "AI_RUN_STALE_SECONDS", 10, raising=False)
     monkeypatch.setattr(run_queue.executor, "run_timeout_seconds", lambda: 300)
 
-    # 阈值必须大于单次上游调用的最坏耗时，否则正常长轮次会被误杀。
+    # 阈值必须大于单次上游调用的最坏耗时，否则正常长轮次会被误判中断。
     assert run_queue.stale_seconds() == 360
 
     monkeypatch.setattr(run_queue.settings, "AI_RUN_STALE_SECONDS", 900, raising=False)
@@ -1645,7 +1645,7 @@ async def test_run_detail_without_since_msg_seq_has_no_messages_key(env) -> None
 
 @pytest.mark.asyncio
 async def test_run_detail_reads_the_event_table_only_once(env, monkeypatch) -> None:
-    """事件与提案是同一张表的两种视图：一次查询喂两处（别再各查一遍）。"""
+    """事件与提案是同一张表的两种视图：一次查询供两处使用（别再各查一遍）。"""
     row = env.runs.seed(conversation_oid=CONV, status="running")
     env.events.seed(request_id=row["_id"], round_no=1)
     calls: list[str] = []
@@ -1838,7 +1838,7 @@ async def test_safety_rejection_marks_the_capture_as_refused(env, monkeypatch) -
         await run_queue.submit(user=user, conversation_oid=CONV, content="帮我查一下期末成绩")
 
     assert env.prompt_audit.rows[0]["refused"] == 1
-    # 判定没跑起来：不记违规，所以 warned 保持 0。
+    # 判定未执行：不记违规，所以 warned 保持 0。
     assert env.prompt_audit.rows[0]["warned"] == 0
 
 
@@ -1852,7 +1852,7 @@ async def test_cancel_check_hits_the_database_once_per_round(env, monkeypatch) -
     """同一轮的多个工具复用一份 run 行；轮收尾把它清掉（下轮必然重读）。
 
     5 个工具 = 过去 5 次 ``_runs().get``，现在 1 次；而「每轮可见」由轮边界的
-    重新读取保证（下一个用例钉住它真的会重读）。
+    重新读取保证（下一个用例验证它确实会重读）。
     """
     reads: list[str] = []
     original = env.runs.get
@@ -1941,7 +1941,7 @@ async def test_rejection_marks_warned_when_a_warning_was_issued(env, monkeypatch
     """违规层发了警告 → 留存行 ``warned=1``（refused 由拒绝本身置位）。
 
     内容判定的唯一判据是 ``safety_guard.screen``（当前会话的模型判定），所以这里
-    打桩的是它，而不是已经把门禁摘掉的关键词层。
+    使用测试桩替换的是它，而不是已移除权限校验的关键词层。
     """
     from services.ai import safety_guard
 
@@ -1976,7 +1976,7 @@ def test_run_lock_encode_decode_roundtrip_and_strictness() -> None:
     """编码只产出规范名；解码对「有前缀但非法」必须 fail-closed。
 
     损坏不是「没有锁」：调用方据此拒绝执行（``AI_RUN_PROVIDER_LOCK_INVALID``），
-    所以这里把两条边界钉死——纯模型名不标记，坏后缀一定标记且 provider 为空。
+    所以这里固定两条边界——纯模型名不标记，损坏后缀一定标记且 provider 为空。
     """
     from services.agent import run_lock
 
@@ -2022,7 +2022,7 @@ def test_run_lock_drops_reserved_prefix_from_auto_model_records() -> None:
 
 
 def test_run_view_hides_a_corrupt_lock_and_does_not_invent_requested_provider() -> None:
-    """损坏标记：`provider_locked=True` 但 `requested_provider` 不拿内存值凑数。"""
+    """损坏标记：`provider_locked=True` 但 `requested_provider` 不使用内存值代替。"""
     run_cache.set_provider_meta("run-corrupt", requested_provider="openai", provider="openai")
 
     view = run_queue.run_view(

@@ -4,7 +4,7 @@
  * 为什么单独抽出来:后端 `POST /api/v1/users/auth` 被拒时用 403 + `detail: USER_BANNED`
  * 表达封禁,具体原因/期限放在 `X-Ban-Reason`(URL 编码,可能含中文)与
  * `X-Ban-Until`(到期 epoch 秒,空串=永久)里。axios 拦截器与登录页都要读这两条头,
- * 各写一份容易漂移,所以统一收口在这里。
+ * 各写一份容易漂移,所以统一集中在这里。
  *
  * 本工具刻意不依赖 i18n / dayjs:调用方决定格式化文案,便于各页面复用同一份解析。
  */
@@ -37,7 +37,7 @@ export function readBanInfo(headers: unknown): BanInfo {
   const rawReason = readHeader(headers, 'x-ban-reason')
   let reason = ''
   if (rawReason !== undefined) {
-    // 原因可能含中文且经过 URL 编码;坏编码不能让封禁信号本身失败,兜底用原始串。
+    // 原因可能含中文且经过 URL 编码;坏编码不能让封禁信号本身失败,回退使用原始串。
     try {
       reason = decodeURIComponent(rawReason)
     } catch {

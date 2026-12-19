@@ -49,7 +49,7 @@ export const NAMESPACE_RULES: NamespaceRule[] = [
   { prefixes: ['/user'], namespaces: ['activity', 'ai'], exclude: ['/user/login'] }
 ]
 
-/** 只吃首屏字典的路径：根、登录、关于、个人资料、维护页与 404 兜底。 */
+/** 只加载首屏字典的路径：根、登录、关于、个人资料、维护页与 404 默认页。 */
 export const CORE_EXACT_PATHS = ['/', '/:pathMatch(.*)*']
 /**
  * /notifications 走 notificationCenter + nav：两者都在首屏字典里（core.ts），
@@ -97,10 +97,6 @@ const loadedNamespaces = new Set<LocaleNamespace>()
 
 export function localeMessages(): Record<string, unknown> {
   return runtimeMessages
-}
-
-export function isNamespaceLoaded(name: LocaleNamespace): boolean {
-  return loadedNamespaces.has(name)
 }
 
 /** 拉取单个字典；重复调用只命中模块缓存，返回值形如 `{ ai: {...} }`。 */

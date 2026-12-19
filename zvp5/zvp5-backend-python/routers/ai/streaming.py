@@ -57,7 +57,7 @@ _logger = logging.getLogger(__name__)
 
 
 def _stream_failure_code(exc: BaseException) -> str:
-    """异常 → 前端码表里有的错误码（不认识的失真成通用码）。
+    """异常 → 前端码表里有的错误码（无法识别的降级为通用码）。
 
     只记码不记 message：上游 message 可能带正文，不能进日志/审计。
     """
@@ -72,7 +72,7 @@ def _looks_like_sse(chunk: bytes) -> bool:
 
     SSE 的块一定以字段名开头（``data:`` / ``event:`` / ``id:`` / ``retry:``，或
     注释行 ``:``）；而「200 + 普通 JSON」的首字节是 ``{``。空块按 SSE 处理：
-    那只是上游还没吐内容，不该被猜成 JSON 去 ``json.loads``。
+    那只是上游尚未返回内容，不应被当作 JSON 去 ``json.loads``。
     """
     head = bytes(chunk or b"")[:16].decode("utf-8", "replace").lstrip().lower()
     if not head:
@@ -102,7 +102,7 @@ def _sse_stream_response(frames: list[bytes], request_id: str) -> StreamingRespo
 def _client_stream_response(response: JSONResponse, request_id: str) -> Response:
     """非流式的结果回给**要流式**的客户端：整包成一帧 SSE。
 
-    客户端发了 ``stream: true``，解析器只认 SSE 帧。不包装的话它只会看到
+    客户端发了 ``stream: true``，解析器仅接受 SSE 帧。不包装的话它只会看到
     「200 + application/json」，前端把它当空流/截断处理——这与「回退非流式」的
     初衷正好相反。非 200 不包装：那时响应头还没发，应该给一个干净的错误状态码。
     """
@@ -127,9 +127,9 @@ async def _stream_completion(
 ):
     """流式对话：**首字节前**还能改主意，首字节之后只能在流里报错。
 
-    与非流式的关系（这一版修掉的两个坑）：
+    与非流式的关系（这一版修复的两个问题）：
 
-    * 以前只吃 ``candidates[0]``：第一个候选废了整条请求就废。现在逐候选尝试，
+    * 以前只使用 ``candidates[0]``：第一个候选失败整条请求就失败。现在逐候选尝试，
       首帧前失败交给 :func:`_blocking_completion` 按**既有**重试语义处理（同一
       个候选先回退非流式，可重试就换下一个候选）——不另写一套重试；
     * 以前上游 4xx 在 ``client.stream()`` 里抛出时响应头已经发出，只能写一帧
@@ -142,8 +142,8 @@ async def _stream_completion(
     started = time.monotonic()
     snapshot = audit.roles_snapshot(roles)
 
-    # 上游请求发出前最后看一眼封禁：响应头还没发，这里还能给一个干净的 403。
-    # 入口闸只在请求开始时判过一次，而排队/换 provider 的这段时间足够落下一次封禁。
+    # 上游请求发出前最后复查封禁状态：响应头尚未发出，这里仍能返回正常的 403。
+    # 入口校验只在请求开始时执行过一次，而排队/切换 provider 的时间足够产生一次新的封禁。
     if await ban_state.is_banned(user_oid):
         await _reject_http(
             user_oid=user_oid,
@@ -192,14 +192,14 @@ async def _stream_completion(
                 roles_snapshot=snapshot,
             )
 
-        # 并发闸门必须在返回 StreamingResponse 之前拿到：进了生成器再报 429 时响应
-        # 头已经发出去了，客户端只会看到一个空流。探首帧也在这把闸门里——探测同样
-        # 占着一条上游连接，绕过去等于给并发上限开了个口子。
+        # 并发限制必须在返回 StreamingResponse 之前获取：进入生成器后再返回 429 时响应
+        # 头已经发出，客户端只会看到一个空流。首帧探测也在该限制内——探测同样
+        # 占用一条上游连接，绕过它会突破并发上限。
         guard = routing.slot()
         try:
             await guard.__aenter__()
         except RouteError as exc:
-            # 同非流式：闸门满不是上游故障，不计入熔断。
+            # 同非流式：并发限制已满不是上游故障，不计入熔断。
             return await _reject(
                 exc,
                 user_oid=user_oid,
@@ -213,9 +213,9 @@ async def _stream_completion(
                 roles_snapshot=snapshot,
             )
 
-        # 手动进上下文管理器就没有兜底：每个出口都得自己还槽，漏一个就永久吃掉
-        # 一格并发（漏满 8 次后全站 429，直到重启）。``released`` 让归还幂等——
-        # 重入会多还一格，等于把并发上限悄悄放大。
+        # 手动进入上下文管理器就没有后备保护：每个出口都必须自行释放槽位，漏掉一个就会永久占用
+        # 一格并发（漏满 8 次后全站返回 429，直到重启）。``released`` 使释放操作幂等——
+        # 重复释放会多归还一格，等于静默放大并发上限。
         released = False
 
         async def _release_slot() -> None:
@@ -232,13 +232,13 @@ async def _stream_completion(
         try:
             stream_unsupported = await _stream_unsupported_cached(key, model)
         except BaseException:
-            # 负缓存查询也是 await 点：客户端在这里断开同样会跳过后面的还槽。
+            # 负缓存查询也是 await 点：客户端在这里断开同样会跳过后续槽位释放。
             await _release_slot()
             raise
 
         if stream_unsupported:
-            # 负缓存命中：一小时内的第二次请求。这个上游明确不吃流式，别再拿一次
-            # 必废的流式调用去试——直接以非流式起步（结果照样包成 SSE 帧）。
+            # 负缓存命中：一小时内的第二次请求。该上游明确不支持流式，不要再用一次
+            # 必然失败的流式调用重试——直接以非流式请求开始（结果照样封装成 SSE 帧）。
             await _release_slot()
             return _client_stream_response(
                 await _blocking_completion(
@@ -265,7 +265,7 @@ async def _stream_completion(
         try:
             first = await stream_iter.__anext__()
         except StopAsyncIteration:
-            # 200 但一个字节都没有：按空流透传（与改造前一致），不猜原因。
+            # 200 但一个字节都没有：按空流透传（与改造前一致），不推断原因。
             first = b""
             stream_iter = None
         except BaseException as exc:  # noqa: BLE001 - 取消也是 BaseException，也得还槽
@@ -350,8 +350,8 @@ async def _stream_completion(
                 roles_snapshot=snapshot,
             )
 
-        # 首帧到手。Content-Type 说不是 SSE（或没说）时按形状判断：200 + JSON 是
-        # 「上游把 stream 开关当没看见」，不是错误。
+        # 首帧到手。Content-Type 表示不是 SSE（或未提供）时按响应格式判断：200 + JSON 表示
+        # 「上游忽略了 stream 开关」，不是错误。
         content_type = str(meta.get("content_type") or "").lower()
         if "text/event-stream" in content_type:
             json_body = False
@@ -372,7 +372,7 @@ async def _stream_completion(
             # 「首块到达」而不是「首字生成」：客户端正是在这一刻开始看到内容。
             "first_token_ms": _elapsed_ms(started) if first else None,
             # 回答正文只为一件事被留下来：``AI_PROMPT_AUDIT.ANSWER_TEXT``（合规审计）。
-            # 有上限：流式理论上可以吐很久，留存区分不出「长回答」与「上游失控」。
+            # 有上限：流式理论上可以持续输出很久，留存区分不出「长回答」与「上游失控」。
             "answer": bytearray(),
         }
 
@@ -391,7 +391,7 @@ async def _stream_completion(
             try:
                 if json_body:
                     # 200 但不是 SSE：把整个 body 当普通 JSON 读出来，包成一帧回给
-                    # 客户端（它要的是流，前端只认 SSE 帧）。
+                    # 客户端（它需要的是流，前端仅接受 SSE 帧）。
                     raw = bytearray(first or b"")
                     if stream_iter is not None:
                         async for piece in stream_iter:
@@ -412,11 +412,11 @@ async def _stream_completion(
                 else:
                     async for chunk in _upstream_chunks():
                         # 计费估算只看正文增量：tracker 内部已经按帧解析过一遍，
-                        # 这里只是把「已解析出的正文字符数」抄进 state。
+                        # 这里只是把「已解析出的正文字符数」写入 state。
                         tracker.feed(chunk)
                         state["chars"] = tracker.content_chars
                         if state["first_token_ms"] is None and chunk:
-                            # 探测阶段的首块是空的（上游握手后先吐了个空块）：
+                            # 探测阶段的首块是空的（上游握手后先返回了一个空块）：
                             # 真正的「首块到达」在这里。
                             state["first_token_ms"] = _elapsed_ms(started)
                         if audit_oid and len(state["answer"]) < STREAM_CAPTURE_MAX_BYTES:
@@ -429,8 +429,8 @@ async def _stream_completion(
                             chunks % BAN_CHECK_EVERY_CHUNKS == 0
                             and await ban_state.is_banned(user_oid)
                         ):
-                            # 已经吐出去的正文只能留在客户端，但**不能继续生成**：
-                            # 多吐的每一句都是被封账号拿到的内容。error 帧 + [DONE]
+                            # 已经输出的正文只能留在客户端，但**不能继续生成**：
+                            # 多输出的每一句都是被封账号拿到的内容。error 帧 + [DONE]
                             # 让客户端知道是中止，而不是以为模型说完了。
                             state["status"] = _audit_status(USER_BANNED_CODE)
                             state["error_code"] = USER_BANNED_CODE
@@ -448,7 +448,7 @@ async def _stream_completion(
             except Exception as exc:  # noqa: BLE001 - 已开始输出，只能收尾
                 # 走到这里说明响应头（200 + text/event-stream）早就发出去了，状态码
                 # 改不了。以前只写一条 warning 就结束生成器，客户端拿到的是
-                # 「200 + 空 body」——前端只能猜成「被截断」。现在把失败作为一帧
+                # 「200 + 空 body」——前端只能将其判断为「被截断」。现在把失败作为一帧
                 # 显式写进流里，已发过的正文保留，后面跟 error 帧 + [DONE] 收尾。
                 code = _stream_failure_code(exc)
                 state["status"] = _audit_status(code)
@@ -465,7 +465,7 @@ async def _stream_completion(
             finally:
                 # 槽必须在任何可被取消的 await **之前**还：客户端中途断开时 anyio
                 # 会把 CancelledError 注入这个 finally，之后第一个 await 就再抛一次，
-                # 排在它后面的收尾全部跳过——以前正是这样漏槽 + 丢审计/扣费的。
+                # 排在它后面的收尾全部跳过——此前正是这样漏放槽位并丢失审计/扣费记录。
                 await _release_slot()
                 # 客户端断开/中途返回时也要把上游连接关掉（httpx 的 stream 上下文
                 # 由生成器的 aclose 驱动）。
@@ -500,8 +500,8 @@ async def _stream_completion(
                     units = ai_usage.estimate_af(
                         estimated_prompt_chars, state["chars"], rate
                     )
-                # 每一步单独兜住：一步失败（或断连后只剩同步机会）不能把后面的
-                # 审计/扣费一起带走；槽已经在上面还过了，这里失败不会造成泄漏。
+                # 每一步单独捕获异常：一步失败（或断连后只剩同步机会）不能影响后面的
+                # 审计/扣费；槽位已在上面释放，这里失败不会造成泄漏。
                 await _teardown_step(
                     "audit",
                     audit.record(
@@ -553,8 +553,8 @@ async def _stream_completion(
             },
         )
 
-    # 走到这里说明候选全都在解凭据/并发闸门阶段就没了（正常不会：上面每条路径
-    # 都会 return）。保留一个兜底，别让函数隐式返回 None。
+    # 走到这里说明候选全部在凭据解析/并发限制阶段被排除（正常情况下不会：上面每条路径
+    # 都会 return）。保留一个默认返回，避免函数隐式返回 None。
     return _openai_error(
         503, "AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, request_id=request_id
     )

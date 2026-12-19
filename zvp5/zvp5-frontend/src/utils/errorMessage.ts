@@ -7,19 +7,19 @@ import {
 } from '@/api/ai/errors'
 
 /**
- * 错误文案的统一收口。
+ * 错误文案的统一处理。
  *
  * 后端 4xx/5xx 的 `detail` 大量是英文整句（Permission denied / User not found …），
- * 历史上前端每个页面各写一份「取 detail，取不到就兜底」的提取器，英文原样糊到用户脸上。
+ * 历史上前端每个页面各写一份「取 detail，取不到就用默认值」的提取器，英文原样展示给用户。
  * 这里把三件事收在一处：
  *   1. 从 axios 错误 / AiRequestError / 普通 Error 里取出可展示的 detail；
  *   2. 命中的英文整句换成中文（EN_ERROR_MESSAGES / INTERNAL_MESSAGE_PATTERNS）；
- *   3. 取不到就回落到调用方给的 i18n key，再回落到通用中文兜底。
+ *   3. 取不到就回落到调用方给的 i18n key，再回落到通用中文默认文案。
  *
- * 未命中映射表的 detail 一律原样返回：宁可露出原文，也不把排查信息吞成一句「请求失败」。
+ * 未命中映射表的 detail 一律原样返回：宁可露出原文，也不把排查信息替换成一句「请求失败」。
  */
 
-/** 彻底取不到任何可展示信息时的中文兜底。 */
+/** 彻底取不到任何可展示信息时的中文默认文案。 */
 export const DEFAULT_ERROR_MESSAGE = '请求失败，请稍后重试'
 
 /**
@@ -256,7 +256,7 @@ export function errorDetailOf(error: unknown): string {
   if (message) {
     return message
   }
-  // aiRequest 会把字符串 detail 塞进 code（message 为空），这里一并取出。
+  // aiRequest 会把字符串 detail 放进 code（message 为空），这里一并取出。
   return typeof record.code === 'string' ? record.code.trim() : ''
 }
 
@@ -272,7 +272,7 @@ function resolveAiErrorMessage(error: unknown): string | null {
   if (!aiError) {
     return null
   }
-  // AiRequestError 构造时会把 code 兜成 message；这种「没有正文」的情况要走映射表。
+  // AiRequestError 构造时会把 code 设为 message；这种「没有正文」的情况要走映射表。
   if (aiError.message && aiError.message !== aiError.code) {
     return translateMessage(aiError.message)
   }
@@ -284,7 +284,7 @@ function resolveAiErrorMessage(error: unknown): string | null {
 }
 
 /**
- * 取不到兜底文案时统一的空串语义：调用方可以 `|| 自己的默认文案`。
+ * 取不到可用文案时统一的空串语义：调用方可以 `|| 自己的默认文案`。
  */
 export function resolveErrorMessageOr(error: unknown, fallbackText: string): string {
   const message = resolveDetailChain(error)
@@ -299,7 +299,7 @@ function resolveDetailChain(error: unknown): string {
   const response = responseOf(error)
   if (response) {
     // 有响应体时只认后端 detail；axios 的 message（Request failed with status code 400）
-    // 只是状态码复述，没有任何展示价值，取不到 detail 就交给调用方兜底。
+    // 只是状态码复述，没有任何展示价值，取不到 detail 就交给调用方提供默认文案。
     return translateMessage(detailFromBody(response.data))
   }
   const detail = errorDetailOf(error)
@@ -307,8 +307,8 @@ function resolveDetailChain(error: unknown): string {
     return ''
   }
   // 没有响应体的异常（Network Error / timeout / 普通 Error 或 aiRequest 的结构化错误）：
-  // 机器代号（AI_HTTP_500 / DEVICE_REQUIRED）不是人话，一律交给调用方兜底；
-  // 其余命中映射表就换中文，未命中的原文保留，避免吞掉排查信息。
+  // 机器代号（AI_HTTP_500 / DEVICE_REQUIRED）不是可读文案，一律交给调用方提供默认文案；
+  // 其余命中映射表就换中文，未命中的原文保留，避免丢失排查信息。
   if (MACHINE_CODE_PATTERN.test(detail)) {
     return ''
   }

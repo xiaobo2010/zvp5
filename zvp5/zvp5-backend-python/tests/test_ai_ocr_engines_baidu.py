@@ -1,9 +1,9 @@
-"""百度 OCR 适配器的出站契约：真 httpx 组包，MockTransport 收口。
+"""百度 OCR 适配器的出站契约：真 httpx 组包，MockTransport 接管请求。
 
 这里**只替换传输层**（``ocr_engines._async_http_client`` → 带
 ``httpx.MockTransport`` 的 ``AsyncClient``）：URL、query、header、表单编码全部
 由 httpx 真正组装后交给断言，所以「实现里写成 JSON body」这种错误会在这里红，
-而不是靠 mock 掉适配器方法假装通过。
+而不是靠 mock 适配器方法使测试通过。
 
 不出网、不写真实凭证：所有 key/token 都是本文件里的常量。
 """
@@ -265,7 +265,7 @@ def test_empty_words_result_is_a_success(monkeypatch) -> None:
 
     result = _recognize()
 
-    # 「图上没字」是成功，不是引擎坏了。
+    # 「图上没字」是成功，不是引擎故障。
     assert result["text"] == ""
     assert result["lines"] == []
     assert result["engine"] == ocr_engines.KIND_BAIDU

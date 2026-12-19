@@ -54,7 +54,7 @@ function stateOf(partial: Partial<NotificationState>): NotificationState {
 const ACCOUNT = '507f1f77bcf86cd799439011'
 
 beforeEach(() => {
-  // 账号级内存态是模块级单例：每个用例前清干净，避免互相串数据。
+  // 账号级内存态是模块级单例：每个用例前清理干净，避免数据互相干扰。
   resetAccountNotificationState(ACCOUNT)
   resetAccountNotificationState('account-b')
 })

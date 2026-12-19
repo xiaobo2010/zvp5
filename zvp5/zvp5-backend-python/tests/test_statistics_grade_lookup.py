@@ -7,13 +7,13 @@
 都能是年级），只是没有对应数据；422 留给「参数本身不合法」（如分页越界），
 而「暂无数据」用 404 才能让前端区分「查不到」与「你传错了」。
 
-钉死：
+固定：
 
 * 已知年级 → 200，返回该年级的切片（原样，不包信封）；
 * 未知年级 / 表里根本没有该键 / 键不是 dict → 404 + 中文文案，绝不 200 空数据；
 * ``get_indicators()`` 返回 ``None`` → 仍是 ``{}``（既有契约不变）。
 
-离线：stats repo 打桩，不连 Oracle。
+离线：stats repo 使用测试桩，不连 Oracle。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_statistics_grade_lookup.py -q
 """
@@ -110,7 +110,7 @@ def test_missing_section_is_404(api) -> None:
 
 @pytest.mark.parametrize("section", [None, [], "2023"])
 def test_non_mapping_section_is_404(api, section) -> None:
-    """坏数据（NULL / 列表 / 字符串）退化成 404，而不是 TypeError → 500。"""
+    """异常数据（NULL / 列表 / 字符串）退化成 404，而不是 TypeError → 500。"""
     http, _repo = api({"percentiles": section, "indicators": section})
 
     for suffix in ("percentiles", "indicators"):

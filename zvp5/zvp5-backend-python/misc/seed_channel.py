@@ -46,7 +46,7 @@ _HTTP_TIMEOUT = 15.0
 # 上限取自凭据服务：超过它 ``create_entry`` 直接 400，脚本自己再写一个数迟早漂。
 MAX_MODELS = getattr(credentials, "_MODELS_MAX", 20)
 
-# 服务层的 admin 断言只认 ``per``，凭据真正的主人由 scope 决定（shared 固定是
+# 服务层的 admin 断言仅检查 ``per``，凭据真正的主人由 scope 决定（shared 固定是
 # 24 个 0 的哨兵），所以这里构造一个「够权限的形状」就够，不需要真实管理员账号。
 ADMIN = {"id": credentials.SHARED_OWNER, "per": ["admin"]}
 

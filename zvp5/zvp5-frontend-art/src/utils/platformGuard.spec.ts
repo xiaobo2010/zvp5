@@ -143,7 +143,7 @@ function embedSelf() {
 }
 
 beforeEach(() => {
-  // 模块内藏着各会话状态与节流,每个用例都要一份干净状态
+  // 模块内保存各会话状态与节流,每个用例都需要一份干净状态
   vi.resetModules()
   reportSignals.mockClear()
   reportSignals.mockResolvedValue(true)
@@ -429,7 +429,7 @@ describe('devtools 判定', () => {
     await tick(60_000)
     expect(reportSignals).not.toHaveBeenCalled()
 
-    // 一次都不命中(无挂起、窗口正常):两个连击计数一并清零
+    // 一次都不命中(无挂起、窗口正常):两个连续命中计数一并清零
     await sampleWith(checkPlatform, timer, 0)
     await tick(60_000)
 
@@ -475,7 +475,7 @@ describe('devtools 判定', () => {
       await tick(60_000)
     }
 
-    // 恢复正常窗口尺寸:命中链断掉,后面几次仍不足 5 连
+    // 恢复正常窗口尺寸:连续命中中断,后续几次仍不足 5 次
     setWindowGaps(0, 0)
     await tick(60_000)
     await sampleWith(checkPlatform, timer, 0)
@@ -587,7 +587,7 @@ describe('按键隔离与批量语义', () => {
     setPlatformGuardAccount('1001')
     localStorage.setItem('token', 'test-token')
 
-    // 先让 iframe / bridge 的时长条件“烧至就绪”,最后一步再摘 meta,
+    // 先让 iframe / bridge 的时长条件达到阈值,最后一步再移除 meta,
     // 三路信号在同一巡检同时命中
     await checkPlatform()
     await tick(60_000)

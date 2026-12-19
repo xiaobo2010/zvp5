@@ -1,11 +1,11 @@
 """「从上游拉取模型元数据」：``POST /api/ai/models/discover`` + ``providers.list_models``。
 
-守四件事：
+固定四件事：
 
 * **预览不写库**：``apply=False`` 只回上游事实与 ``in_credential``，仓储一次都不碰；
 * **回写面严格受限**：``apply=True`` 只改凭据里**已有**模型的 ``context``——不新增
   条目、不改顺序，且只有上游真的给了窗口才算 ``applied``；
-* **门禁与文案**：admin + 密码再认证；未知渠道 404、服务端作用域 400、上游失败
+* **权限校验与文案**：admin + 密码再认证；未知渠道 404、服务端作用域 400、上游失败
   502，detail 一律中文；
 * **密钥不外泄**：响应体与日志里都不许出现明文 key（上游报错体常常回显请求头，
   所以 ``/models`` 的失败路径刻意不记报文）。
@@ -119,7 +119,7 @@ def repo(monkeypatch) -> _FakeRepo:
 
 @pytest.fixture
 def api(repo, monkeypatch):
-    """迷你 app：只挂 ``ai_models_router``，鉴权与密码再认证都换成桩。"""
+    """最小 app：只注册 ``ai_models_router``，鉴权与密码再认证都换成桩。"""
     async def _allow(token, user, *, detail=None):
         return user
 
@@ -297,7 +297,7 @@ def test_apply_without_any_change_still_invalidates_nothing(
 
 
 # ---------------------------------------------------------------------------
-# 门禁与错误码
+# 权限校验与错误码
 # ---------------------------------------------------------------------------
 
 
@@ -365,7 +365,7 @@ def test_discover_is_admin_only(api) -> None:
 
 
 def test_discover_requires_password_verification(api, monkeypatch) -> None:
-    """端点必须把前端给的 verify 令牌透传给再认证闸；缺令牌 = 403。"""
+    """端点必须把前端给的 verify 令牌透传给再认证校验；缺令牌 = 403。"""
     calls: list[tuple[str | None, str]] = []
 
     async def _verify(token, user, *, detail=None):
@@ -380,7 +380,7 @@ def test_discover_requires_password_verification(api, monkeypatch) -> None:
     assert denied.status_code == 403
     assert denied.json()["detail"] == "AI_PASSWORD_VERIFICATION_REQUIRED"
 
-    # 有令牌时闸被放行，后面才轮到「渠道不存在」（说明门禁在最前面）。
+    # 有令牌时校验通过，后面才轮到「渠道不存在」（说明权限校验在最前面）。
     passed = api.post(
         f"{PREFIX}/discover",
         json={"provider": "team", "verification_token": "verify-token"},

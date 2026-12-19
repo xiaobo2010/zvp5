@@ -62,7 +62,7 @@ warning-level rows) is the only guard, and it lives in the SQL predicate — see
   ``set_state(False, ..., "auto:retention")``，包括清理失败、审计失败、任务被
   取消。进程崩溃时不可能执行 finally —— 那一半由 ``db/system_state.py`` 的
   自动来源探针自愈（重启后探针必然为 False ⇒ 陈旧态被清除），见下面的探针注册。
-* 崩溃自愈的**前提是单 worker 进程**：进程内标志即真相。实测生产为单 worker
+* 崩溃自愈的**前提是单 worker 进程**：进程内状态即权威状态。实测生产为单 worker
   uvicorn；多 worker 会破坏该假设，必须改成带租约的外部心跳。
 """
 
@@ -97,7 +97,7 @@ DEFAULT_NOTIFICATION_VERSIONS_RETENTION_DAYS = 90
 DEFAULT_FILE_EVENTS_RETENTION_DAYS = 180
 # 只读场景会话（终端 / 文件编辑）的保留窗口：一次性排障记录，比普通会话激进。
 # 与 ``services.ai.conversations.SCENE_RETENTION_DAYS`` 同值（那里是口径来源，
-# 这里是「部署配置缺键」的兜底，不 import 以避免循环）。
+# 这里是「部署配置缺键」的后备默认值，不 import 以避免循环）。
 DEFAULT_SCENE_CONVERSATION_RETENTION_DAYS = 14
 DEFAULT_RETENTION_BATCH_SIZE = 5000
 DEFAULT_RETENTION_MAX_BATCHES = 20
@@ -147,7 +147,7 @@ _PHASE_FOR_TABLE = {
     "ai_prompt_audit": PHASE_PURGING_AI_PROMPT_AUDIT,
 }
 
-#: 五张表的进度骨架（``run_retention`` / 作业记录 / 进度端点共用一个形状）。
+#: 五张表的进度结构（``run_retention`` / 作业记录 / 进度端点共用一个形状）。
 _EMPTY_PROGRESS_TABLES = (
     "app_logs",
     "export_tasks",
@@ -158,7 +158,7 @@ _EMPTY_PROGRESS_TABLES = (
 
 
 def _empty_progress() -> dict:
-    """五张表的进度骨架（键序固定，进度端点与作业记录共用）。"""
+    """五张表的进度结构（键序固定，进度端点与作业记录共用）。"""
     return {
         **{table: {"deleted": 0, "remaining": 0} for table in _EMPTY_PROGRESS_TABLES},
         "batches": 0,
@@ -184,9 +184,9 @@ _lock = asyncio.Lock()
 # ---------------------------------------------------------------------------
 # 进程内作业状态（handles ``GET /retention/progress``）
 #
-# **单 worker 进程内即真相**（见模块 docstring）：这些变量就是「当前清理作业」
+# **单 worker 进程内状态即权威来源**（见模块 docstring）：这些变量就是「当前清理作业」
 # 的唯一来源，没有外部存储。``_auto_purge_running`` 同时是自动来源探针。
-# ``_job_lock`` 只圈住纯内存的读改写（绝不跨 await），因此不会阻塞事件循环。
+# ``_job_lock`` 只保护纯内存的读改写（绝不跨 await），因此不会阻塞事件循环。
 # ---------------------------------------------------------------------------
 _job_lock = threading.Lock()
 _auto_purge_running = False
@@ -415,8 +415,8 @@ async def _drain(
     either way: one run must not turn into an unbounded delete.
 
     ``on_batch(total, batches)``（可选）在**每批提交之后**立刻回调，供后台作业
-    更新进程内进度；它必须同步、廉价、不抛异常（这里不做保护，回调抛了就把
-    清理带崩，不如让它 500）。
+    更新进程内进度；它必须同步、廉价、不抛异常（这里不做保护，回调抛出异常会
+    使清理失败，不如让它返回 500）。
     """
     total = 0
     batches = 0
@@ -935,7 +935,7 @@ async def _orchestrate(job: dict) -> dict:
             raise RuntimeError(f"进入维护模式失败，已放弃本次清理：{exc!r}") from exc
 
         try:
-            # 状态已落库：新连接由 realtime.MaintenanceSocketGuard 在握手阶段挡掉；
+            # 状态已落库：新连接由 realtime.MaintenanceSocketGuard 在握手阶段拒绝；
             # 已建立的连接必须立刻断开（前端不会自己掉线）。断连失败不阻断清理。
             await realtime.disconnect_all_clients()
         except Exception as exc:
@@ -955,7 +955,7 @@ async def _orchestrate(job: dict) -> dict:
         try:
             system_state.set_state(False, None, None, AUTO_MAINTENANCE_ACTOR)
         except Exception as exc:
-            # 恢复失败要大声喊出来：这是「全站 503 卡死」的唯一来源。进程内的
+            # 恢复失败必须显式记录：这是「全站 503 卡死」的唯一来源。进程内的
             # 标志随后会复位，于是下一次 is_enabled() 的自动来源探针会把它自愈
             # 掉（单 worker 前提，见模块 docstring）。
             print(f"retention: failed to leave maintenance: {exc!r}")
@@ -975,7 +975,7 @@ async def _run_job(job: dict) -> dict:
         try:
             await _write_run_audit(result, job["actor"])
         except Exception as exc:
-            # 清理已经发生；审计失败不能把结果吞掉（与定时侧既有行为一致）。
+            # 清理已经发生；审计失败不能忽略结果（与定时侧既有行为一致）。
             print(f"retention: audit write failed: {exc!r}")
 
         _finish_job(job, JOB_STATE_DONE, result=result)
@@ -998,7 +998,7 @@ async def _purge_under_maintenance(actor: str) -> dict:
 
 
 async def _background_purge(job: dict) -> None:
-    """后台任务体：把作业跑完，异常吞掉（不能变成 "never retrieved" 噪音）。"""
+    """后台任务体：把作业执行完，捕获忽略异常（不能变成 "never retrieved" 噪音）。"""
     try:
         await _run_job(job)
     except asyncio.CancelledError:
@@ -1033,8 +1033,8 @@ def start_background_purge(actor: str) -> dict:
 def progress_snapshot() -> dict:
     """``GET /api/system/db/retention/progress`` 的 ``data``（设计 §5.5，逐字）。
 
-    进程内作业状态 + 持久化维护态：作业跑完（或从未跑过）也返回同一套键，
-    形状可预期。``running`` 只在作业真的在飞时为 True；跑完的作业留在顶层字段
+    进程内作业状态 + 持久化维护态：作业执行完（或从未运行过）也返回同一套键，
+    形状可预期。``running`` 只在作业正在运行时为 True；已完成的作业留在顶层字段
     上（``phase`` = done/failed，结果在 ``result``），``last_run`` 是再上一次。
     """
     with _job_lock:

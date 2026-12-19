@@ -303,7 +303,7 @@ export async function listRecentRuns(limit = 5): Promise<AiRun[]> {
   return Array.isArray(data?.runs) ? data.runs : []
 }
 
-/** 形状不认识时给一个空 run：界面据此显示「未知状态」而不是崩掉。 */
+/** 形状无法识别时给一个空 run：界面据此显示「未知状态」而不是崩溃。 */
 function emptyRun(runId: string): AiRun {
   return {
     oid: runId,

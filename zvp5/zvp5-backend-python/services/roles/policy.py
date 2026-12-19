@@ -42,8 +42,8 @@ logger = logging.getLogger(__name__)
 # 用 ``time.monotonic`` 计时，系统时间跳变不会拉长或立刻作废缓存。
 REFRESH_SECONDS = 5.0
 
-#: 版本闸生效时最多多久不回源数据库（秒）。版本号只能证明「没人通过 API 改过」，
-#: 挡不住直接改库；5 分钟的强制回源是最坏情况下的兜底。
+#: 版本校验生效时最多多久不回源数据库（秒）。版本号只能证明「没人通过 API 改过」，
+#: 挡不住直接改库；5 分钟的强制回源是最坏情况下的后备保障。
 FULL_RELOAD_SECONDS = 300.0
 
 #: Redis 里本域的版本键（写策略时由 ``cache.flush_scopes(["roles"])`` 自增）。
@@ -69,7 +69,7 @@ FEATURE_KEYS: tuple[str, ...] = (
 )
 
 # 说明：这里**不给**每个 key 配中文名。展示文案属于前端（``manage.ts`` 的
-# ``rolePolicies`` 段），后端再抄一份只会让两处文案各自漂移；``FEATURE_KEYS``
+# ``rolePolicies`` 段），后端再复制一份只会让两处文案各自漂移；``FEATURE_KEYS``
 # 的注释里有一句口径说明，够 review 用了。
 
 #: 可编辑（可落库）的角色。``admin`` 不在此列 —— 见模块头的第 2 点。
@@ -80,7 +80,7 @@ EDITABLE_ROLES: tuple[str, ...] = ("department", "secretary", "student")
 #: ``AI_OCR_AF_COST`` AF），``schedule`` 是「能建几条定时任务」，与 AF 无关。
 QUOTA_KINDS: tuple[str, ...] = ("af", "schedule")
 
-#: 额度取数的角色优先级（第一个命中的角色说了算，不叠加、不取最大值）。
+#: 额度取数的角色优先级（以第一个匹配的角色为准，不叠加、不取最大值）。
 QUOTA_ROLE_PRIORITY: tuple[str, ...] = EDITABLE_ROLES
 
 #: department 在 V043 之前拿不到的能力：导出/导入/日志/通知/封禁只读/配额管理
@@ -102,7 +102,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
             key: key not in ADMIN_ONLY_FEATURE_KEYS for key in FEATURE_KEYS
         },
         # af 按 OCR 等效口径折算：1 次 OCR = 100 AF（AI_OCR_AF_COST），
-        # 学生会每人每月等效 100 次识别 = 10_000 AF；对话吃同一池子。
+        # 学生会每人每月等效 100 次识别 = 10_000 AF；对话与 OCR 共用同一额度池。
         "quotas": {"af": 10_000, "schedule": 1},
     },
     "secretary": {
@@ -152,7 +152,7 @@ def reset_cache() -> None:
 
 
 def invalidate() -> None:
-    """写后失效：下一次 :func:`ensure_fresh` 必刷（不等 TTL、也不受版本闸影响）。"""
+    """写后失效：下一次 :func:`ensure_fresh` 必刷（不等 TTL、也不受版本校验影响）。"""
     global _last_refresh, _last_full_read
     _last_refresh = 0.0
     _last_full_read = 0.0
@@ -170,7 +170,7 @@ def _repo():
 
 
 async def _current_version() -> int | None:
-    """Redis 里的角色策略版本号；Redis 不可用返回 ``None``（闸门禁用，照旧读库）。"""
+    """Redis 里的角色策略版本号；Redis 不可用返回 ``None``（版本校验禁用，照旧读库）。"""
     try:
         return await cache.version_or_none(VERSION_SCOPE)
     except Exception:  # noqa: BLE001 - 缓存层不该影响策略读取
@@ -178,7 +178,7 @@ async def _current_version() -> int | None:
 
 
 async def refresh(*, force: bool = False) -> None:
-    """重建进程内快照；``force`` 绕过版本闸直接回源。
+    """重建进程内快照；``force`` 绕过版本校验直接回源。
 
     每次先花一次 Redis GET 看 ``roles`` 版本号：版本没变、且上次回源不到
     :data:`FULL_RELOAD_SECONDS` → 库里一定还是那份，直接返回。写路径
@@ -218,8 +218,8 @@ async def refresh(*, force: bool = False) -> None:
             role = row.get("role")
             key = row.get("feature_key")
             if role not in EDITABLE_ROLES or key not in FEATURE_KEYS:
-                # 手工改库能绕过 CHECK 里没覆盖的部分（比如加了个新 key 但代码还没
-                # 认）：忽略而不是崩，错误在日志里可见。
+                # 手工改库能绕过 CHECK 未覆盖的部分（比如加了新 key 但代码尚未
+                # 支持）：忽略而不崩溃，错误在日志中可见。
                 logger.warning("忽略无法识别的角色开关：%r/%r", role, key)
                 continue
             features[(str(role), str(key))] = bool(row.get("enabled"))
@@ -310,7 +310,7 @@ def monthly_limit(roles: Iterable[str] | None, kind: str) -> int | None:
     """角色级月额度；``None`` = 没有意见（admin 无限 / kind 不是角色级）。
 
     * ``admin`` → ``None``：调用方按「无限」处理（:func:`effective_policy` 会把它
-      显式翻成 ``unlimited=True``）。
+      显式转换为 ``unlimited=True``）。
     * ``kind`` 不在 :data:`QUOTA_KINDS` 里（例如站点级 ``ocr_tencent``，或 V051
       之前的历史 kind ``chat`` / ``ocr``）→ ``None``：站点额度是平台出资的口径，
       与角色无关，调用方继续走自己的链路。
@@ -373,7 +373,7 @@ async def all_policies(force: bool = True) -> dict[str, Any]:
     return {
         "roles": [_role_view(role) for role in EDITABLE_ROLES],
         "editable_roles": list(EDITABLE_ROLES),
-        # 纯 key 数组（顺序即 UI 顺序）：前端用 ``ROLE_FEATURE_KEYS`` 兜底，
+        # 纯 key 数组（顺序即 UI 顺序）：前端用 ``ROLE_FEATURE_KEYS`` 作为默认回退，
         # 后端只保证「后端认哪些 key」，文案不在这里。
         "feature_keys": list(FEATURE_KEYS),
     }
@@ -413,9 +413,9 @@ async def effective_policy(roles: Iterable[str] | None) -> dict[str, Any]:
     """当前登录人的生效策略：``{features, quotas, unlimited}``。
 
     ``quotas`` 里 ``None`` 表示该能力无限（只有 admin 会这样）；``unlimited``
-    是给前端一个明确的布尔，免得它去猜「三个额度都是 null」的含义。
+    是给前端一个明确的布尔值，免得前端推断「三个额度都是 null」的含义。
     形状刻意**不含** role / updated_*：这是「我此刻能做什么」，不是「某一行
-    配置的记录」，把配置元数据塞进来只会让人以为它是可提交回去的草稿。
+    配置的记录」，把配置元数据加入进来只会让人以为它是可提交回去的草稿。
     """
     await ensure_fresh()
     role_set = _role_set(roles)

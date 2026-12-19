@@ -1,7 +1,7 @@
 """连接池策略的纯配置测试：默认值、环境变量覆盖、以及真正传给 create_async_engine 的参数。
 
-全程不连库 —— ``create_async_engine`` 被打桩，``_pool_settings()`` 直接断言。
-这么测的原因：这个文件的全部风险都在「参数被谁悄悄写死了」，比如 pre_ping
+全程不连库 —— ``create_async_engine`` 使用测试桩替换，``_pool_settings()`` 直接断言。
+这么测的原因：这个文件的全部风险都在「参数被静默硬编码」，比如 pre_ping
 重新被硬编码回 True，或者 recycle 又变回 1800；只要能看见最终 kwargs，
 就不需要一条真连接来证明。
 """
@@ -43,7 +43,7 @@ class TestPoolDefaults:
         assert db_engine._pool_settings()["pool_pre_ping"] is False
 
     def test_recycle_defaults_to_600(self, clean_pool_env):
-        # 关掉 pre_ping 后靠主动老化兜住被对端掐断的连接，600s 是保守值。
+        # 关掉 pre_ping 后依靠主动老化回收被对端关闭的连接，600s 是保守值。
         assert db_engine._pool_settings()["pool_recycle"] == 600
 
     def test_existing_pool_sizing_unchanged(self, clean_pool_env):
@@ -93,7 +93,7 @@ class TestEnvOverrides:
 class TestGetEngineWiring:
     @pytest.fixture
     def captured(self, clean_pool_env, monkeypatch):
-        """打桩 create_async_engine + LOB hook，并把全局 _engine 复位。"""
+        """使用测试桩替换 create_async_engine + LOB hook，并把全局 _engine 复位。"""
         calls: list[_FakeEngine] = []
 
         def fake_create(url, **kwargs):
@@ -128,7 +128,7 @@ class TestGetEngineWiring:
 
     def test_no_hardcoded_pool_policy_in_get_engine(self, captured):
         # 防回归：get_engine 里不得再出现 pool_pre_ping / pool_recycle 字面量，
-        # 否则会和 **_pool_settings() 撞成 "got multiple values for keyword argument"。
+        # 否则会和 **_pool_settings() 冲突为 "got multiple values for keyword argument"。
         db_engine.get_engine()
         assert "pool_pre_ping" in captured[0].kwargs
 

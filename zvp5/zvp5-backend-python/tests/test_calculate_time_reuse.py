@@ -104,7 +104,7 @@ async def test_preset_activities_match_the_internal_lookup(repos, capsys):
     )
 
     assert preset == baseline
-    # 预取路径照旧：一次成员行查询，不再走单成员聚合。
+    # 预取路径保持不变：一次成员行查询，不再走单成员聚合。
     assert repos["member_queries"] == [(USER, "effective", [ACTIVITY_A, ACTIVITY_B])]
     assert repos["member_totals"] == [USER]
     assert repos["list_effective"] == []

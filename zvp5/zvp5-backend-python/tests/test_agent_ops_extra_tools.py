@@ -62,7 +62,7 @@ async def _async_none() -> None:
 
 @pytest.fixture
 def no_audit(monkeypatch) -> list[tuple[str, str, str]]:
-    """审计是旁路：默认吞掉，用例按需断言（action / detail / log_type）。"""
+    """审计是辅助逻辑：默认忽略，用例按需断言（action / detail / log_type）。"""
     seen: list[tuple[str, str, str]] = []
 
     async def _audit(user, action, detail, *, log_type="ai_ops_extra"):

@@ -1,4 +1,4 @@
-"""运维工具（文件 / 数据库 / SSH）的注册表、预览与权限闸。
+"""运维工具（文件 / 数据库 / SSH）的注册表、预览与权限校验。
 
 离线：没有上游、没有数据库、没有 sshd。``file_ops`` / ``db_content`` /
 ``session_scope`` / ``ssh_exec.run_once`` / ``ops_auth`` 的依赖全部换成替身，
@@ -112,7 +112,7 @@ def sessions(monkeypatch) -> list[_FakeSession]:
 
 
 def test_ops_tools_are_registered_with_frozen_kinds() -> None:
-    """名字集合写死：加一个运维工具是一次要 review 的能力扩张。"""
+    """名字集合固定：新增运维工具属于需要 review 的能力扩张。"""
     assert OPS_TOOLS <= set(tools.TOOLS)
     for name in EXPECTED_READ | PLATFORM_READ:
         assert _tool(name).kind == tools.READ, name
@@ -170,7 +170,7 @@ def test_platform_write_tools_are_direct_but_guarded() -> None:
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
         # 账号封禁/解封同样对学生会的「封号」能力开放，guard 换成同时接受
-        # admin/department 的现查库闸；设备解封仍只给系统管理员。
+        # admin/department 的现查库校验；设备解封仍只给系统管理员。
         expected_guard = (
             ops_auth.ensure_ban_operator
             if name in ("user_ban", "user_unban")
@@ -194,7 +194,7 @@ def test_params_are_well_formed_json_schema() -> None:
 
 @pytest.mark.parametrize("name", sorted(OPS_TOOLS))
 def test_non_admin_is_denied_by_permission(name: str) -> None:
-    """``permission`` 是纯函数闸：封号两项对 department 开放，其余严格 admin。"""
+    """``permission`` 是纯函数校验：封号两项对 department 开放，其余严格 admin。"""
     assert tools.run_allowed(_tool(name), ADMIN) is True
     if name in ("user_ban", "user_unban"):
         assert tools.run_allowed(_tool(name), DEPARTMENT) is True
@@ -245,7 +245,7 @@ def test_redact_masks_secrets_and_long_strings() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 权限闸
+# 权限校验
 # ---------------------------------------------------------------------------
 
 
@@ -283,7 +283,7 @@ async def test_ensure_system_admin_maps_403_to_ai_forbidden(monkeypatch) -> None
 
 @pytest.mark.asyncio
 async def test_ensure_system_admin_fails_closed(monkeypatch) -> None:
-    """闸门自己炸了也算拒绝：错误的方向只能是「不放行」。"""
+    """校验逻辑自身抛异常也视为拒绝：错误方向只能是「不放行」。"""
 
     async def _broken(user):
         raise RuntimeError("repo down")
@@ -462,7 +462,7 @@ async def test_db_row_write_prepare_requires_key_object() -> None:
 
 @pytest.mark.asyncio
 async def test_db_ddl_prepare_rejects_illegal_sql() -> None:
-    """静态闸前置：非法 SQL 连提案都不该建。"""
+    """静态校验前置：非法 SQL 连提案都不该建。"""
     with pytest.raises(AgentError) as caught:
         await _prepare("db_ddl", sql="SELECT * FROM EXPORT_TASKS")
 

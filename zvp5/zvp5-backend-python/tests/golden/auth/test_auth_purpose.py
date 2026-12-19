@@ -1,6 +1,6 @@
 """``POST /api/users/auth`` 的 ``purpose`` 契约离线测试。
 
-契约（用户拍板，严格照做）：
+契约（用户确认，严格执行）：
 
 1. ``purpose: str = "login"`` 为可选字段，省略时走登录语义（旧调用方不受影响）。
 2. 服务端钳制：``purpose == "verify"`` 时**绝不签发会话令牌**——不论 ``mode``
@@ -15,7 +15,7 @@
    内按 oid 节流），动态码错 / 过期仍一行不写。失败证据是「登录失败暴破」与
    「封禁期重试」两条规则的唯一数据源，所以密码错必须留痕且不含凭据原文。
 
-全离线：真跑 ``util.cert.validate_by_cert`` + 真 RSA/TOTP + 真 jwt，只把 users
+全离线：实际运行 ``util.cert.validate_by_cert`` + 真 RSA/TOTP + 真 jwt，只把 users
 repo 换成内存假实现、``ZVMSLog`` 换成记录器。不连数据库、不发网络。
 
 导入 ``routers.users_router`` 会在 import 时读取仓库根的 ``aes_key.txt`` /

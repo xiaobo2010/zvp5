@@ -1089,7 +1089,7 @@ function formatReason(user: BannedUser): string | null {
 </template>
 
 <style scoped>
-/* 页内二级分区导航：胶囊药丸，与平台管理页的分区胶囊同一套令牌 */
+/* 页内二级分区导航：胶囊样式，与平台管理页的分区胶囊同一套令牌 */
 .ban-sections {
   display: flex;
   align-items: center;

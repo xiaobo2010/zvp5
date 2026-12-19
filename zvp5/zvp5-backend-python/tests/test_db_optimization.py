@@ -1,17 +1,17 @@
-"""V047 结构优化：索引增删、死表下线、created_at 默认值、只增表保留窗口。
+"""V047 结构优化：索引增删、废弃表下线、created_at 默认值、只增表保留窗口。
 
 覆盖四块，全部离线（不建引擎、不连库）：
 
 * **索引**：两条新索引存在且列序正确；四条冗余索引在 models / V001 里都不再出现。
   前缀关系的证据写在用例里（被删索引的列必须是被保留索引的完整前缀，或者根本
   没有查询按那一列读）。
-* **死表**：``logs`` 从 models 与 V001 消失，V047 里有幂等的 ``DROP TABLE``。
+* **废弃表**：``logs`` 从 models 与 V001 消失，V047 里有幂等的 ``DROP TABLE``。
 * **默认值**：所有带 ``created_at`` 的表除 ``ai_api_keys``（它早已有）之外都是
   ``DEFAULT SYSTIMESTAMP``，且 V047 逐表补了 ``MODIFY``。
 * **保留窗口**：四张只增表的默认天数、防御式读法、``DELETE`` 的 SQL 形状，以及
   ``run_append_only_retention`` 用各自窗口 + 同一批量/批次上限 drain。
 
-跑法：``.venv/bin/python -m pytest tests/test_db_optimization.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_db_optimization.py -q``
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def _v047_sql() -> str:
 
 
 def test_ban_violations_gets_a_created_at_index_for_the_admin_page():
-    """管理页是「全表 created_at 倒序」，两条复合索引都以 user_oid 打头。"""
+    """管理页是「全表 created_at 倒序」，两条复合索引都以 user_oid 作为首列。"""
     indexes = _index_columns("ban_violations")
 
     assert indexes["ix_ban_violations_created"] == ["created_at"]
@@ -80,7 +80,7 @@ def test_ban_violations_gets_a_created_at_index_for_the_admin_page():
 
 
 def test_ai_call_logs_gets_a_status_created_index():
-    """单 status 过滤吃不到 (endpoint, status, created_at) 的首列。"""
+    """单 status 过滤无法使用 (endpoint, status, created_at) 的首列。"""
     indexes = _index_columns("ai_call_logs")
 
     assert indexes["ix_ai_call_logs_status_created"] == ["status", "created_at"]
@@ -148,7 +148,7 @@ def test_v001_carries_no_dropped_index():
 
 
 # ---------------------------------------------------------------------------
-# 死表下线
+# 废弃表下线
 # ---------------------------------------------------------------------------
 
 

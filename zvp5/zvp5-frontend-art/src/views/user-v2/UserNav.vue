@@ -103,7 +103,7 @@ const navs = computed<NavItem[]>(() => [
   },
   {
     // 站内通知收件箱。管理员不显示：他们已经有 /manage/notifications 的
-    // 编辑 + 发送页，两个「通知」入口放在一起会互相打架。
+    // 编辑 + 发送页，两个「通知」入口放在一起会互相冲突。
     icon: Bell,
     name: 'notifications',
     path: '/notifications',
@@ -335,7 +335,7 @@ onMounted(() => {
   if (itemsRef.value) resizeObserver.observe(itemsRef.value)
   window.addEventListener('resize', onResize)
 
-  /* 首帧兜底：mounted 后连续两帧时字体、Vite 异步注入的 art-pages.css、ElIcon
+  /* 首帧保底：mounted 后连续两帧时字体、Vite 异步注入的 art-pages.css、ElIcon
      里的 svg 都可能还没参与布局，offset* 会读到 0，小圈就贴在左上角。这里连续两帧、
      以及字体就绪后再各校一次（字体变化会改变图标/项宽，位置会整体平移）。 */
   rafHandles = [
@@ -413,7 +413,7 @@ function reduceMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 }
 
-/** 与 --yg-dur-page 同源；读不到令牌就返回 0（宁可少拦一次点击，也不能把开关锁死） */
+/** 与 --yg-dur-page 同源；读不到令牌就返回 0（宁可少拦截一次点击，也不能让开关停留在锁定状态） */
 function themeSpinMs() {
   const raw = getComputedStyle(document.documentElement).getPropertyValue('--yg-dur-page').trim()
   const value = Number.parseFloat(raw)
@@ -423,7 +423,7 @@ function themeSpinMs() {
   return 0
 }
 
-/** 解锁旋转态：animationend、快照过渡结束、令牌兜底三路都汇到这里，重复调用无副作用 */
+/** 解锁旋转态：animationend、快照过渡结束、令牌保底三路都汇到这里，重复调用无副作用 */
 function endThemeSpin() {
   window.clearTimeout(spinTimer)
   spinTimer = 0
@@ -451,7 +451,7 @@ function toggleDark() {
   } else {
     apply()
   }
-  /* 兜底：动画事件可能被系统策略吞掉，这里按同一令牌时长无条件解锁 */
+  /* 保底：动画事件可能被系统策略忽略，这里按同一令牌时长无条件解锁 */
   spinTimer = window.setTimeout(endThemeSpin, themeSpinMs())
 }
 

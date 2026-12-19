@@ -143,7 +143,7 @@ class MaintenanceError(Exception):
 
 
 class JobBusy(RuntimeError):
-    """本进程内已有一个维护作业在跑。"""
+    """本进程内已有一个维护作业正在运行。"""
 
     def __init__(self, message: str = BUSY_MESSAGE, phase: str | None = None) -> None:
         super().__init__(f"{message}（当前阶段：{phase}）" if phase else message)
@@ -266,7 +266,7 @@ def _normalize_scopes(scopes: Sequence[str] | None) -> list[str]:
 async def _component(
     session: Any, name: str, statement: Any
 ) -> tuple[list[Any] | None, dict[str, Any]]:
-    """跑一条字典查询；失败降级成组件级 ``available=False``（不抛给上层）。"""
+    """执行一条字典查询；失败降级成组件级 ``available=False``（不抛给上层）。"""
     try:
         result = await asyncio.wait_for(
             session.execute(statement), timeout=STATEMENT_TIMEOUT_SECONDS
@@ -722,7 +722,7 @@ async def build_plan(
 
 
 # ---------------------------------------------------------------------------
-# 缓存刷新（消费 db.cache 的共享接口；对方未落地时退化）
+# 缓存刷新（使用 db.cache 的共享接口；对方尚未实现时降级）
 # ---------------------------------------------------------------------------
 
 
@@ -730,7 +730,7 @@ async def _flush_scopes(scopes: Sequence[str]) -> dict[str, int]:
     """按逻辑域失效缓存。
 
     优先走 ``db.cache.flush_scopes``（SCAN+UNLINK 精确删除 + epoch 自增）。对方
-    车道尚未落地时退回 ``bump_epoch``：缓存 key 里带 epoch（``zvms:names:<v>:…``
+    功能尚未实现时回退到 ``bump_epoch``：缓存 key 里带 epoch（``zvms:names:<v>:…``
     这类），INCR 后旧 key 立即不可达，等价于整域失效；``user``/``auth`` 这类不带
     epoch 的精确 key 只能等各自的 60s TTL（比现状的 10 分钟窗口已收窄一个量级）。
     这里**不做** ``cache.forget()`` 空调用——没有可枚举的 key 清单，删不了任何东西。
@@ -772,11 +772,11 @@ async def flush_cache(scopes: Sequence[str] | None = None) -> dict[str, Any]:
 async def refresh_snapshots() -> dict[str, bool]:
     """强制回源重建进程内快照（设置中心 / 角色策略）。
 
-    两处 ``refresh()`` 都带版本闸（版本没变 + 未到 5 分钟 → 直接返回），而
+    两处 ``refresh()`` 都带版本校验（版本没变 + 未到 5 分钟 → 直接返回），而
     ``POST /cache/refresh`` 的语义是「我现在就要库里那份」，所以必须
-    ``force=True`` 绕过闸门；否则「点了刷新但没回源」。
+    ``force=True`` 绕过版本校验；否则「点击刷新但未回源」。
 
-    两处内部都已「失败回落默认值」，这里再兜一层只是保证一个坏掉的刷新不会
+    两处内部都已「失败回落默认值」，这里再做一层后备处理，只保证一个刷新失败不会
     把另一个也带下去；返回的 bool 就是「这次是否刷新成功」。
     """
     result = {"settings": False, "roles": False}
@@ -978,7 +978,7 @@ async def _execute_job(job: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _run_job(job: dict[str, Any]) -> None:
-    """跑完一个作业；**任何**异常都收尾成 failed（不向外抛）。"""
+    """执行完一个作业；**任何**异常都收尾成 failed（不向外抛）。"""
     try:
         result = await _execute_job(job)
         state = STATE_DONE

@@ -97,7 +97,7 @@ async def _enqueue_ocr(
     provider_roles: frozenset[str] = ai_ocr.ADMIN_PROVIDER_ROLES,
 ):
     if not _has_ai_access(user):
-        # 门禁拒绝也要留一行流水：否则「谁在没有权限的情况下反复试探 OCR」在
+        # 权限校验拒绝也要留一行流水：否则「谁在没有权限的情况下反复试探 OCR」在
         # 后台完全看不见（与 chat 面同一口径）。
         await _reject_http(
             user_oid=user["id"],
@@ -173,7 +173,7 @@ OCR_FILE_MIME_TYPES: dict[str, str] = {
 
 
 def _read_ocr_image(path: str) -> tuple[bytes, str]:
-    """路径 → ``(字节, mime)``：解析、类型、体积三道闸，全部复用既有口径。
+    """路径 → ``(字节, mime)``：解析、类型、体积三道校验，全部复用既有口径。
 
     同步 IO：调用方用 ``asyncio.to_thread`` 包一层（与系统文件端点同一条纪律）。
     ``FileOpError`` 原样抛出，由端点的错误翻译统一成 ``detail=<错误码>``——jail

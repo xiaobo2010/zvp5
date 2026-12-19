@@ -65,7 +65,7 @@ def _as_int(value: Any) -> int | None:
 def _latest(
     current: datetime | None, candidate: datetime | None
 ) -> datetime | None:
-    """同一角色的多行共享「最后一次修改」；取最大时间戳，不猜写入顺序。"""
+    """同一角色的多行共享「最后一次修改」；取最大时间戳，不推断写入顺序。"""
     if candidate is None:
         return current
     if current is None or candidate > current:
@@ -112,7 +112,7 @@ class OracleRolePoliciesRepo:
                 {
                     "role": mapping["role"],
                     "feature_key": mapping["feature_key"],
-                    # NUMBER(1) 在 Oracle 里没有原生 bool：0/1 在这里翻成 False/True，
+                    # NUMBER(1) 在 Oracle 里没有原生 bool：0/1 在这里转换为 False/True，
                     # 上层（DEFAULTS 合并、UI 勾选）只处理布尔。
                     "enabled": bool(_as_int(mapping["enabled"]) or 0),
                     "updated_at": mapping["updated_at"],
@@ -222,8 +222,8 @@ class OracleRolePoliciesRepo:
             # ``NO_PARALLEL`` 不是性能调优，是正确性：生产 ADB 的会话带
             # ``pdml_enabled=YES``（``PARALLEL_DEGREE_POLICY=AUTO``），这两条
             # DELETE 会被自动并行执行，随后同一事务里对**同一张表**的 INSERT
-            # 立刻撞 ``ORA-12838``（``cannot read/modify an object after
-            # modifying it in parallel``；空表也复现，2026-10-29 12:55 双人闸
+            # 立刻触发 ``ORA-12838``（``cannot read/modify an object after
+            # modifying it in parallel``；空表也复现，2026-10-29 12:55 双人审批
             # 通过后的 500 就是它）。四条语句全部串行化，换取「删+插」仍留在
             # 同一个事务里——拆开会在读者眼里出现角色矩阵的空窗期，比慢一点点
             # 糟得多。同款修法见 :mod:`db.repos.oracle.temp_passwords`。

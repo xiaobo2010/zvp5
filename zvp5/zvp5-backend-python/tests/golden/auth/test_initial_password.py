@@ -4,7 +4,7 @@
 
 1. ``util.cert.generate_initial_password``（重置路径仍在用）的四条不变量：
    长度 / 字符集 / 刻意不达强度、以及随机性（连续 50 次不重复）。
-2. 建号 vs 重置的分叉契约（用户拍板）：
+2. 建号 vs 重置的分叉契约（用户确认）：
    - ``POST /api/v1/users`` 的**建号**初始密码 == 学号（新生可用学号直接登录），
      落库哈希可用学号 ``check_password`` 通过、且不是其他学号的哈希。
    - 学号 ``pwd_strength < 3``，所以建号账号仍走「弱密码 → 5 分钟临时令牌 →
@@ -12,7 +12,7 @@
    - ``DELETE /api/v1/users/{oid}/password`` 的**重置**仍返回随机一次性密码，
      **绝不**回归学号。
 
-全离线：真跑 ``routers.users_router``（真 ``validate_number`` / 真 bcrypt），
+全离线：实际运行 ``routers.users_router``（真 ``validate_number`` / 真 bcrypt），
 只把 users repo 换成内存假实现、``inject_log`` 换成桩。不连数据库、不发网络。
 
 导入 ``util.cert`` / ``routers.users_router`` 会在 import 时读取仓库根的
@@ -146,7 +146,7 @@ def test_create_user_initial_password_is_the_student_number(client) -> None:
     assert created["business_id"] == NEW_NUMBER
     # 落库哈希可用学号验证通过 —— 初始密码就是学号。
     assert check_password(NEW_NUMBER, created["password_hash"]) is True
-    # 且不是其他学号的哈希：锁死「== 本人学号」而非任意可枚举值。
+    # 且不是其他学号的哈希：严格限定为「== 本人学号」，而非任意可枚举值。
     assert check_password(OTHER_NUMBER, created["password_hash"]) is False
 
 

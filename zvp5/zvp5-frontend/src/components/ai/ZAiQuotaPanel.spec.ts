@@ -8,7 +8,7 @@ import type { AiQuotaRequest, AiQuotaSnapshotView } from '@/api/ai'
 /**
  * 我的额度面板。
  *
- * 请求层不 mock：`@/plugins/axios` 才是替身，quota API 文件按真实路径跑一遍，
+ * 请求层不 mock：`@/plugins/axios` 才是替身，quota API 文件按真实路径执行一次，
  * envelope 拆包与 AiRequestError 的 status/detail 映射都在链路里。
  */
 

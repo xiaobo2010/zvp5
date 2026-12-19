@@ -95,7 +95,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 
-// jsdom 没有 matchMedia:宽屏断点恒为真,竖屏断点恒为假,表格走完整五列分支。
+// jsdom 没有 matchMedia:宽屏断点恒为真,竖屏断点恒为假,表格进入完整的五列分支。
 vi.mock('@vueuse/core', () => ({
   useMediaQuery: (query: string) => query.includes('min-width')
 }))

@@ -1,6 +1,6 @@
 """``POST /api/ai/conversations/{oid}/compact``：手动压缩上下文的协议面。
 
-这个端点值得单独守，因为它的**契约字段**是前端进度条与提示文案的唯一依据，而且
+这个端点值得单独覆盖，因为它的**契约字段**是前端进度条与提示文案的唯一依据，而且
 四条分支长得都很像「200」：
 
 * 成功：``compacted=true`` + 水位前后 + ``upto_seq``；
@@ -8,8 +8,8 @@
 * 降级硬截断：``compacted=true`` + ``degraded=true`` + ``reason="degraded"``；
 * 在飞 run：409 ``AI_RUN_CONFLICT``（沿用「同会话已有 run」的同一个码）。
 
-额度不足必须走既有的 429 映射（``insufficient_quota``），不能冒成 500；协议层崩溃
-则必须是可解析的信封，而不是裸栈。全部离线：服务层是桩，HTTP 面用 ``TestClient``。
+额度不足必须走既有的 429 映射（``insufficient_quota``），不能变成 500；协议层崩溃
+则必须是可解析的信封，而不是原始堆栈。全部离线：服务层是桩，HTTP 面用 ``TestClient``。
 """
 
 from __future__ import annotations

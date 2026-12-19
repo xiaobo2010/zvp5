@@ -9,7 +9,7 @@
 * 审计写失败不改状态码：登出本身已经生效。
 
 离线：users repo 是内存假实现（含可观测的 ``rotate_session``），权限派生与
-日志写入打桩，不连库、不发网络。
+日志写入使用测试桩，不连库、不发网络。
 """
 
 from __future__ import annotations

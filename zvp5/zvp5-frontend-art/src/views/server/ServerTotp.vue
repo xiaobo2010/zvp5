@@ -113,7 +113,7 @@ function tick() {
   }
 }
 
-// 过期自动续期:仅在页面可见、无请求在飞、且该 exp 窗口还没自动刷过时触发。
+// 过期自动续期:仅在页面可见、无请求在途、且该 exp 窗口还没自动刷过时触发。
 // 后台标签页不发起请求；失败由 refresh 内部落 loadError,这里不重试。
 function autoRefreshOnce() {
   if (loading.value) return
@@ -145,7 +145,7 @@ async function refresh() {
     startTimer()
   } catch (err) {
     // 403:封禁时后端返回 403 + detail='USER_BANNED'(机器可读协议,不直接展示),
-    // 由全局遮罩接管,页面级不跳转、不落错误态;其余 403 = 非本人,兜底跳 404 页
+    // 由全局遮罩接管,页面级不跳转、不落错误态;其余 403 = 非本人,回退跳转 404 页
     if (isAxiosError(err) && err.response?.status === 403) {
       if (errorDetailOf(err) === 'USER_BANNED') {
         stopTimer()

@@ -1,9 +1,9 @@
 """缓存策略的护栏：TTL 下限 + 事务型写的失效补偿。
 
 背景：读穿缓存的正确性完全依赖写路径失效。仓储代理（``db/cached_repos.py``）
-覆盖到的写会自动 forget + bump，但**自带 session 的事务写**会整体旁路代理
-（``use_cache=session is None``），DB 控制台更是直接跑任意 SQL。TTL 一旦放长，
-这两类旁路就必须显式补偿，否则读到的就是分钟级的旧数据。
+覆盖到的写会自动 forget + bump，但**自带 session 的事务写**会整体绕过代理
+（``use_cache=session is None``），DB 控制台更是直接执行任意 SQL。TTL 一旦放长，
+这两类绕过路径就必须显式补偿，否则读到的就是分钟级的旧数据。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from routers import system_db_content_router as content_router
 
 
 def test_repo_ttls_are_long_but_bounded() -> None:
-    """TTL 放宽的前提是「写路径都会失效」，所以这里只钉下限与合理性上界。"""
+    """TTL 放宽的前提是「写路径都会失效」，所以这里只固定下限与合理性上界。"""
     ttl_names = [
         "TTL_AUTH",
         "TTL_USER",

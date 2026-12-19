@@ -99,7 +99,7 @@ def test_flush_prefix_only_touches_matching_prefix(client: FakeClient) -> None:
     removed = run(cache.flush_prefix("user"))
 
     assert removed == 2
-    # ``zvms:auth`` 不以 ``zvms:user`` 开头，不该被顺手删掉。
+    # ``zvms:auth`` 不以 ``zvms:user`` 开头，不应被连带删除。
     assert set(client.data) == {"zvms:auth:aaa", "zvms:names:0:deadbeef"}
 
 

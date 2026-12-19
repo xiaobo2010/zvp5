@@ -47,7 +47,7 @@ class QuotaRequestCreate(BaseModel):
 
 
 class QuotaApproveRequest(BaseModel):
-    """通过申请：默认重置已用量，可选顺手把上限改成 ``limit``。"""
+    """通过申请：默认重置已用量，可选一并把上限改成 ``limit``。"""
 
     reset: bool = True
     limit: int | None = None

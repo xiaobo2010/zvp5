@@ -4,8 +4,8 @@
 （``{"status","code","data"}``，列表再带 ``metadata.size``），错误 ``detail`` 用
 **错误码**而不是长句——前端按 code 分支（``src/api/ai/errors.ts``）。
 
-鉴权与门禁与 agent 路由同一口径（``get_current_user`` + ``AI_ALLOWED_ROLES``）：
-会话是 agent/chat 的容器，不该另设一套白名单。门禁拒绝落一行审计——「谁在没权限
+鉴权与权限校验与 agent 路由同一口径（``get_current_user`` + ``AI_ALLOWED_ROLES``）：
+会话是 agent/chat 的容器，不应另设一套白名单。权限校验拒绝落一行审计——「谁在没权限
 的情况下反复建会话」在后台必须看得见；业务性 404/409 不落：轮询会查别人的 oid、
 也会查到已删除的会话，那些是正常控制流，记进流水只会把审计冲成噪音。
 
@@ -37,7 +37,7 @@ _logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # 会话/run 的 oid 都是 ``uuid4().hex``（32 位小写 hex）。形状不对直接当「不存在」：
-# 32 位 hex 的校验不需要一次数据库往返，也顺手挡掉把奇怪字符串塞进查询的情形。
+# 32 位 hex 的校验不需要一次数据库往返，也能拦截将异常字符串放入查询的情况。
 # 形状判定在 ``util.oid.hex_id_or_none``（24 位业务 oid 走 ``db.ids``）。
 SESSION_ID_LENGTH = 32
 
@@ -148,7 +148,7 @@ async def _audit(
 ) -> None:
     """一行 ``AI_CALL_LOGS``（``capability='chat'``，purpose 取 ``X-AI-Scene``）。
 
-    审计是旁路：``services.ai.audit.record`` 内部吞掉写入异常，不改变响应结论。
+    审计是独立辅助路径：``services.ai.audit.record`` 内部捕获并忽略写入异常，不改变响应结论。
     """
     await audit.record(
         user_oid=str(user.get("id") or ""),
@@ -189,7 +189,7 @@ def _require_agent_feature(user: dict) -> None:
     """功能开关不满足即抛 403，由 :func:`_dispatch` 翻译成既有的 ``AI_FORBIDDEN``。
 
     为什么抛 ``AgentError`` 而不是像 ``ai_agent_router`` 那样返回 ``JSONResponse``：
-    这里的判定发生在 ``action()`` 内部，抛出去才能保证「闸门恒在任何写入之前」——
+    这里的判定发生在 ``action()`` 内部，抛出去才能保证「校验总在任何写入之前」——
     包括不建会话、不写 ``AI_CALL_LOGS``、不入 run 队列。开关拒绝**不落审计**：
     角色白名单拒绝是探测信号，开关拒绝只是管理员收起了能力，记流水只会把审计
     冲成噪音（与 ``ai_agent_router._feature_denied`` 同一口径）。
@@ -208,7 +208,7 @@ async def _dispatch(
     scene: str | None,
     status_code: int = 200,
 ) -> JSONResponse:
-    """统一外壳：门禁 → 执行 → 错误翻译（``AgentError`` / 500 兜底 + 审计）。"""
+    """统一外壳：校验 → 执行 → 错误转换（``AgentError`` / 500 默认处理 + 审计）。"""
     request_id = uuid4().hex
     if not _has_ai_access(user):
         return await _forbidden(user, scene=scene, request_id=request_id)
@@ -222,7 +222,7 @@ async def _dispatch(
             request_id=request_id,
             headers=exc.headers or None,
         )
-    except Exception:  # noqa: BLE001 - 兜底：协议体必须是可解析的形状
+    except Exception:  # noqa: BLE001 - 统一异常处理：协议体必须是可解析的形状
         _logger.exception("ai conversation request failed")
         await _audit(
             user,
@@ -420,10 +420,10 @@ async def submit_run(
 ):
     """提交一次后台执行：一个事务写用户消息 + ``queued`` run，立刻 202。
 
-    紧接着 ``kick()`` 让泵去领：提交与执行解耦，浏览器关掉也跑完（§4）。
+    紧接着 ``kick()`` 让泵领取：提交与执行解耦，浏览器关闭任务也会执行完（§4）。
 
-    功能开关必须在 ``run_queue.submit`` 之前：``submit`` 内部是密码门 → 审核 →
-    灰区闸门 → 入队的固定顺序（不能在这里插一道），而开关拒绝要保证「一个 run
+    功能开关必须在 ``run_queue.submit`` 之前：``submit`` 内部是密码校验 → 审核 →
+    灰区校验 → 入队的固定顺序（不能在这里插入），而开关拒绝要保证「一个 run
     都不入队」。多出来的这次会话读是一次索引查询，换「关掉 ``ai.agent`` 之后
     不可能再有新 run」这条结论，值得。
     """
@@ -463,7 +463,7 @@ async def compact_conversation(
     与自动压缩（会话占用越过阈值时在 run 内触发）共用同一份实现，区别只有
     ``force=True``：用户点了就要压，不判阈值。
 
-    两道闸的顺序是「功能开关 → 归属（服务层 require_row）」：关掉 ``ai.agent`` 之后
+    两道校验的顺序是「功能开关 → 归属（服务层 require_row）」：关掉 ``ai.agent`` 之后
     连压缩都不该发生（它会花一次真实上游调用并扣额度）。活跃 run 的处理在服务层：
     409 ``AI_RUN_CONFLICT``，与「同会话已有 run」用同一个错误码。
     """
@@ -497,8 +497,8 @@ async def list_runs(
 ):
     """本人的 run 列表；``active`` 决定语义，``limit`` 只对 ``active=0`` 生效。
 
-    * ``active=1``（默认）：在飞 ``queued|running`` run，``created_at`` 升序。
-      重连横幅用它恢复任务；在飞 run 每用户最多一条，``limit`` 在这里没有意义
+    * ``active=1``（默认）：运行中的 ``queued|running`` run，``created_at`` 升序。
+      重连横幅用它恢复任务；运行中 run 每用户最多一条，``limit`` 在这里没有意义
       （忽略，不报错，老客户端继续可用）。
     * ``active=0``：最近 ``limit`` 条 run（任意状态），``created_at`` 倒序。
       个人首页用这一支——「最近发生了什么」不能只有成功的那几条。

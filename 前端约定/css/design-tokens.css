@@ -75,7 +75,6 @@
   --yg-color-primary-strong-active: var(--yg-sky-900);  /* 白字 9.46:1 */
 
   --yg-color-success: var(--yg-green-500);
-  --yg-color-success-hover: var(--yg-green-600);
   --yg-color-success-active: var(--yg-green-700);
   --yg-color-success-soft: var(--yg-green-50);
   --yg-color-on-success: #FFFFFF;
@@ -86,7 +85,6 @@
   --yg-color-success-strong-active: var(--yg-green-900);  /* 白字 9.30:1 */
 
   --yg-color-warning: var(--yg-orange-500);
-  --yg-color-warning-hover: var(--yg-orange-600);
   --yg-color-warning-active: var(--yg-orange-700);
   --yg-color-warning-soft: var(--yg-orange-50);
   --yg-color-on-warning: #FFFFFF;
@@ -96,7 +94,6 @@
   --yg-color-warning-strong-active: var(--yg-orange-900);  /* 白字 9.20:1 */
 
   --yg-color-danger: var(--yg-red-500);
-  --yg-color-danger-hover: var(--yg-red-600);
   --yg-color-danger-active: var(--yg-red-700);
   --yg-color-danger-soft: var(--yg-red-50);
   --yg-color-on-danger: #FFFFFF;
@@ -256,25 +253,16 @@
   --yg-dark-color-primary-strong-active: var(--yg-sky-900); /* 白字 9.46:1 */
 
   --yg-dark-color-success: var(--yg-green-500);
-  --yg-dark-color-success-hover: var(--yg-green-600);
   --yg-dark-color-success-active: var(--yg-green-700);
   --yg-dark-color-success-soft: rgba(52, 199, 89, 0.14);
   --yg-dark-color-on-success: #FFFFFF;
-  --yg-dark-color-success-strong: var(--yg-green-700); /* 白字 5.20:1 */
-  --yg-dark-color-success-strong-hover: var(--yg-green-800); /* 白字 7.08:1 */
-  --yg-dark-color-success-strong-active: var(--yg-green-900); /* 白字 9.30:1 */
 
   --yg-dark-color-warning: var(--yg-orange-500);
-  --yg-dark-color-warning-hover: var(--yg-orange-600);
   --yg-dark-color-warning-active: var(--yg-orange-700);
   --yg-dark-color-warning-soft: rgba(255, 149, 0, 0.16);
   --yg-dark-color-on-warning: #FFFFFF;
-  --yg-dark-color-warning-strong: var(--yg-orange-700); /* 白字 5.32:1 */
-  --yg-dark-color-warning-strong-hover: var(--yg-orange-800); /* 白字 7.30:1 */
-  --yg-dark-color-warning-strong-active: var(--yg-orange-900); /* 白字 9.20:1 */
 
   --yg-dark-color-danger: var(--yg-red-500);
-  --yg-dark-color-danger-hover: var(--yg-red-400);
   --yg-dark-color-danger-active: var(--yg-red-300);
   --yg-dark-color-danger-soft: rgba(255, 59, 48, 0.16);
   --yg-dark-color-on-danger: #FFFFFF;
@@ -335,19 +323,16 @@
   --yg-color-primary-strong-active: var(--yg-dark-color-primary-strong-active); /* 白字 9.46:1 */
 
   --yg-color-success: var(--yg-dark-color-success);
-  --yg-color-success-hover: var(--yg-dark-color-success-hover);
   --yg-color-success-active: var(--yg-dark-color-success-active);
   --yg-color-success-soft: var(--yg-dark-color-success-soft);
   --yg-color-on-success: var(--yg-dark-color-on-success);
 
   --yg-color-warning: var(--yg-dark-color-warning);
-  --yg-color-warning-hover: var(--yg-dark-color-warning-hover);
   --yg-color-warning-active: var(--yg-dark-color-warning-active);
   --yg-color-warning-soft: var(--yg-dark-color-warning-soft);
   --yg-color-on-warning: var(--yg-dark-color-on-warning);
 
   --yg-color-danger: var(--yg-dark-color-danger);
-  --yg-color-danger-hover: var(--yg-dark-color-danger-hover);
   --yg-color-danger-active: var(--yg-dark-color-danger-active);
   --yg-color-danger-soft: var(--yg-dark-color-danger-soft);
   --yg-color-on-danger: var(--yg-dark-color-on-danger);
@@ -412,19 +397,16 @@
     --yg-color-primary-strong-active: var(--yg-dark-color-primary-strong-active); /* 白字 9.46:1 */
 
     --yg-color-success: var(--yg-dark-color-success);
-    --yg-color-success-hover: var(--yg-dark-color-success-hover);
     --yg-color-success-active: var(--yg-dark-color-success-active);
     --yg-color-success-soft: var(--yg-dark-color-success-soft);
     --yg-color-on-success: var(--yg-dark-color-on-success);
 
     --yg-color-warning: var(--yg-dark-color-warning);
-    --yg-color-warning-hover: var(--yg-dark-color-warning-hover);
     --yg-color-warning-active: var(--yg-dark-color-warning-active);
     --yg-color-warning-soft: var(--yg-dark-color-warning-soft);
     --yg-color-on-warning: var(--yg-dark-color-on-warning);
 
     --yg-color-danger: var(--yg-dark-color-danger);
-    --yg-color-danger-hover: var(--yg-dark-color-danger-hover);
     --yg-color-danger-active: var(--yg-dark-color-danger-active);
     --yg-color-danger-soft: var(--yg-dark-color-danger-soft);
     --yg-color-on-danger: var(--yg-dark-color-on-danger);

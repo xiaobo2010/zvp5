@@ -2,11 +2,11 @@
 
 背景：users 路由前缀从 ``/api/users`` 迁到 ``/api/v1/users`` 时，
 ``MAINTENANCE_EXEMPT_PATHS`` 没跟着改——维护模式一开，登录端点在中间件层
-被 503，端点内「维护期间仅管理员可登录」的审计分支成了死代码（管理员没
+被 503，端点内「维护期间仅管理员可登录」的审计分支成了不会执行的代码（管理员没
 token 也进不来，更别说关维护）。
 
-本文件不写死任何前缀：挂载前缀从 ``main.ROUTERS`` 现算，登录/登出路径从
-``users_router`` 的路由表现算。下次再改挂载前缀或路径，这里会立刻红灯。
+本文件不硬编码任何前缀：挂载前缀从 ``main.ROUTERS`` 现算，登录/登出路径从
+``users_router`` 的路由表现算。下次再改挂载前缀或路径，这里会立刻失败。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ _REQUIRED_AUTH_REL_PATHS = ("/auth", "/auth/logout")
 
 
 def _users_mount_prefix() -> str:
-    """从 main.ROUTERS 现算 users 路由的挂载前缀，不写死字符串。"""
+    """从 main.ROUTERS 现算 users 路由的挂载前缀，不硬编码字符串。"""
     for router, prefix, _tags in main.ROUTERS:
         if router is users_router.router:
             return prefix

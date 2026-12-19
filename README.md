@@ -79,7 +79,7 @@
 | 前端 | Vue 3.5 · Vite（rolldown-vite）· TypeScript 5.8 · Element Plus 2.10 · Pinia 3 · vue-router 4 · vue-i18n 11（中/英）· UnoCSS · vite-plugin-pwa · Chart.js · Monaco · xterm |
 | 后端 | FastAPI 0.162 · Pydantic 2.14 · SQLAlchemy 2.0 async · python-oracledb（thin 模式）· python-socketio · APScheduler（14 个周期任务）· Redis（可选读穿缓存） |
 | 数据库 | Oracle Autonomous Database（唯一运行时数据库；DDL 版本化在 `zvp5/zvp5-backend-python/db/oracle/ddl/`，53 个版本） |
-| 部署 | systemd + nginx + uvicorn（:8018）· GitHub Actions 发布流水线 · Cloudflare Worker 预览站 |
+| 部署 | systemd + nginx + uvicorn（:8018）· GitHub Actions 发布流水线 |
 | 测试 | pytest（后端 253 个测试文件）· Vitest（前端 105 个 spec）· Cypress |
 
 > 早期版本继承ZVMS4代码基于 MongoDB，现已全量迁移到 Oracle ADB；仓库中的 Mongo 相关代码仅作历史
@@ -159,7 +159,7 @@ zvp5/
 │   ├── cypress/              E2E
 │   └── scripts/              design:sync 等构建脚本
 ├── docs/                     设计、契约、部署与运维文档（索引见 docs/README.md）
-├── deployment/               systemd / nginx / GitHub Actions / 预览 Worker
+├── deployment/               systemd / nginx / GitHub Actions
 ├── 前端约定/                  前端设计规范与设计令牌（样式的唯一事实来源）
 └── reference/                只读历史参考归档（不参与构建、不被导入）
 ```
@@ -189,7 +189,7 @@ zvp5/
   纯文档改动由一条几十秒的 `Docs guard` 兜底，拦截内网地址等基础设施标识被写回。
 - **发布**：只有**非预发布 GitHub Release** 且 release commit 属于 `main`、五类门禁
   全过时才触发生产部署；健康检查失败按相反顺序回滚。**数据库 DDL 永不自动执行。**
-- **预览**：推送到 `v5-canary` 分支自动构建前端并发布到预览站，跨域直连正式 API。
+- **预览**（已下线）：原推送到 `v5-canary` 分支自动构建前端并发布到 Cloudflare Worker 预览站，跨域直连正式 API。
 - **依赖**：Dependabot 每周分组更新 pip / pnpm / GitHub Actions。
 - **版本与变更记录**：产品内变更日志由数据库 `CHANGELOG` 表驱动（管理员可在平台内编辑），
   `GET /api/version` 的当前版本也从该表读取——这是版本的唯一事实来源。仓库侧没有第二份

@@ -5,11 +5,11 @@
 * ``POST /api/v1/users/{user_id}/temp-password`` 的权限矩阵（admin/department
   全校、secretary 同班、student 拒绝、给 admin 建号要 admin 身份）、返回结构、
   8 位纯数字明文，以及「库里只有 bcrypt 哈希、明文只在响应里出现一次」。
-* ``/me/device`` 与 ``/me/primary-device`` 的设备身份闸门：首次绑定必须发生在
+* ``/me/device`` 与 ``/me/primary-device`` 的设备身份校验：首次绑定必须发生在
   目标设备上，换绑/解绑只能由当前主设备发起。
 
-全部离线：用户/临时密码仓储打桩；``services.device_guard`` 由本文件注入等价
-替身（真实实现由服务层车道提供），从而不连 Oracle、也不依赖并行车道的落地时序。
+全部离线：用户/临时密码仓储使用测试桩；``services.device_guard`` 由本文件注入等价
+替身（真实实现由服务层另行提供），从而不连 Oracle、也不依赖并行工作的完成时序。
 """
 
 from __future__ import annotations

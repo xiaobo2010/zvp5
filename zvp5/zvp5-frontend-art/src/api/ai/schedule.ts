@@ -111,7 +111,7 @@ function isValidCronField(field: string, min: number, max: number, allowNames: b
  * 5 段式 crontab 是否合法（本地预检）。
  *
  * 后端用 APScheduler 解析，真正的裁决在服务端（422 AI_SCHEDULE_BAD_CRON）；
- * 本地校验只为在失焦时立刻给一句人话，省掉一次往返。
+ * 本地校验只为在失焦时立刻给出可读提示，省掉一次往返。
  */
 export function isValidCronExpression(expr: string): boolean {
   const text = String(expr ?? '').trim()
@@ -179,7 +179,7 @@ export async function listAiScheduledTasks(
   const rows = Array.isArray(result.data) ? result.data : []
   return {
     rows,
-    // 后端的 metadata.size 就是本页条数；缺 metadata 时用实际行数兜底。
+    // 后端的 metadata.size 就是本页条数；缺 metadata 时以实际行数作为后备。
     size: result.metadata.size > 0 ? result.metadata.size : rows.length
   }
 }

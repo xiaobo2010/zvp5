@@ -28,6 +28,7 @@ from util.calculate import calculate_user_time, calculate_user_time_bulk
 from util.object_id import compulsory_temporary_token, get_current_user
 from util.oid import validate_object_id
 from util.permission import volunteer, volunteer_member
+from util.serialization import iso_text
 from util.user import get_user_display_name, user_profile
 from util.validation import (
     validate_activity_approver,
@@ -47,7 +48,7 @@ def _is_volunteer_manager(user: dict) -> bool:
 
 
 # 列表排序白名单：对外的 ``sort`` 值 → ``zvms_new.activities`` 的实际列。
-# 故意不做「未命中就回落 oid」——拼错字段名应当 400，而不是静默按默认序返回。
+# 故意不做「未命中就回退到 oid」——拼错字段名应当返回 400，而不是静默按默认序返回。
 _ACTIVITY_SORT_COLUMNS: dict[str, str] = {
     "name": "name",
     "type": "atype",
@@ -62,7 +63,7 @@ _time_refresh_tasks: set[asyncio.Task] = set()
 
 
 async def _write_user_times(members: list[str]) -> None:
-    """按人重算时长并整批回填 ``user_time``（调用方已过人数闸门）。"""
+    """按人重算时长并整批回填 ``user_time``（调用方已通过人数上限检查）。"""
     async with session_scope() as session:
         times = await calculate_user_time_bulk(
             members, allow_cache=False, session=session
@@ -79,7 +80,7 @@ async def _write_user_times(members: list[str]) -> None:
         ]
         upsert_many = getattr(time_repo, "upsert_many_for_users", None)
         if upsert_many is not None:
-            # 整批一次数组绑定：逐人 upsert 在远程 ADB 上是 2N 次跨洋往返。
+            # 整批一次数组绑定：逐人 upsert 在远程 ADB 上会产生 2N 次远程往返。
             await upsert_many(entries)
         else:
             # 只实现旧接口的替身/装配：逐条写，结果与批量一致。
@@ -95,9 +96,9 @@ async def _refresh_user_time_for_activity(activity_id: str) -> None:
         member_count = 0
         try:
             members_repo = backends.get_members_repo()
-            # 先按「人数」探闸门再取行：原先要把全部成员行拉回来才比 500，
-            # 超大活动白付一次全表读；而按行数判断会把「1 人 3 个模式」
-            # 误当成 3 名成员（DISTINCT 是这里的语义关键）。
+            # 先按「人数」检查上限再取行：原实现需要取回全部成员行才比较 500，
+            # 超大活动会多执行一次全表读取；而按行数判断会把「1 人 3 个模式」
+            # 误判为 3 名成员（DISTINCT 是这里的语义关键）。
             member_count = await members_repo.count_distinct_members(activity_id)
             if member_count == 0:
                 return
@@ -125,7 +126,7 @@ async def _refresh_user_time_for_activity(activity_id: str) -> None:
 async def _refresh_user_time_for_members(
     member_ids: list[str], activity_id: str | None = None
 ) -> None:
-    """按显式成员集合重算——删除活动时用（行已经没了，不能按活动反查）。"""
+    """按显式成员集合重算——删除活动时使用（行已不存在，不能按活动反查）。"""
     async with _time_refresh_semaphore:
         members = list(dict.fromkeys(str(member) for member in member_ids))
         try:
@@ -166,8 +167,8 @@ def _is_oracle_unique_violation(exc: IntegrityError) -> bool:
 
     oracledb 把 ORA 错误码挂在 ``exc.orig.code``（新版驱动）或
     ``exc.orig.args[0].code``（老版/包装过的异常）上；两种都认，别只看一处。
-    非 00001 的完整性错误（FK 失效、NOT NULL……）必须原样冒泡，不能被这里
-    的 409 文案吞成「重复记录」。
+    非 00001 的完整性错误（FK 失效、NOT NULL……）必须原样向上抛出，不能被这里
+    的 409 文案合并为「重复记录」。
     """
     orig = getattr(exc, "orig", None)
     if getattr(orig, "code", None) == 1:
@@ -291,9 +292,9 @@ async def delete_activity_v2(
     validate_object_id(activity_id)
 
     # 锁序：先父后子。批量登记成员端点（add_activity_member_v3）也是先锁
-    # 活动再动成员行；删除若反过来先删成员再删活动，双方会以相反顺序拿锁，
+    # 活动再修改成员行；删除若反过来先删成员再删活动，双方会以相反顺序加锁，
     # 并发下就是 ORA-00060。整段共用一个事务：成员删了活动没删、或反过来，
-    # 都会留下没人能修的数据残骸。
+    # 都会留下无法修复的残留数据。
     affected_members: list[str] = []
     async with session_scope() as session:
         async with session.begin():
@@ -325,8 +326,8 @@ async def delete_activity_v2(
             await log.insert_log(session)
 
     # 提交后按「抓到的成员」重算：这些行已经不存在，按活动反查只会得到空集。
-    # 人数过多就交给每日全量（与 _TIME_REFRESH_MEMBER_LIMIT 的闸门同语义），
-    # 不在请求里硬跑。
+    # 人数过多就交给每日全量处理（与 _TIME_REFRESH_MEMBER_LIMIT 的上限检查同语义），
+    # 不在请求中强制执行。
     if affected_members:
         await _refresh_user_time_for_members(affected_members, activity_id)
 
@@ -637,10 +638,10 @@ async def update_user_duration_v2(
     try:
         await backends.get_members_repo().update_fields(document_id, updated_data)
     except IntegrityError as exc:
-        # 改 mode 会撞 uq_activity_members_dedup(member_oid, activity_oid,
+        # 修改 mode 会触发 uq_activity_members_dedup(member_oid, activity_oid,
         # member_mode)：同一个人在同一活动下已经有一条目标模式的记录。
         # 这是可预期的用户冲突（409），不是服务端故障；其余完整性错误
-        # （FK / NOT NULL）照旧冒泡成 500，别被这段文案吞掉。
+        # （FK / NOT NULL）照常向上抛出并返回 500，不应被这段 409 文案掩盖。
         if _is_oracle_unique_violation(exc):
             raise HTTPException(
                 status_code=409,
@@ -735,7 +736,7 @@ async def get_activities_v3(
     atypes = [type] if type else None
 
     # 普通用户只看已生效活动；pending/refused/draft 是审核工作台的数据，
-    # 只有 admin/department 能按状态查。否则任何登录学生都能翻到未发布的
+    # 只有 admin/department 能按状态查。否则任何登录学生都能看到未发布的
     # 活动标题、地点和描述。
     if not _is_volunteer_manager(user):
         status = "effective"
@@ -758,9 +759,9 @@ async def get_activities_v3(
             "name": row["name"],
             "description": row["description"],
             "status": row["status"],
-            "date": row["date"],
-            "createdAt": row["createdAt"],
-            "updatedAt": row["updatedAt"],
+            "date": iso_text(row["date"]),
+            "createdAt": iso_text(row["createdAt"]),
+            "updatedAt": iso_text(row["updatedAt"]),
             "creator": row["creator"],
             "creator_name": row["creator_name"],
             "place": row["place"],
@@ -771,7 +772,7 @@ async def get_activities_v3(
         for row in rows
     ]
 
-    return {"total": total, "activities": activities}
+    return JSONResponse({"total": total, "activities": activities})
 
 
 @router.get('/{activity_id}/members')
@@ -944,7 +945,7 @@ async def add_activity_member_v3(
             if inserts:
                 await members_repo.add_many(activity_id, inserts, "effective")
             await activities_repo.update(activity_id, {"status": "pending", "updatedAt": datetime.now()})
-            # 审计日志是给人读的：oid 写进「详情」等于让管理员拿哈希再查一轮。
+            # 审计日志是供人阅读的：oid 写进「详情」等于让管理员再按哈希查询一轮。
             # 操作者与成员名一次批量取回（同一事务内），活动名用行锁读到的文档。
             names = await users_repo.get_names(
                 [str(user["id"]), *[oid for oid, _mode in additions]]
@@ -971,6 +972,6 @@ async def add_activity_member_v3(
             await log.insert_log(session)
 
     # 事务提交后再排后台重算：缓存里的 user_time 必须当场反映这批成员，
-    # 否则要等到每日 01:00 的全量重建才更新。人数闸门、信号量、批量 upsert
-    # 都在本模块的 _schedule_user_time_refresh 里。
+    # 否则要等到每日 01:00 的全量重建才更新。人数上限、信号量、批量 upsert
+    # 都在本模块的 _schedule_user_time_refresh 中。
     _schedule_user_time_refresh(activity_id)

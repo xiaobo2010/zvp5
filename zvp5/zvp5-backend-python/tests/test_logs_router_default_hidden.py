@@ -5,13 +5,13 @@
 保留；但它对管理员而言是「机器看、人不用看」的行，量大且噪声高。降噪的方式
 是在 ``GET /api/logs`` 的**默认查询**里把它当黑名单排除，而不是停写或改计数。
 
-这里钉住三件事：
+这里固定三件事：
 
 * 不传 ``type`` → 仓储收到 ``exclude_types=["login_fail"]``；
 * 显式 ``type=login_fail`` → 原样按白名单查（管理员排查账号异常的入口保留）；
 * 显式指定任何其它类型时也不套黑名单（白名单永远优先），且 SQL 谓词里带
-  ``IS NULL OR`` 分支——Oracle 把 ``''`` 当 NULL，裸 ``NOT IN`` 会把普通行
-  一起吞掉。
+  ``IS NULL OR`` 分支——Oracle 把 ``''`` 当 NULL，直接使用 ``NOT IN`` 会把普通行
+  一并过滤掉。
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def test_list_response_exposes_client_ip_and_user_agent(monkeypatch):
     """仓储带回的两列必须原样出现在 ``GET /api/logs`` 的 data 里。
 
     路由只补 ``_id``/``user_name``，不做字段白名单——一旦哪天加了白名单，
-    这两列就会被静默吞掉，前端「IP / UA」行永远空着。
+    这两列就会被静默忽略，前端「IP / UA」行永远为空。
     """
     repo = _StubRepo()
     row = {
@@ -133,7 +133,7 @@ def test_list_response_exposes_client_ip_and_user_agent(monkeypatch):
 
 
 def test_default_sql_excludes_login_fail_and_keeps_null_types():
-    # 带一个额外谓词，验证 OR 被括号圈住（否则 OR 会吃掉 AND，把过滤打穿）。
+    # 带一个额外谓词，验证 OR 被括号包裹（否则 OR 会覆盖 AND，导致过滤失效）。
     sql = _sql(
         app_logs_repo._list_stmt(
             "", "u1", None, None, None, None, 1, 10, "", ["login_fail"]

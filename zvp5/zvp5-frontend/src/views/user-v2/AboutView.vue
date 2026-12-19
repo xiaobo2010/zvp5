@@ -120,7 +120,6 @@ header.setHeader(t('nav.about'))
   --el-border-radius-round: 0;
   --el-card-border-radius: 0;
   --el-tag-border-radius: 0;
-  --el-button-border-radius: 0;
   --el-alert-border-radius-base: 0;
 }
 

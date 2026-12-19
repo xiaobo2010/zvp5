@@ -2,7 +2,7 @@
 
 迁移文件用 SQLcl 的 ``/`` 终止符：一个 PL/SQL 块必须以它收尾，普通 DDL 不能带
 行尾分号（ORA-00911）。生产机没有 SQLcl，这个 runner 是唯一的应用路径，切错
-一条就等于把 DDL 拆成半截——所以把它单独钉住。
+一条就等于把单条 DDL 拆成两段——所以单独固定。
 """
 
 from __future__ import annotations
@@ -44,9 +44,9 @@ def test_plsql_prefix_is_detected_case_insensitively():
 def test_backend_root_is_importable_when_run_as_a_script():
     """``python misc/apply_ddl.py`` 的 ``sys.path[0]`` 是 ``misc/``。
 
-    不把后端根塞回去，脚本在服务器上会在 ``from db.oracle.session import ...``
+    不把后端根目录重新加入路径，脚本在服务器上会在 ``from db.oracle.session import ...``
     处直接 ModuleNotFoundError——本地 dry-run 不导入数据库层，所以只有实际执行
-    才暴露。这里钉住「导入这个模块后 db 可见」。
+    才暴露。这里固定「导入这个模块后 db 可见」。
     """
     import sys
 

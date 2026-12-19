@@ -2,14 +2,14 @@
 
 覆盖：``.env`` 及其前缀变体、常见凭据文件名被读/写/stat 拒绝；目录列举不受影响
 （否则管理员连「这里有这几个文件」都看不到）；非点文件的 ``config.env`` 与普通
-文本照常可读写。
+文本仍可正常读写。
 
 2026-11 补丁：生产上真实存在的是**带后缀的备份**（``settings.py.bak.<时间戳>``、
 ``id_rsa.bak``）、sshd 默认密钥 ``ssh_key``，以及 ``.ssh`` / ``.git`` 目录。
 精确名字匹配挡不住它们，现在按「前缀 + 扩展名 + 路径段」四层判定，本文件
 逐类锁住语义，并确认普通用户文件不被误伤。
 
-跑法：``.venv/bin/python -m pytest tests/test_file_ops_secrets.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_file_ops_secrets.py -q``
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def test_backup_and_directory_variants_are_protected(path: str) -> None:
 
 
 def test_every_exact_basename_still_matches() -> None:
-    """精确名单一项都不能被前缀/后缀重构顺手删掉。"""
+    """精确名单项不能在前缀/后缀重构中被误删。"""
     for name in file_ops.PROTECTED_BASENAMES:
         assert file_ops._is_protected_secret(f"/www/zvp5/u/{name}") is True, name
 

@@ -25,7 +25,7 @@ import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
 
 const MAX_EDIT_BYTES = 512 * 1024
 
-// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 只是预览解码兜底,写回会破坏原始字节。
+// 可写回的编码:后端只放行 utf-8 与 gbk。latin-1 只用于预览解码回退,写回会破坏原始字节。
 const EDIT_ENCODINGS = ['utf-8', 'gbk'] as const
 type EditEncoding = (typeof EDIT_ENCODINGS)[number]
 
@@ -93,7 +93,7 @@ const LANGUAGE_LABELS: Record<string, string> = {
 }
 
 // monaco 0.52 的 basic-languages 里没有 json(那是 language service 的地盘),
-// 这里注册一个够用的 Monarch 分词器,避免为了高亮把 json worker 也拖进来。
+// 这里注册一个够用的 Monarch 分词器,避免为了高亮把 json worker 也引入。
 let jsonRegistered = false
 function registerJsonLanguage() {
   if (jsonRegistered) return
@@ -388,7 +388,7 @@ async function applyContent(
     ElMessage.error(t('server.files.ide.applyReadonly'))
     return false
   }
-  // 覆盖会吃掉未保存的修改，先确认；插入是叠加，没有可丢的东西
+  // 覆盖会丢弃未保存的修改，先确认；插入是叠加，不会丢失内容
   if (mode === 'replace' && dirty.value) {
     try {
       await ElMessageBox.confirm(

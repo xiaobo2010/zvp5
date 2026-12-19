@@ -19,7 +19,7 @@
 2. **数据来源只有一份**。调度器一律读 ``main.scheduler`` 与
    ``tools_platform._job_summary``（``scheduler_status`` 的同一实现）；run 队列
    读 ``run_queue`` 的既有阈值（``stale_seconds`` / ``concurrency``）与
-   ``ai_runs`` 表，僵尸判定与 ``watchdog_tick`` 同一谓词，不复制第二套口径。
+   ``ai_runs`` 表，失联判定与 ``watchdog_tick`` 同一谓词，不复制第二套口径。
 3. **拒绝要早、要可读**。备份已在跑、job 名不存在、维护模式缺原因一律在
    ``prepare`` 就拒（不为注定失败的提案让人输一次动态码），``impl`` 侧再判一次
    ——中间那几分钟状态会变。
@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- #
 
 # AI 流水的时间窗：7 天足够回答「昨天/今早谁在报错」，再长就该走统计面板聚合，
-# 而不是把几千行流水塞进 8000 字符的工具结果。
+# 而不是把几千行流水放入 8000 字符的工具结果。
 LOG_WINDOW_MAX_DAYS = 7
 LOG_WINDOW_DEFAULT_DAYS = 1
 LOG_ROWS_MAX = 50
@@ -162,7 +162,7 @@ def _mask(name: Any, value: Any) -> Any:
 async def _audit(
     user: dict, action: str, detail: str, *, log_type: str = AUDIT_LOG_TYPE
 ) -> None:
-    """审计是旁路：写失败只记 warning，绝不把「已经做完的事」报成失败。"""
+    """审计是独立辅助路径：写失败只记 warning，绝不把「已经做完的事」报成失败。"""
     try:
         await audit_system_op(
             str(user.get("id") or ""),
@@ -258,7 +258,7 @@ def _provider_view() -> list[dict]:
 async def _impl_settings_snapshot(user: dict, group: str = SETTINGS_GROUP_DEFAULT) -> dict:
     target = _settings_group(group)
     # 先刷一次快照：管理员刚在设置中心保存，这里就该看到新值（TTL 5s 只是
-    # 跨进程的兜底，不是「看到旧值」的许可）。
+    # 跨进程的后备保障，不是「看到旧值」的许可）。
     await settings_runtime.ensure_fresh()
     data = await settings_runtime.all_settings()
 
@@ -502,7 +502,7 @@ async def _impl_ai_call_logs(
 
 
 def _pump_alive() -> bool:
-    """泵协程是否还活着（进程内唯一真相，见 ``run_queue`` docstring）。"""
+    """泵协程是否仍在运行（进程内唯一权威状态，见 ``run_queue`` docstring）。"""
     task = getattr(run_queue, "_pump_task", None)  # noqa: SLF001 - 同一模块族
     return bool(task is not None and not task.done())
 
@@ -527,7 +527,7 @@ async def _impl_agent_queue_status(user: dict) -> dict:
                 .group_by(ai_runs_table.c.status)
             )
         ).all()
-        # 僵尸谓词与 ``watchdog_tick`` 逐字一致：running 且心跳早于阈值。
+        # 失联判定条件与 ``watchdog_tick`` 逐字一致：running 且心跳早于阈值。
         stale = (
             await session.execute(
                 select(func.count())
@@ -539,7 +539,7 @@ async def _impl_agent_queue_status(user: dict) -> dict:
             )
         ).scalar_one()
         # 心跳为 NULL 的 running 行不会被 watchdog 命中（SQL 里 NULL < x 为 UNKNOWN）
-        # ——单列出来，避免「看着没僵尸，任务其实卡住了」。
+        # ——单独列出，避免「看似没有失联任务，实际任务已卡住」的情况。
         no_heartbeat = (
             await session.execute(
                 select(func.count())
@@ -648,7 +648,7 @@ async def _impl_backup_run(user: dict) -> dict:
         snapshot = await adb_backup.trigger_backup()
     except adb_backup.BackupBusy as exc:
         # 并发窗口：prepare 时还空闲，确认时已经在跑。这是「明确的工具失败」，
-        # 不是 500 —— 模型读到 409 会去查进度，而不是把整轮 run 崩掉。
+        # 而不是 500 —— 模型读到 409 会去查进度，而不是让整轮 run 失败。
         raise AgentError(
             "AI_AGENT_TOOL_FAILED", str(exc) or adb_backup.BUSY_MESSAGE, 409
         ) from None
@@ -778,7 +778,7 @@ async def _impl_maintenance_mode(
         state = await asyncio.to_thread(
             system_state.set_state, enabled, text, note, actor
         )
-    except Exception as exc:  # noqa: BLE001 - 本地状态库失败翻成 503，不要 500
+    except Exception as exc:  # noqa: BLE001 - 本地状态库失败转换为 503，不要返回 500
         # 维护态没变，如实报错（不要谎报「已开启」）。
         raise AgentError(
             "AI_AGENT_TOOL_FAILED",
@@ -792,7 +792,7 @@ async def _impl_maintenance_mode(
             from realtime import disconnect_all_clients
 
             await disconnect_all_clients()
-        except Exception:  # noqa: BLE001 - 断连是旁路
+        except Exception:  # noqa: BLE001 - 断连是独立辅助路径
             logger.warning("agent maintenance_mode disconnect failed", exc_info=True)
 
     await _audit(
@@ -892,7 +892,7 @@ async def _impl_scheduler_control(user: dict, job_id: str, action: str) -> dict:
             scheduler.modify_job(
                 job_key, next_run_time=datetime.now(tz) if tz else datetime.now()
             )
-    except Exception as exc:  # noqa: BLE001 - 未预期异常翻成工具失败
+    except Exception as exc:  # noqa: BLE001 - 未预期异常转换为工具失败
         raise AgentError(
             "AI_AGENT_TOOL_FAILED",
             f"scheduler {target} failed: {type(exc).__name__}",
@@ -946,7 +946,7 @@ def _lookup_mode(
     """三选一：恰好给一个查询键，回 ``(mode, value)``。
 
     多给不是「更精确」，而是**口径不明**：``name`` 模糊命中 20 个、``business_id``
-    精确命中 1 个时该以谁为准？让模型二选一，比替它猜一个更安全。
+    精确命中 1 个时该以谁为准？让模型二选一，比替它推断一个更安全。
     """
     raw = {"name": name, "business_id": business_id, "oid": oid}
     given = [
@@ -1017,7 +1017,7 @@ def _lookup_view(row: Any, class_names: dict[str, str]) -> dict:
     """**白名单投影**：只挑这 9 个键，仓储回什么都进不来。
 
     ``password`` / ``session_id`` / ``eligibility`` / ``past`` 等一律不读；
-    主设备只回「有没有绑」的布尔，原值（设备指纹）不外带。
+    主设备只回「有没有绑」的布尔，原值（设备标识）不外带。
     """
     class_id = row.get("class_id")
     class_id = str(class_id) if class_id else None
@@ -1207,7 +1207,7 @@ def _records_stmt(user_oid: str, size: int):
 
     ``rule_name`` 用 ``BAN_RULES.code`` 左连（规则被删后仍显示流水，名字退回
     null）；``operator_name`` 用 ``USERS`` 别名 ``op`` 左连——规则封禁没有
-    ``operator_oid``，不能因此丢掉整行。
+    ``operator_oid``，不能因此丢弃整行。
     """
     operator = users_table.alias("op")
     return (

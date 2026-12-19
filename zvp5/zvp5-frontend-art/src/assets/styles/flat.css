@@ -10,7 +10,7 @@
    2. 提供项目自有的少量工具类（yg-bg-page / yg-bg-surface / yg-tile）；
    3. 承载应用外壳（yg-layout）的落地差异：桌面端是「固定视口 + 内容区滚动」。
 
-   硬规则（准则 1.3 / 第 5、6 章）在 element-overrides.css 里已做全局兜底，
+   硬规则（准则 1.3 / 第 5、6 章）在 element-overrides.css 里已做全局覆盖，
    本文件只做展示层收尾，不再重复声明令牌。
    ========================================================================== */
 
@@ -58,7 +58,7 @@ body {
   border-radius: var(--yg-radius-lg);
 }
 
-/* ---------- 应用外壳（yg-layout 落地差异） ---------- */
+/* ---------- 应用外壳（yg-layout 实现差异） ---------- */
 
 /* 应用外壳：固定视口 + 纵向可伸缩，离线横幅等会占用顶部空间 */
 .yg-app-shell {
@@ -209,7 +209,6 @@ body {
 }
 
 .el-notification {
-  --el-notification-bg-color: var(--yg-bg-surface-raised);
   border: calc(var(--yg-space-1) / 4) solid var(--yg-border-subtle);
   border-radius: var(--yg-radius-xl);
   box-shadow: var(--yg-shadow-lg);
@@ -234,7 +233,6 @@ body {
   --el-table-bg-color: var(--yg-bg-surface);
   --el-table-tr-bg-color: var(--yg-bg-surface);
   --el-table-header-bg-color: var(--yg-bg-surface-sunken);
-  --el-table-footer-bg-color: var(--yg-bg-surface);
   --el-table-border-color: var(--yg-border-subtle);
   --el-table-header-text-color: var(--yg-text-tertiary);
   --el-table-text-color: var(--yg-text-primary);
@@ -306,7 +304,6 @@ body {
 
 /* ---------- 按钮 ---------- */
 .el-button {
-  --el-button-border-radius: var(--yg-radius-md);
   font-weight: var(--yg-font-weight-medium);
 }
 

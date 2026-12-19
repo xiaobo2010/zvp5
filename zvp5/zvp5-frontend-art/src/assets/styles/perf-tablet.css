@@ -126,7 +126,7 @@ html[data-low-gpu] .phi-time__panel .phi-time__gap-num {
   animation: none;
 }
 
-/* 服务器管理台：危险单元呼吸用 drop-shadow（逐帧重绘），骨架/忙碌扫光用
+/* 服务器管理台：危险单元的呼吸动画用 drop-shadow（逐帧重绘），骨架/忙碌扫光用
    background-position（逐帧重绘），低端设备一律静态；顶部加载条只动 transform，保留。 */
 html[data-low-gpu] .phi-srv-hex--danger,
 html[data-low-gpu] .phi-srv-skel__line,

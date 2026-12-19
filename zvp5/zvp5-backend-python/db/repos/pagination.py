@@ -80,7 +80,7 @@ def page_args(
     default_size: int | None = None,
     max_size: int | None = None,
 ) -> tuple[int, int]:
-    """归一成 ``(offset, limit)``，直接喂给 ``OFFSET/FETCH`` 或列表切片。"""
+    """归一成 ``(offset, limit)``，直接传入 ``OFFSET/FETCH`` 或列表切片。"""
     page_no, size_no = page_bounds(
         page, size, default_size=default_size, max_size=max_size
     )

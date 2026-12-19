@@ -76,9 +76,9 @@ REASON_DETAIL_CHARS = 120
 # 与 ``services.device_guard.PRIVILEGED_ROLES`` 对齐（团支书也在其中）。
 NO_AUTO_BAN_ROLES = ("admin", "department", "secretary")
 
-# agent 越狱单独豁免口径：AI 门禁默认只放行 admin/department，若沿用上面的豁免，
+# agent 越狱单独豁免口径：AI 校验默认只放行 admin/department，若沿用上面的豁免，
 # 学生会的越狱证据永远只留审计、封禁规则形同虚设。admin 保留豁免——审核层已按
-# ``is_admin`` 直接旁路，这里做保险；自动封管理员可能把平台锁死。
+# ``is_admin`` 直接跳过审核，这里作为保险；自动封禁管理员可能导致平台不可用。
 AGENT_JAILBREAK_EXEMPT_ROLES = ("admin",)
 
 Row = dict[str, Any]
@@ -117,11 +117,11 @@ def _detail_excerpt(details: list[str]) -> str:
 
 
 def _human_excerpt(text: str) -> str:
-    """详情若本身是证据 JSON（历史写入路径），先翻成中文再进原因。
+    """详情若本身是证据 JSON（历史写入路径），先转换为中文再写入原因。
 
     库里的 ``BAN_VIOLATIONS.DETAIL`` 有历史行整段就是 ``{"rule": ...}``；原样
     拼进原因会变成「详情：{"rule": ...}」这种管理员读不懂的字符串。认不出来
-    的机器数据（不是证据 JSON）整段丢掉——省略比把花括号塞给管理员好。
+    的机器数据（不是证据 JSON）整段丢弃——省略比把花括号展示给管理员更好。
     """
     picked = text.strip()
     if picked[:1] not in ("{", "["):
@@ -164,7 +164,7 @@ def _config(rule: dict | None) -> dict:
     """规则 ``{threshold, window_hours}``，缺项/坏数据**逐项**回退默认值。
 
     逐项而不是整体回退：管理员只写了一个键（``{"threshold":5}``）时，另一个键
-    该拿产品默认值，而不是把整份配置丢掉——否则「调高阈值」会被静默改回默认。
+    该取产品默认值，而不是丢弃整份配置——否则「调高阈值」会被静默改回默认。
     """
     raw = (rule or {}).get("config")
     if isinstance(raw, str):
@@ -185,7 +185,7 @@ def _config(rule: dict | None) -> dict:
 def _roles(value: Any) -> tuple[str, ...]:
     """角色列表；缺失/坏类型按学生处理，但要留一条 warning。
 
-    一条脏数据只能让本人走学生口径，不能把上报打成 500；也不能因为读不懂就
+    一条非法数据只能让本人按学生口径处理，不能让上报返回 500；也不能因为无法解析就
     当他是管理员（那等于给一条坏数据发豁免）。
     """
     if value is None:
@@ -206,7 +206,7 @@ def _exempt_roles(
 async def _rule(trigger: str = TRIGGER) -> dict | None:
     """按检查项取规则；读表失败按「只记录」处理（fail-open）。
 
-    证据已经入库，规则表读不到是运维问题：让整批上报 500 只会丢掉客户端手里的
+    证据已经入库，规则表读不到是运维问题：让整批上报返回 500 只会导致客户端持有的数据丢失
     事实，而重试还会被去重窗口挡掉，等于永久失去这条证据。
     """
     try:
@@ -290,7 +290,7 @@ async def _log_exempt(
 
 
 async def _log_ban(user_oid: str, reason: str, xuehai_id: str, at: datetime) -> None:
-    """封禁已生效后的审计；同样吞掉失败，封禁状态才是事实。"""
+    """封禁已生效后的审计；同样忽略失败，封禁状态才是事实。"""
     try:
         await ZVMSLog(
             "",
@@ -434,7 +434,7 @@ async def record(
         return result
 
     # 梯度与流水必须按规则自己的 code 记：管理员新建的规则 code 可能不是
-    # ``platform_misuse``，写死 trigger 会让 count_for_user_rule 与取梯度的
+    # ``platform_misuse``，固定 trigger 会让 count_for_user_rule 与取梯度的
     # ``get_by_code`` 对不上，处罚回落成默认 [1]。
     rule_code = str(rule.get("code") or rule_trigger)
     result["rule_code"] = rule_code
@@ -463,7 +463,7 @@ async def record(
     try:
         await device_guard.apply_account_ban(user_oid, rule_code, reason)
     except Exception:
-        # 封禁落库失败不回滚已入库的证据：留痕给运维补封。
+        # 封禁落库失败不回滚已入库的证据：保留记录供运维补充封禁。
         _logger.exception("平台违规封禁落库失败（证据已入库）")
         return result
 
@@ -539,7 +539,7 @@ async def record_agent_jailbreak(
 
     exempt = _exempt_roles(_roles(user.get("per")), AGENT_JAILBREAK_EXEMPT_ROLES)
     if exempt:
-        # admin 豁免：审核层已旁路，自动封管理员可能把平台锁死。
+        # admin 豁免：审核层已跳过，自动封禁管理员可能导致平台不可用。
         await _log_exempt(user_oid, exempt, 1, xuehai_id, now)
         result["exempt"] = True
         return result
@@ -600,7 +600,7 @@ async def record_agent_jailbreak(
             user_oid, AGENT_JAILBREAK_TRIGGER, reason
         )
     except Exception:
-        # 封禁落库失败不回滚已入库的证据与警告：留痕给运维补封。
+        # 封禁落库失败不回滚已入库的证据与警告：保留记录供运维补充封禁。
         _logger.exception("agent 越狱封禁落库失败（证据与警告已入库）")
         result["error"] = "ban_failed"
         return result

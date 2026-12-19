@@ -2,7 +2,7 @@
  * 跨模块通用文案。
  *
  * api 层的 200-status-error 自弹过去是英文标题（Error when fetching data (400)），
- * 这里收口成中文，消息体仍是后端原始 detail，便于排查。
+ * 这里统一转换为中文，消息体仍是后端原始 detail，便于排查。
  */
 export const zhCN = {
   cancel: '取消',

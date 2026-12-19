@@ -365,7 +365,7 @@ def test_nginx_reload_failure_rolls_back_and_rechecks_disk(tmp_path: Path) -> No
     res = _read_result(env["results"], req)
     assert res["status"] == "failed"
     assert res["error_code"] == "NGINX_RELOAD_FAILED"
-    # 磁盘已回滚，运行态未确认：不谎报完全恢复
+    # 磁盘已回滚，运行态未确认：不误报为完全恢复
     assert res["disk_rollback"] == "restored"
     assert res["runtime_state"] == "unknown"
     assert res["rollback_test_exit"] == 0
@@ -373,7 +373,7 @@ def test_nginx_reload_failure_rolls_back_and_rechecks_disk(tmp_path: Path) -> No
     assert "reload_output" not in res
     assert "nginx reload fake output" in proc.stderr
     assert env["deny_normal"].read_text(encoding="utf-8") == original
-    # 回滚后又跑了一次 nginx -t
+    # 回滚后又执行了一次 nginx -t
     calls = env["calls_log"].read_text(encoding="utf-8").splitlines()
     assert sum(1 for line in calls if "-t" in line) == 2
     assert sum(1 for line in calls if "reload" in line) == 1

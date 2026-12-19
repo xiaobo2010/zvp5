@@ -7,7 +7,7 @@
  * 一律二次确认 + 明确反馈；任何失败走统一的 ElMessage 出口。
  *
  * 缩略图走 blob + IntersectionObserver 懒加载：图片端点要 Bearer，直接把
- * URL 塞进 <img> 会 401；一次性把整页缩略图拉完又太重，滚到哪张取哪张。
+ * URL 放入 <img> 会 401；一次性加载整页缩略图开销过大，改为按可见区域逐张加载。
  *
  * 进页即验：附件审计是查看学生证件与身份材料的高危动作，进页面先换一张
  * 5 分钟的 verify 短令牌（``withTemporaryToken``）。读接口本身不带令牌，
@@ -153,7 +153,7 @@ function isPasswordVerificationRejected(error: unknown): boolean {
  * 取（或复用）verify 短令牌。缓存里有就直接放行；没有才弹一次密码框。
  *
  * 用户取消 / 密码错误都只停在占位态——**不**自动重弹，否则取消也会被下一次
- * 挂载或刷新再次挡住，变成关不掉的弹框风暴。
+ * 挂载或刷新时再次被挡住，形成无法关闭的弹窗循环。
  */
 async function unlock(): Promise<void> {
   if (verifying.value) {
@@ -1530,7 +1530,7 @@ onBeforeUnmount(() => {
   font-size: var(--yg-font-size-xs);
 }
 
-/* 缩略图：固定比例 + 骨架占位，图片没到之前不跳版 */
+/* 缩略图：固定比例 + 骨架占位，图片加载前不跳动布局 */
 .attachment-audit__thumb {
   display: flex;
   align-items: center;
@@ -1612,7 +1612,7 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-/* 缩放作用在这一层：图与坐标框一起缩放，框不会跑偏 */
+/* 缩放作用在这一层：图与坐标框一起缩放，框不会偏移 */
 .attachment-audit__zoom {
   position: relative;
   display: inline-block;

@@ -164,15 +164,6 @@ export function isRetentionJobStart(
   return 'job_id' in data
 }
 
-// 清理阶段(逐字对齐 §5.5,未知值以原文回显)
-export type RetentionPhase =
-  | 'entering_maintenance'
-  | 'purging_app_logs'
-  | 'purging_export_tasks'
-  | 'leaving_maintenance'
-  | 'done'
-  | 'failed'
-
 export interface RetentionMaintenanceInfo {
   enabled: boolean
   since: string | null
@@ -221,7 +212,7 @@ export function getRetentionProgress() {
 }
 
 // —— 性能采集(L1 契约 §5.1–5.4)——
-// 主机资源:读 /proc,每次实时拍即时计算
+// 主机资源:读取 /proc,每次调用时即时计算
 export interface DbMetricsHostCpu {
   user_pct: number
   system_pct: number

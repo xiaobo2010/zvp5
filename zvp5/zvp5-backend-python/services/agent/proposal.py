@@ -22,10 +22,10 @@
 
 状态机（V034）：``proposed → executing → confirmed | failed``；驳回
 ``proposed → rejected``；过期 ``proposed → expired``。**全部走 CAS**，终态绝不会
-被后到的迁移覆盖（并发确认 / 过期与确认撞车时，输掉竞态的那一方拿到 409/410）。
+被后到的迁移覆盖（并发确认 / 过期与确认冲突时，输掉竞态的一方拿到 409/410）。
 
 所有失败路径都落审计（``denied`` / ``rejected`` / ``expired`` / ``failed``），
-因为「谁想改什么、被什么闸拦下」正是治理要回答的问题。
+因为「谁想改什么、被什么校验拦下」正是治理要回答的问题。
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ _logger = logging.getLogger(__name__)
 # 不再拒绝建提案——完整参数在 ``ARGS_PAYLOAD``（CLOB）里，校验用的也是它。
 ARGS_SUMMARY_MAX = 500
 # 可复原参数（ARGS_PAYLOAD, CLOB）的硬上限。正文类参数（fs_write.content）整段
-# 落库，没有上限时一次提案就能把库和 diff 计算拖垮；512KB 是文件编辑上限，
+# 落库，没有上限时一次提案就能使数据库和 diff 计算过载；512KB 是文件编辑上限，
 # 1MB 给 JSON 转义留余量。
 ARGS_PAYLOAD_MAX = 1_048_576
 # ``ProposalDraft.summary`` 的上限（人读一句话）。超出截断，不报错。
@@ -123,7 +123,7 @@ def redacted(value: Any) -> Any:
         return value
     try:
         return redact(value)
-    except Exception:  # noqa: BLE001 - 脱敏是旁路，失败也要能建提案
+    except Exception:  # noqa: BLE001 - 脱敏是独立辅助操作，失败也要能建提案
         return value
 
 
@@ -140,8 +140,8 @@ async def _draft(tool: ToolDef, user: dict, kwargs: dict) -> ProposalDraft | Non
     """跑工具的 ``prepare`` 生成预览；没有 prepare 就返回 ``None``（调用方回落）。
 
     ``prepare`` 是工具自己的代码，可能查库/读文件（算 diff 要读现状），所以这里
-    兜住**所有**异常：预览生成失败不该让「模型提了个写请求」变成 500 —— 回落成
-    ``{"kind": "args"}`` 仍然让用户看见将要执行的参数，确认闸门一个都没少。
+    捕获并忽略**所有**异常：预览生成失败不该让「模型提交了写请求」变成 500 —— 回退成
+    ``{"kind": "args"}`` 仍然让用户看见将要执行的参数，确认校验一项都没少。
     """
     if tool.prepare is None:
         return None
@@ -149,7 +149,7 @@ async def _draft(tool: ToolDef, user: dict, kwargs: dict) -> ProposalDraft | Non
         draft = await tool.prepare(user, **kwargs)
     except AgentError:
         raise
-    except Exception:  # noqa: BLE001 - 预览是旁路，失败回落
+    except Exception:  # noqa: BLE001 - 预览是独立辅助操作，失败后回退
         return None
     if isinstance(draft, ProposalDraft):
         return draft
@@ -183,7 +183,7 @@ async def propose(
     canonical = _canonical(arguments)
     if len(canonical) > ARGS_PAYLOAD_MAX:
         # 正文（如 fs_write 的 content）会整段落进 CLOB：没有上限时一次提案就能
-        # 把库和 diff 计算拖垮。512KB 是文件编辑上限，1MB 给 JSON 转义留余量。
+        # 使数据库和 diff 计算过载。512KB 是文件编辑上限，1MB 给 JSON 转义留余量。
         raise AgentError(
             "AI_AGENT_ARGS_TOO_LARGE",
             f"tool arguments exceed {ARGS_PAYLOAD_MAX} characters",
@@ -230,7 +230,7 @@ async def propose(
 
 
 async def _load_proposal(oid: str, user: dict) -> dict:
-    """取提案并做前三道闸：存在 → 归属 → 状态 → 时效。
+    """取提案并做前三道校验：存在 → 归属 → 状态 → 时效。
 
     顺序是刻意的：先判归属再判状态，避免「用 409 探出别人的提案存在」这种信息
     泄露；而过期是**数据本身**的性质，与是谁无关，放在归属之后仍然只回给本人。
@@ -253,7 +253,7 @@ async def _load_proposal(oid: str, user: dict) -> dict:
 
     created_at = row.get("created_at")
     if not isinstance(created_at, datetime):
-        # 脏数据（NULL / 非时间）：当作过期处理比「永不过期」安全。
+        # 非法数据（NULL / 非时间）：当作过期处理比「永不过期」安全。
         await _mark_expired(str(oid))
         raise AgentError(
             "AI_AGENT_PROPOSAL_EXPIRED", "proposal has expired", 410
@@ -330,7 +330,7 @@ def _summary(value: object, limit: int = RESULT_SUMMARY_MAX) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# ``dual_auth`` 的拒绝语义逐字照抄（401/403/409/422/429），只换一个可编程的错误码。
+# ``dual_auth`` 的拒绝语义逐字沿用（401/403/409/422/429），只换一个可编程的错误码。
 _DUAL_AUTH_CODES = {
     403: "AI_AGENT_TOTP_INVALID",
     409: "AI_AGENT_TOTP_USED",
@@ -342,7 +342,7 @@ _DUAL_AUTH_CODES = {
 async def _require_dual_auth(
     tool: ToolDef, user: dict, totp_code: str | None, arguments: dict
 ) -> tuple[str | None, bool]:
-    """运维写工具的 TOTP 闸；返回 ``(审批人 oid, 是否命中 30 分钟缓存)``。
+    """运维写工具的 TOTP 校验；返回 ``(审批人 oid, 是否命中 30 分钟缓存)``。
 
     活动域工具没有 ``dual_auth_action``、义工业务表 DML 命中
     ``ToolDef.requires_dual_auth`` 的豁免谓词 → ``(None, False)``，不碰
@@ -420,7 +420,7 @@ async def confirm(
             raise AgentError(
                 "AI_AGENT_PROPOSAL_DENIED", exc.message, exc.status_code
             ) from None
-        except Exception:  # noqa: BLE001 - 权限闸抛错按拒绝处理（fail closed）
+        except Exception:  # noqa: BLE001 - 权限校验抛错按拒绝处理（fail closed）
             await _deny(str(oid), "执行时权限校验未通过（现查库失败）")
             raise AgentError(
                 "AI_AGENT_PROPOSAL_DENIED",
@@ -517,7 +517,7 @@ def _proposal_arguments(row: dict) -> dict | None:
     才需要）；解析失败按「拿不到」处理，调用方回落成仍然需要双人码。
 
     run 详情走 ``list_display_for_request`` 的轻量投影（刻意不拉 CLOB），此时
-    ``args_payload`` 整列缺席；用 ``preview.table`` 兜底只影响**展示**——
+    ``args_payload`` 整列缺席；用 ``preview.table`` 作为后备只影响**展示**——
     确认路径始终用 hash 校验过的完整参数重算，不会因为预览而放宽。
     """
     raw = row.get("args_payload")
@@ -666,8 +666,8 @@ async def list_mine(
 ) -> list[dict]:
     """本人（``actor_oid``）的提案列表，``created_at`` 倒序。
 
-    顺手把已过期的行落成 ``expired``：它们本来就不能再确认，留在 ``proposed``
-    列表里只会让「待办」越堆越多。落库走 CAS，撞上并发确认时不影响别人的终态。
+    一并把已过期的行标记为 ``expired``：它们本来就不能再确认，留在 ``proposed``
+    列表里只会让「待办」不断累积。落库走 CAS，遇到并发确认时不影响别人的终态。
     """
     limit = max(1, min(int(limit or 20), LIST_LIMIT_MAX))
     wanted = status or None

@@ -20,7 +20,7 @@ from util import object_id as object_id_module
 from util import serialization as ser
 
 # 旧实现里出现过的每一种「值」形状。``date`` 也放进来：``isinstance(d, datetime)``
-# 对 ``date`` 为假，多数调用点因此回 ``None``，这条差异必须被钉住。
+# 对 ``date`` 为假，多数调用点因此返回 ``None``，这条差异必须固定。
 PROBES = [
     datetime(2026, 1, 2, 3, 4, 5, 678901),
     datetime(2026, 1, 2, 3, 4, 5),
@@ -176,7 +176,7 @@ def test_hex_id_or_none(value, length, expected) -> None:
 
 def test_invalid_oid_is_still_a_value_error() -> None:
     """``InvalidOid`` 必须继续是 ``ValueError``（error_handlers 的 400 依赖它），
-    而 HTTP 封装层仍把它翻成 ``HTTPException``（异常类型也是契约）。"""
+    而 HTTP 封装层仍把它转换为 ``HTTPException``（异常类型也是契约）。"""
     with pytest.raises(ValueError):
         normalize_oid("nope")
     assert issubclass(InvalidOid, ValueError)
@@ -217,7 +217,7 @@ def test_page_args_preserves_defaults_and_ceilings(page, size, kwargs, expected)
 
 
 def test_endpoint_defaults_are_unchanged() -> None:
-    """各端点的默认值/上限仍由调用点自己决定，这里只钉住两个有代表性的口径。"""
+    """各端点的默认值/上限仍由调用点自己决定，这里只固定两个有代表性的口径。"""
     from db.repos.oracle import app_logs
     from services.ai import quota_requests
 

@@ -12,7 +12,7 @@
  * 精细档不写任何覆盖，等于原版。
  *
  * 必须在 mount 之前调用 `installRenderMode()`：否则会先按精细档渲染一帧，
- * 再切到流畅档，首屏白烧一次合成/重绘。
+ * 再切到流畅档，首屏多进行一次无用的合成/重绘。
  */
 
 export type RenderMode = 'fine' | 'smooth'
@@ -23,7 +23,7 @@ export const RENDER_MODE_ATTR = 'data-render-mode'
 const FINE: RenderMode = 'fine'
 const SMOOTH: RenderMode = 'smooth'
 
-/** 未知/损坏的值一律回落精细，避免历史脏数据把界面锁在流畅档。 */
+/** 未知/损坏的值一律回退到精细模式，避免历史异常数据让界面停留在流畅档。 */
 export function normalizeRenderMode(value: unknown): RenderMode {
   return value === SMOOTH ? SMOOTH : FINE
 }

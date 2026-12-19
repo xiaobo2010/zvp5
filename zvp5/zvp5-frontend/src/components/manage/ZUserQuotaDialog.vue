@@ -394,7 +394,7 @@ watch(
   gap: var(--yg-space-2);
 }
 
-/* 用量靠右对齐，标签总数不多，不抢戏 */
+/* 用量靠右对齐，标签总数不多，不争夺注意力 */
 .user-quota__usage {
   margin-left: auto;
   font-size: var(--yg-font-size-xs);

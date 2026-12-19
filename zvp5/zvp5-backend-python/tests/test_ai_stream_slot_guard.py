@@ -2,11 +2,11 @@
 
 漏一格就是一个永久被占的并发名额：漏满 ``AI_MAX_CONCURRENCY``（默认 8）次之后
 所有 AI 请求都 429，直到重启。回归的正是 ``_stream_completion`` 的收尾顺序——
-``slot()`` 是手工 ``__aenter__`` 进去的上下文管理器，没有兜底，所以：
+``slot()`` 是手工 ``__aenter__`` 进入的上下文管理器，没有自动回退，所以：
 
 * 槽必须在生成器 finally 里**第一个**还：客户端断开时 anyio 会把 CancelledError
   注入这个 finally，之后第一个 await 就再抛一次（``stream_iter.aclose()`` 首当
-  其冲），排在它后面的还槽语句永远跑不到；
+  其冲），排在它后面的归还槽位语句永远不会执行；
 * 首帧前的取消是 ``BaseException``，``except Exception`` 抓不到，同样必须显式还。
 
 这里不起上游 HTTP：凭据/配额/审计/上游全是内存桩，槽直接看
@@ -216,7 +216,7 @@ def test_slot_is_returned_when_cancellation_hits_the_first_teardown_await(upstre
 
 
 def test_slot_is_released_when_a_teardown_step_raises(upstream):
-    """收尾的某一步抛普通异常：槽已还，后面的记账步骤继续跑。"""
+    """收尾的某一步抛普通异常：槽已归还，后面的记账步骤继续执行。"""
 
     upstream(Upstream([DELTA], aclose_error=RuntimeError("upstream gone")))
 
@@ -233,7 +233,7 @@ def test_slot_is_released_when_a_teardown_step_raises(upstream):
 
 
 def test_slot_is_released_when_the_first_frame_fails(upstream, audit_repo):
-    """首帧前上游报错：没有生成器兜底，这条出口必须自己还槽。"""
+    """首帧前上游报错：没有生成器回收保障，这条出口必须自行归还槽位。"""
 
     stub = upstream(
         Upstream([routing.RouteError("AI_UPSTREAM_AUTH", "upstream rejected", 502)])

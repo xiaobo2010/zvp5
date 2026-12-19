@@ -6,7 +6,7 @@
 'call_timeout'``，``/api/health`` 直接 503。
 
 本地 venv 里没有真实 ADB，测试永远不会真连库，所以驱动签名必须被当成硬约束
-钉在用例里——否则「本地绿、生产炸」还会再来一次。
+固定在用例里——否则「本地通过、生产报错」还会再次发生。
 """
 
 from __future__ import annotations

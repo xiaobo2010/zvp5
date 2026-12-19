@@ -1,7 +1,7 @@
 """``misc/seed_channel.py``：SiliconFlow 公开渠道的落库计划（全离线）。
 
 这个脚本能造成的最大事故不是「渠道不可用」，而是「把付费模型写进 shared 凭据」——
-平台替所有登录用户买单，而且不会有任何报错。所以这里钉的是**边界**：
+平台为所有登录用户付费，而且不会有任何报错。所以这里固定的是**边界**：
 
 * 白名单为空 → 在碰网络之前就失败（退出码 2），不回落「上游全部模型」；
 * ``--models`` 只能收窄，越界即拒；
@@ -280,7 +280,7 @@ def test_no_intersection_exits_2(monkeypatch, repo, fetch, key_env, capsys):
 
 
 def test_explicit_models_outside_whitelist_rejected(monkeypatch, repo, fetch, key_env, capsys):
-    """任何情况下都不把付费模型塞进凭据。"""
+    """任何情况下都不把付费模型写入凭据。"""
     _whitelist(monkeypatch, WHITELIST)
     code = seed_channel.main(
         ["--models", "deepseek-ai/DeepSeek-V3", "--dry-run"]

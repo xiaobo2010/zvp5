@@ -5,7 +5,33 @@ import i18n, { ensureLocaleForPath } from '@/i18n'
 import ZActivityList from './ZActivityList.vue'
 import type { Activity } from '@/../types/v2'
 
-const { mineMock } = vi.hoisted(() => ({ mineMock: vi.fn() }))
+const { mineMock, replaceMock, swipe } = vi.hoisted(() => ({
+  mineMock: vi.fn(),
+  replaceMock: vi.fn(),
+  swipe: {
+    isSwiping: null as unknown,
+    direction: null as unknown,
+    isPointerSwiping: null as unknown,
+    pointerDirection: null as unknown
+  }
+}))
+
+vi.mock('@vueuse/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@vueuse/core')>()
+  const { ref } = await import('vue')
+  swipe.isSwiping = ref(false)
+  swipe.direction = ref('none')
+  swipe.isPointerSwiping = ref(false)
+  swipe.pointerDirection = ref('none')
+  return {
+    ...actual,
+    useSwipe: () => ({ isSwiping: swipe.isSwiping, direction: swipe.direction }),
+    usePointerSwipe: () => ({
+      isSwiping: swipe.isPointerSwiping,
+      direction: swipe.pointerDirection
+    })
+  }
+})
 
 vi.mock('@/api', () => ({
   default: {
@@ -29,7 +55,7 @@ vi.mock('vue-router', async (importOriginal) => {
   return {
     ...actual,
     useRoute: () => ({ query: {} }),
-    useRouter: () => ({ replace: vi.fn(), push: vi.fn() })
+    useRouter: () => ({ replace: replaceMock, push: vi.fn() })
   }
 })
 
@@ -77,7 +103,7 @@ function mountList(): VueWrapper {
 }
 
 // element-plus 的 auto 布局表格会在挂载后用 setTimeout 量列宽,过早卸载会让
-// 回调拿到已销毁的 thead 引用;先让定时器跑完再卸载。
+// 回调拿到已销毁的 thead 引用;先让定时器执行完再卸载。
 async function unmount(wrapper: VueWrapper) {
   await new Promise((resolve) => setTimeout(resolve, 0))
   wrapper.unmount()
@@ -90,6 +116,16 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mineMock.mockReset()
+  replaceMock.mockReset()
+  Object.defineProperty(Element.prototype, 'animate', {
+    configurable: true,
+    writable: true,
+    value: vi.fn()
+  })
+  ;(swipe.isSwiping as { value: boolean }).value = false
+  ;(swipe.direction as { value: string }).value = 'none'
+  ;(swipe.isPointerSwiping as { value: boolean }).value = false
+  ;(swipe.pointerDirection as { value: string }).value = 'none'
 })
 
 describe('ZActivityList', () => {
@@ -119,6 +155,32 @@ describe('ZActivityList', () => {
     const status = wrapper.find('.mine-status')
     expect(status.text()).toContain('审核中')
     expect(status.text()).not.toContain('有效')
+
+    await unmount(wrapper)
+  })
+
+  it('一次滑动翻页只触发一次活动列表请求', async () => {
+    mineMock.mockResolvedValue({
+      activities: [row()],
+      total: 20
+    })
+
+    const wrapper = mountList()
+    await flushPromises()
+    expect(mineMock).toHaveBeenCalledTimes(1)
+
+    ;(swipe.direction as { value: string }).value = 'left'
+    ;(swipe.isSwiping as { value: boolean }).value = true
+    ;(swipe.pointerDirection as { value: string }).value = 'left'
+    ;(swipe.isPointerSwiping as { value: boolean }).value = true
+    await flushPromises()
+
+    expect(mineMock).toHaveBeenCalledTimes(2)
+    expect(mineMock).toHaveBeenLastCalledWith('user-oid', 2, 8, '', '_id', false)
+    expect(replaceMock).toHaveBeenCalledTimes(1)
+    expect(replaceMock).toHaveBeenCalledWith({
+      query: { perpage: 8, page: 2, search: '' }
+    })
 
     await unmount(wrapper)
   })

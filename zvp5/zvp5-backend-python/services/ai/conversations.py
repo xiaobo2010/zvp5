@@ -1,13 +1,13 @@
 """会话与消息的业务层（``AI_CONVERSATIONS`` / ``AI_MESSAGES``，契约 §3.1）。
 
-这一层做三件事：把仓储行组装成对外视图、把 HTTP 层的意图翻成仓储调用、把「删一
+这一层做三件事：把仓储行组装成对外视图、把 HTTP 层的意图转换为仓储调用、把「删一
 段会话」这种跨表编排写在一个地方。它**不认识执行器，也不认识队列**——轮次落库只
 借 ``AIMessagesRepo.append_batch`` 的原子性，run 的生命周期全在
 :mod:`services.agent.run_queue`。
 
 两条硬规则：
 
-* **每条路径都先过归属闸**。``AIMessagesRepo`` 按会话 oid 查（消息表没有 owner
+* **每条路径都先过归属校验**。``AIMessagesRepo`` 按会话 oid 查（消息表没有 owner
   列），所以消息路径必须先 :func:`require_row`；少一次过滤就是跨用户读别人的对话。
 * **列表不投影正文**。单会话 200 轮 ≈1.6MB CLOB，翻页时把 ``content`` / ``summary``
   拖回来等于为了排序字段读几 MB；正文只走 ``GET /conversations/{oid}/messages``。
@@ -52,7 +52,7 @@ STATUSES = ("active", "archived")
 # 列宽配额：``title`` VARCHAR2(120)。超了是 ORA-12899，不如在这里截断。
 TITLE_MAX = 120
 
-# 分页上限与 HTTP 层同口径（数据层再兜一次，免得写错一层就拉全表）。
+# 分页上限与 HTTP 层同口径（数据层再限制一次，避免某一层写错就查询全表）。
 LIST_LIMIT_MAX = 100
 LIST_LIMIT_DEFAULT = 50
 MESSAGE_LIMIT_MAX = 100
@@ -124,7 +124,7 @@ _CREDENTIAL_ASSIGNMENT_RE = re.compile(
 # 值形态的凭据（散列 / JWT / sk- 前缀）：按空白切词逐个判，命中即整词替换。
 _TOKEN_SPLIT_RE = re.compile(r"(\s+)")
 
-# 上下文上限的兜底：``AI_DEFAULT_CONTEXT_LIMIT`` 缺省 200000（见 §5.3）。压缩
+# 上下文上限的默认值：``AI_DEFAULT_CONTEXT_LIMIT`` 缺省 200000（见 §5.3）。压缩
 # 阈值仍是 0.75，所以约 150K 时触发一次摘要，不会等窗口真填满才动。
 #
 # 名字保留是为了 ``__all__`` 与既有调用方（视图 / 测试），**取值只有一处**：
@@ -294,7 +294,7 @@ def encode_cursor(updated_at: datetime, oid: str) -> str:
 
 
 def decode_cursor(cursor: str) -> tuple[datetime, str]:
-    """游标是**不透明句柄**：解不开就是客户端传了脏数据，回 400 而不是静默从头翻
+    """游标是**不透明句柄**：解不开说明客户端传了非法数据，返回 400 而不是静默从头翻
     页（静默重启分页会把第一页重复给用户，比报错更难查）。"""
     try:
         raw = base64.urlsafe_b64decode(str(cursor).encode("ascii")).decode("utf-8")
@@ -387,7 +387,7 @@ def message_view(row: Mapping[str, Any]) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 归属闸
+# 归属校验
 # ---------------------------------------------------------------------------
 
 async def fetch_row(owner_oid: str, oid: str) -> Row | None:
@@ -653,7 +653,7 @@ async def update(
     )
 
     if not changed:
-        # 归属闸刚放行、随即 0 行：只可能是并发删除。按「不存在」回，客户端重试
+        # 归属校验刚放行、随即 0 行：只可能是并发删除。按「不存在」返回，客户端重试
         # 一次就能拿到一致的结论。
         raise AgentError(NOT_FOUND, "conversation not found", 404)
     row = await fetch_row(owner, str(oid))
@@ -668,7 +668,7 @@ async def retitle(*, owner_oid: str, oid: str, title: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 删除（§3.1 的三步门禁）
+# 删除（§3.1 的三步校验）
 # ---------------------------------------------------------------------------
 
 async def _drain(purge: Callable[[], Awaitable[int]], *, batch: int = DELETE_BATCH) -> int:
@@ -793,7 +793,7 @@ async def _invalidate_proposals_batch(
 
 
 async def delete(*, user: Mapping[str, Any], oid: str) -> dict:
-    """硬删一段会话：门禁 → 作废提案 → 批删 ``messages → runs → conversation``。
+    """硬删一段会话：校验 → 作废提案 → 批删 ``messages → runs → conversation``。
 
     顺序不是风格问题：消息与 run 都必须先删（Oracle 没有级联），而提案作废必须
     发生在 run 还在的时候——run 删完就查不到它属于哪个会话了。
@@ -837,7 +837,7 @@ async def list_messages(
     ``conversation`` 是调用方**已经校验过归属**的会话行（路由层先做功能开关再
     进来，顺序不能换）。给它就省掉这里的第二次 ``require_row``——同一条会话在一
     个 GET 里读两遍只是多一次索引查询，但这个接口是 1 秒轮询的，翻倍就是翻倍。
-    ``None`` 时保持原来的「自己过归属闸」，老调用方（任务 / scheduler）不用改。
+    ``None`` 时保持原来的「自己过归属校验」，老调用方（任务 / scheduler）不用改。
     """
     row = conversation if conversation is not None else await require_row(
         user=user, oid=oid
@@ -856,7 +856,7 @@ async def messages_since(
 ) -> list[dict]:
     """``seq > after_seq`` 的消息视图（升序）。
 
-    调用方**必须**先过归属闸：消息表没有 owner 列，这条函数只按会话 oid 查。
+    调用方**必须**先过归属校验：消息表没有 owner 列，这条函数只按会话 oid 查。
     ``run_detail`` 复用它是为了让「run 增量」与「消息增量」的序列化形状严格一致
     —— 两处各写一份 view，哪怕只差一个字段，前端也要写两套解析。
     """
@@ -917,7 +917,7 @@ async def append_round(
     每个事件一次提交，一轮两三个工具就把 run 的时延拖成秒级；而事件与消息本来
     没有「谁先可见」的业务要求，合并没有任何语义代价。
 
-    事件是**旁路**：它的插入包在嵌套 savepoint 里，失败只 warning（回滚到
+    事件是**独立辅助路径**：它的插入包在嵌套 savepoint 里，失败只 warning（回滚到
     savepoint，消息与会话累加照旧提交）。反过来（事件写失败把整轮消息回滚）就是
     让审计的可用性决定业务数据的可用性。
 
@@ -946,7 +946,7 @@ async def append_round(
                 await backends.get_ai_agent_events_repo(session).insert_many(
                     [dict(event) for event in events]
                 )
-        except Exception:  # noqa: BLE001 - 审计旁路，回滚 savepoint 后继续提交消息
+        except Exception:  # noqa: BLE001 - 审计是独立辅助路径，回滚 savepoint 后继续提交消息
             events_ok = False
             _logger.warning("ai agent round events write failed", exc_info=True)
         await session.commit()

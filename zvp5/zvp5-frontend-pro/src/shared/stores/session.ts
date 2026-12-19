@@ -77,13 +77,3 @@ const session = reactive<SessionState & { ensureProfile: (force?: boolean) => Pr
 export function useSessionStore() {
   return session
 }
-
-/** Drop the cached profile after a login/logout so the next page refetches it. */
-export function resetSessionStore() {
-  session.profile = null
-  session.loading = false
-  session.loaded = false
-  session.error = ''
-  pending = null
-  loadedToken = ''
-}

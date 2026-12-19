@@ -74,8 +74,8 @@ Row = dict[str, Any]
 _ACTIVE_LIMIT = 100
 
 #: 用户侧公告列表的缓存 TTL。公告是「管理员偶尔发一条」的读多写极少对象，
-#: 120s 足够把首页/移动端的重复拉取挡掉；真正的失效靠写路径 bump epoch，
-#: TTL 只兜「别的进程写、本进程没参与」之外的漏网情况。
+#: 120s 足够拦截首页/移动端的重复拉取；真正的失效靠写路径 bump epoch，
+#: TTL 仅作为后备，覆盖「别的进程写入、本进程未参与」等未失效的情况。
 _ACTIVE_TTL_SECONDS = 120.0
 #: 列表缓存的单值上限。``db.cache`` 默认 256KB（超过就静默不缓存），而这里一页
 #: 是 100 条 × 最多 4000 字正文，接近/超过 400KB 时默认上限会让缓存永久失效、
@@ -116,7 +116,7 @@ def _columns() -> tuple[Any, ...]:
 def _list_active_stmt():
     # 用户侧公告列表：排除 CHANGELOG 同步生成的版本公告（``source_ref`` = CHANGELOG
     # oid，作者是 SYSTEM 哨兵）。每发一版都会多一条，数量随发版线性增长，会把真
-    # 正的管理员公告淹掉。管理端 ``list_all`` 不筛，仍可停用/回滚这些条目。
+    # 被管理员正式公告覆盖。管理端 ``list_all`` 不筛选，仍可停用/回滚这些条目。
     # 再加一道行数上限：历史公告只增不减，响应体（1G 生产机 + 远程 ADB 上）会随
     # 时间线性膨胀。客户端只读最新一批，取 ``created_at`` 最新的 N 条即可。
     return (
@@ -198,7 +198,7 @@ def _list_read_stmt(user_oid: str):
 
 #: 标记已读的原子 upsert。Oracle 侧单语句 ``MERGE`` 是「不存在才插、存在就覆盖」
 #: 的写法，重复点击/重试都只留一行；先 SELECT 再 INSERT/UPDATE 会在并发双击时
-#: 撞主键（ORA-00001），而这不是错误，是同一个动作。
+#: 触发主键冲突（ORA-00001），而这不是错误，是同一个动作。
 #:
 #: 冲突键是完整 PK ``(user_oid, notification_oid)``：一条通知对一个用户只有一行。
 #: ``version`` 由调用方从 ``NOTIFICATIONS`` 读出的**当前**版本传入，客户端不传。
@@ -687,8 +687,8 @@ class OracleNotificationsRepo:
                 created_at=now,
             )
             await session.execute(_delete_stmt(normalized))
-            # 同事务清掉已读行：表上没有 FK，就没有级联删除兜底；通知没了，这些
-            # 行永远不会再被读到。回滚复活同一 oid 时不恢复它们 —— 复活后的
+            # 同事务清掉已读行：表上没有 FK，就没有级联删除保障；通知没了，这些
+            # 行永远不会再被读到。回滚恢复同一 oid 时不恢复它们 —— 恢复后的
             # version 已高于任何历史值，语义上本来就该重新是未读。
             await session.execute(_delete_reads_stmt(normalized))
             version = await _bump_state(session, now)
@@ -795,7 +795,7 @@ class OracleNotificationsRepo:
     # 这两个方法刻意**不碰** ``list_active`` 的读缓存：那份缓存的是「全量通知
     # + 全局版本」，对所有人相同；已读状态是 per-user 的，掺进去既无法共享也
     # 会把缓存条数放大成「用户数 × 通知数」。写已读也不 bump epoch：它不改变
-    # 任何用户看到的列表或版本号，失效缓存只会白白打穿一次全体用户的列表。
+    # 任何用户看到的列表或版本号，失效缓存只会导致一次无谓的全体用户列表回源。
     # ------------------------------------------------------------------
 
     async def list_read(self, user_oid: str) -> dict[str, int]:

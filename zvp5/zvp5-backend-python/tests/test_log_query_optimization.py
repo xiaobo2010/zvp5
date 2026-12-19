@@ -7,7 +7,7 @@
 * 每页额外一次全表 ``COUNT(*)``。
 * ``query`` 走 ``REGEXP_LIKE(url|data)`` → 每行编译正则、全表扫描。
 
-这里用离线 SQL 编译 + 假 session 钉住修复后的形状，不需要数据库。
+这里用离线 SQL 编译 + 假 session 固定修复后的 SQL 形状，不需要数据库。
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ def test_v018_indexes_the_ordering_and_the_type_level_filter():
         "CREATE INDEX ix_app_logs_type_level_ts ON app_logs (ltype, log_level, ts_raw)"
         in ddl
     )
-    # 最多两个索引：别顺手给每个谓词都建一条。
+    # 最多两个索引：不要为每个谓词都建一条。
     assert ddl.count("CREATE INDEX") == 2
     # 升序索引即可反向扫，DESC 只会和 V001 风格分叉。
     assert "DESC" not in ddl
@@ -207,7 +207,7 @@ def test_per_user_search_uses_the_same_like_path():
 
 
 def test_filters_stay_indexable():
-    """过滤条件仍在裸列上：ts_raw 区间、ltype/level 等值或 IN。"""
+    """过滤条件仍在原始列上：ts_raw 区间、ltype/level 等值或 IN。"""
     sql = _sql(
         app_logs_repo._list_stmt(
             "", "", ["user_login"], ["warning"], 100, 200, 1, 10, "xuehai-1"
@@ -221,7 +221,7 @@ def test_filters_stay_indexable():
 
 
 # ---------------------------------------------------------------------------
-# 3b. ``type``/``level`` 超长 IN 列表：分块，不撞 ORA-01795
+# 3b. ``type``/``level`` 超长 IN 列表：分块，不触发 ORA-01795
 # ---------------------------------------------------------------------------
 
 

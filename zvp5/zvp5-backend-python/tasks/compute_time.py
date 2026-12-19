@@ -61,8 +61,8 @@ def _write_reports_bundle(
 ) -> list[dict]:
     """在线程里一次性做完落盘/Excel/打包，返回写进 ``daily_exports.data`` 的条目。
 
-    全是同步阻塞 IO 与 pandas/tarfile 的 CPU 工作：留在事件循环上会把单 worker
-    的整站按死一次，所以由调用方整块扔进 ``asyncio.to_thread``。
+    全是同步阻塞 IO 与 pandas/tarfile 的 CPU 工作：留在事件循环上会使单 worker
+    的整站阻塞一次，所以由调用方整体放入 ``asyncio.to_thread``。
     ``groups`` 是 ``[(班级名, [(学号, 姓名, statement_data, spreadsheet), ...])]``，
     目录与归档顺序仍与逐条循环时一致。
     """
@@ -123,7 +123,7 @@ def _academic_period(entry: int) -> tuple[datetime, datetime]:
 
 
 def _student_entry_year(student_id: str) -> int | None:
-    """学号前 4 位作为入学年份；不是数字（脏数据）返回 ``None``。"""
+    """学号前 4 位作为入学年份；不是数字（非法数据）返回 ``None``。"""
     try:
         return int(student_id[:4])
     except ValueError:
@@ -152,7 +152,7 @@ async def _students_by_class(
 def _report_plan(
     students: list[tuple[str, list[dict]]],
 ) -> list[tuple[str, list[tuple[dict, int, str]]]]:
-    """给每个学生算出 (user, 入学年份, 学号)，脏学号只跳过本人。"""
+    """给每个学生计算 (user, 入学年份, 学号)，非法学号只跳过本人。"""
     plan: list[tuple[str, list[tuple[dict, int, str]]]] = []
     for class_name, users in students:
         entries: list[tuple[dict, int, str]] = []
@@ -160,7 +160,7 @@ def _report_plan(
             user_id = str(user["id"])
             entry = _student_entry_year(user_id)
             if entry is None:
-                # 学号前 4 位不是入学年份（非数字/脏数据）：只跳过这个人，
+                # 学号前 4 位不是入学年份（非数字/非法数据）：只跳过这个人，
                 # 否则一个人就能让整批报表失败。
                 _logger.warning(
                     "skip user %s in class %s: student id is not year-prefixed",

@@ -5,14 +5,14 @@
 * **可缺省**：``settings.REDIS_URI`` 为空或 ``redis`` 包未安装时整套缓存退化为
   直读，代理层行为与原始仓储完全一致。仓库里所有「可选能力」都是这个写法
   （见 ``services/ai/config.py`` 的模块 docstring）。
-* **读失败不抛出**：Redis 抖动/重启不能把业务请求变成 500。读路径吞异常后回源，
+* **读失败不抛出**：Redis 抖动/重启不能把业务请求变成 500。读路径捕获并忽略异常后回源，
   连续失败进入 5s 降级窗口，窗口内不再尝试连接（与 ``db/system_state.py`` 的
   fail-open 语义一致，只是这里放宽到网络故障）。
 * **值是带类型标签的 JSON**：仓储返回的文档里混有 ``datetime`` / ``date`` /
   ``Decimal``（``_user_doc``、``_activity_doc`` 都保留原始类型），直接
   ``json.dumps`` 会丢类型。标签编解码保证写回后调用方的 ``isinstance`` 判断、
   ``ban_until.isoformat()`` 之流的行为不变。
-* **写操作显式失效**：TTL 只是兜底（漏掉的失效/别的进程），读多写少的对象在
+* **写操作显式失效**：TTL 只是后备保障（漏掉的失效/别的进程），读多写少的对象在
   写方法返回后立刻 ``FORGET``。跨进程天然成立——Redis 本身就是共享状态，
   不像 ``services/ai/*`` 的进程内 dict 需要等 TTL。
 
@@ -46,12 +46,12 @@ NS = "zvms"
 CONNECT_TIMEOUT_SECONDS = 0.5
 DEGRADE_SECONDS = 5.0
 #: 单条 value 超过这个大小就不进缓存（``past`` / ``eligibility`` 是 CLOB，
-#: 极少数用户能到几百 KB；把它们塞进 Redis 挤占内存不划算）。
+#: 极少数用户能到几百 KB；将它们存入 Redis 会占用内存，不划算）。
 MAX_VALUE_BYTES = 256 * 1024
 #: epoch key 的 TTL（30 天）。epoch 是缓存元数据，允许过期（过期 = 回到 0，
 #: 只是让旧 key 失去意义，不会造成错误读）；永久 key 会在 Redis 里越攒越多。
 EPOCH_TTL_SECONDS = 30 * 24 * 3600
-#: ``SCAN`` 的 COUNT 提示 / 单次 ``UNLINK`` 的批量。批量删除避免一次命令塞几万
+#: ``SCAN`` 的 COUNT 提示 / 单次 ``UNLINK`` 的批量。批量删除避免一次命令传入几万
 #: 个 key 把单条命令的耗时抬起来（Redis 是单线程）。
 SCAN_COUNT = 500
 UNLINK_BATCH = 200
@@ -78,10 +78,10 @@ _forced_client: Any = None
 #: 32 远大于本进程的并发 SQL 数（池只有 8+8），够用且给 Redis 一个上界。
 MAX_CONNECTIONS = 32
 #: 空闲连接健康检查间隔（秒）：``health_check_interval=0``（默认）时，被 Redis
-#: 端掐掉的空闲连接要等第一次真正读写才暴露。30s 顺手做一次 PING。
+#: 对端中断的空闲连接要等第一次真正读写才暴露。30s 同时执行一次 PING。
 HEALTH_CHECK_SECONDS = 30
 
-#: 异步回填尚未落地的 value（key -> JSON payload）。见 :func:`remember` 的
+#: 异步回填尚未写入 Redis 的 value（key -> JSON payload）。见 :func:`remember` 的
 #: ``async_backfill``：同一个事件循环里「刚读过的 key 立刻再读」不该因为回填
 #: 还没写进 Redis 而再打一次数据库。
 _pending: dict[str, str] = {}
@@ -150,7 +150,7 @@ async def _get_client() -> Any:
                 health_check_interval=HEALTH_CHECK_SECONDS,
             )
             await client.ping()
-        except Exception:  # noqa: BLE001 - 连接失败只降级，不冒泡
+        except Exception:  # noqa: BLE001 - 连接失败只降级，不向上抛出
             if client is not None:
                 # ping 失败的 client 没人会再碰它，交给 GC 会留下未关闭的连接池。
                 try:
@@ -199,7 +199,7 @@ def _decode(value: Any) -> Any:
 
 
 async def _write_backfill(client: Any, key: str, payload: str, ttl: float) -> None:
-    """落地一条回填；失败只降级，不冒泡（回填失败本来就只是少一次缓存）。"""
+    """执行一条回填写入；失败只降级，不向上抛出（回填失败本来就只是少一次缓存）。"""
     try:
         await client.set(key, payload, px=max(1, int(ttl * 1000)))
     except Exception:  # noqa: BLE001
@@ -299,7 +299,7 @@ async def remember(
     if raw is not None:
         try:
             return _decode(json.loads(raw))
-        except Exception:  # noqa: BLE001 - 脏值当作未命中，别让旧格式毒死路径
+        except Exception:  # noqa: BLE001 - 非法值当作未命中，避免旧格式阻断路径
             pass
     value, owned = await _load_once(key, loader)
     if value is not None and owned:
@@ -393,7 +393,7 @@ async def version(scope: str) -> int:
 async def version_or_none(scope: str) -> int | None:
     """同 :func:`version`，但「Redis 读不到」返回 ``None`` 而不是 0。
 
-    版本闸必须能区分「版本就是 0」（Redis 活着、没人写过）与「读不到」
+    版本校验必须能区分「版本就是 0」（Redis 正在运行、没人写过）与「读不到」
     （Redis 挂了 / 在降级窗口）：后者要退回每次读库，前者才可以跳过。
     """
     return await _read_epoch(scope)
@@ -440,7 +440,7 @@ async def flush_scopes(scopes: Sequence[str]) -> dict[str, int]:
     """按逻辑域失效；返回 ``{scope: 删除的 key 数}``（含 epoch 自增）。
 
     未知 scope 直接抛 ``ValueError``（在校验阶段就抛，一个 key 都不删），
-    调用方负责翻成 400。
+    调用方负责转换为 400。
     """
     wanted = list(dict.fromkeys(scopes))  # 去重且保序（同一域只失效一次）
     unknown = [str(scope) for scope in wanted if scope not in SCOPE_PREFIXES]

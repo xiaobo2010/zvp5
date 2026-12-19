@@ -1,14 +1,14 @@
 """``services.risk_monitor`` 的离线契约：九条规则里新扩的七条如何裁决。
 
-每条规则都要钉住五件事，任何一件写错都会静默出错：
+每条规则都要固定五件事，任何一件写错都会静默出错：
 
 * 达到阈值才动手（差一次不动）；
 * ``mode="alert"`` 只写证据与告警，``mode="ban"`` 才调用账号封禁；
 * 已有生效封禁不再推梯度（``>=`` 语义下否则会一路打到永久）；
 * 同一 ``(trigger, user)`` 60 秒内只评估一次（调用点在每一次失败登录上）；
-* 特权角色只记录不封；任何异常都不冒泡（调用点是登录/导出主路径）。
+* 特权角色只记录不封；任何异常都不向上抛出（调用点是登录/导出主路径）。
 
-全部离线：仓储与 ``ZVMSLog`` 全打桩，``DEVICE_CHALLENGES`` 的计数也换成假
+全部离线：仓储与 ``ZVMSLog`` 全部使用测试桩，``DEVICE_CHALLENGES`` 的计数也换成假
 计数器（真实现是一条 SQL，单独测没有价值，重要的是「这条规则数的是挑战」）。
 """
 
@@ -230,7 +230,7 @@ async def test_below_threshold_does_nothing(
 async def test_window_follows_rule_config(
     env, trigger, threshold, window_hours, mode, ltype, contains
 ) -> None:
-    """窗口来自规则 config，不是写死的常量：管理员改 window_hours 必须生效。"""
+    """窗口来自规则 config，不是固定常量：管理员修改 window_hours 必须生效。"""
     env.rule = _rule(trigger, mode=mode, threshold=threshold, window_hours=6)
     if ltype is None:
         env.challenge_count = 0
@@ -247,13 +247,13 @@ async def test_window_follows_rule_config(
 
 
 # ---------------------------------------------------------------------------
-# 规则闸门
+# 规则校验
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_unregistered_trigger_is_ignored(env) -> None:
-    """设备闸/上报闸的 trigger 有自己的入口，本模块不重复裁决。"""
+    """设备校验/上报校验的 trigger 有自己的入口，本模块不重复裁决。"""
     env.rule = _rule("foreign_device_login")
 
     assert await risk_monitor.evaluate("foreign_device_login", USER, now=NOW) is None
@@ -409,7 +409,7 @@ async def test_throttle_table_is_pruned(env, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 失败不冒泡
+# 失败不向上抛出
 # ---------------------------------------------------------------------------
 
 

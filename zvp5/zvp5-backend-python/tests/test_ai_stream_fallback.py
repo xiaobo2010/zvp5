@@ -214,7 +214,7 @@ def stream(monkeypatch):
                 if status_code >= 300:
                     meta["error_body"] = error_body
             if status_code >= 300:
-                # 真实 provider 在首个 yield 之前就把非 2xx 翻成 RouteError。
+                # 真实 provider 在首个 yield 之前就把非 2xx 转换为 RouteError。
                 raise routing.RouteError(
                     "AI_UPSTREAM_REJECTED", "upstream rejected the request", 502
                 )
@@ -278,7 +278,7 @@ def test_stream_unsupported_only_scans_the_head_of_the_body(monkeypatch) -> None
 
 
 # ---------------------------------------------------------------------------
-# 负缓存（Redis 共享，进程内兜底）
+# 负缓存（Redis 共享，进程内保底）
 # ---------------------------------------------------------------------------
 
 

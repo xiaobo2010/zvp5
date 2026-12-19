@@ -713,7 +713,7 @@ describe('定时任务列表', () => {
     await flushPromises()
 
     expect(elMessageErrorSpy).toHaveBeenCalled()
-    // 人话文案（标题 + 建议动作），不是裸错误码
+    // 可读文案（标题 + 建议动作），不是裸错误码
     expect(elMessageErrorSpy.mock.calls[0]![0]).toBe(
       'ai.errors.AI_SCHEDULE_FORBIDDEN.title：ai.errors.AI_SCHEDULE_FORBIDDEN.hint'
     )

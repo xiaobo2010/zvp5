@@ -23,7 +23,6 @@
   --legacy-line: var(--phi-line);
   --legacy-hard: color-mix(in srgb, var(--phi-accent) 18%, #000);
   --legacy-ease: cubic-bezier(0.19, 1, 0.22, 1);
-  --legacy-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 
 /* 浅色：硬阴影改为柔和的深炭灰，避免彩色阴影压过纸面 */

@@ -272,7 +272,7 @@ export async function fetchRunDetail(
   }
 }
 
-/** 中止一次 run：置 cancel_requested，worker 在轮边界收手。 */
+/** 中止一次 run：置 cancel_requested，worker 在轮次边界停止。 */
 export async function cancelRun(runId: string): Promise<{ status: string }> {
   return aiRequest<{ status: string }>({
     method: 'post',

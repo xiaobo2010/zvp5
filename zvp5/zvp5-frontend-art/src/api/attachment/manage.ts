@@ -2,21 +2,10 @@ import axios from '@/plugins/axios'
 import type {
   Response,
   AttachmentMeta,
-  SignedLink,
   OcrResult,
   VerifyPayload,
   BindPayload
 } from '@/../types'
-
-export async function signLink(oid: string): Promise<SignedLink> {
-  const result = (await axios(`/attachments/${oid}/link`, {
-    method: 'post'
-  })).data as Response<SignedLink>
-  if (result.status === 'error') {
-    throw new Error(result.message)
-  }
-  return result.data
-}
 
 export async function getOcr(oid: string): Promise<OcrResult | undefined> {
   const result = (await axios(`/attachments/${oid}/ocr`)).data as Response<OcrResult>

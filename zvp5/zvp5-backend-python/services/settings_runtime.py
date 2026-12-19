@@ -9,7 +9,7 @@
 
 1. **默认值不在本文件里另写一份**。注册表构建时从 ``config`` / ``util.attachment``
    / ``services.agent.context`` / ``services.ai.config`` 现读，避免「在线默认值」与
-   「代码默认值」两份常量悄悄漂移。
+   「代码默认值」两份常量静默漂移。
 2. **同步读取用进程内快照，不把调用方改成 async**。``services/ai/config.py``、
    ``services/agent/context.py``、``util/attachment.py`` 的读取点分布在同步函数与
    同步的 FastAPI 依赖/参数默认值里，把它们改成协程会连锁改一大片调用方。所以：
@@ -41,9 +41,9 @@ logger = logging.getLogger(__name__)
 # 计时，系统时间跳变不会把缓存拉长或立刻过期。
 REFRESH_SECONDS = 5.0
 
-#: 版本闸生效时，最多多久不回源数据库（秒）。
+#: 版本校验生效时，最多多久不回源数据库（秒）。
 #: 版本号只能证明「没人通过 API 改过」，挡不住「有人直接改了库」，所以保留
-#: 这个强制回源兜底：最坏情况下手工改库 5 分钟内生效。
+#: 这个强制回源作为后备保障：最坏情况下手工改库 5 分钟内生效。
 FULL_RELOAD_SECONDS = 300.0
 
 #: Redis 里该域的版本键（写设置 / 写角色策略时 INCR，见 ``db.cache.flush_scopes``）。
@@ -587,7 +587,7 @@ def reset_cache() -> None:
 
 
 async def _current_version() -> int | None:
-    """Redis 里的设置版本号；Redis 不可用时返回 ``None``（闸门禁用，照旧读库）。"""
+    """Redis 里的设置版本号；Redis 不可用时返回 ``None``（版本校验禁用，照旧读库）。"""
     try:
         return await cache.version_or_none(VERSION_SCOPE)
     except Exception:  # noqa: BLE001 - 缓存层不该影响设置读取
@@ -595,9 +595,9 @@ async def _current_version() -> int | None:
 
 
 async def refresh(*, force: bool = False) -> None:
-    """重建进程内快照；``force`` 绕过版本闸直接回源。
+    """重建进程内快照；``force`` 绕过版本校验直接回源。
 
-    版本闸：先花一次 Redis GET 看 ``settings`` 版本号。版本与上次相同、且上次
+    版本校验：先执行一次 Redis GET 读取 ``settings`` 版本号。版本与上次相同、且上次
     回源距今不到 :data:`FULL_RELOAD_SECONDS` → 库里一定还是那份，直接返回。
     这让「每 5 秒一次刷新」从「4 条 SQL」降成「1 条 GET」，同时别的进程一写
     （``set_many`` → ``cache.flush_scopes(["settings"])``）本进程就看得见。
@@ -798,7 +798,7 @@ async def set_many(
 async def _publish_change() -> None:
     """写后广播：失效该域缓存并自增版本号，让别的进程下一轮刷新回源。
 
-    刻意吞异常：Redis 抖一下不能把「已经落库成功」的写变成 500。失败时把
+    刻意捕获并忽略异常：Redis 短暂抖动不能把「已经落库成功」的写变成 500。失败时把
     ``_last_version`` 置空，本进程下一轮 refresh 照旧读库。
     """
     global _last_version
@@ -850,7 +850,7 @@ async def set_user_quota(
             "updated_at": datetime.now(),
         }
     # 用户级覆盖也在同一份快照里：同样要广播（否则别的进程最多 5 分钟才看到，
-    # 而上传配额是靠它兜的）。
+    # 而上传配额依赖该快照）。
     await _publish_change()
     return _quota_view(user_oid)
 

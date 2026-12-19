@@ -1,6 +1,6 @@
 """规则封禁服务层（``services/ban_rules.py`` + ``util/ban.py``）的离线契约。
 
-钉住四件一旦写错就会静默出错的事：
+固定四件一旦写错就会静默出错的行为：
 
 * 判定口径：到期封禁的 ``banned`` 列仍是 1，只有 ``ban_is_active`` 才能放行；
 * 403 契约：``detail="USER_BANNED"`` + 头里带 URL 编码的原因/到期 epoch；
@@ -8,8 +8,8 @@
   末位 ``None`` = 永久；
 * 只加刑不减刑：规则算出的 ``until`` 弱于既有封禁时不得覆盖，流水照落。
 
-求值已按证据来源拆到各入口（设备闸 / 上报闸），这里只测三者共用的积木。
-全部离线（backends 全打桩），不连 Oracle。
+求值已按证据来源拆到各入口（设备校验 / 上报校验），这里只测三者共用的积木。
+全部离线（backends 全部使用测试桩），不连 Oracle。
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def test_raise_banned_is_403_user_banned_with_headers() -> None:
 
 
 # ---------------------------------------------------------------------------
-# rule_config / rule_penalties：宽进——坏数据回退默认值，永不因为配置坏而不罚
+# rule_config / rule_penalties：宽进——异常数据回退默认值，绝不因配置异常而不处罚
 # ---------------------------------------------------------------------------
 
 
@@ -171,7 +171,7 @@ def test_penalty_expiry_empty_gradient_falls_back_to_one_day() -> None:
 
 @pytest.fixture
 def env(monkeypatch):
-    """打桩用户仓储，返回可调的 state。"""
+    """使用测试桩替换用户仓储，返回可调的 state。"""
     state = {"current_ban": None, "bans": []}
 
     async def set_ban(oid, *, reason, until, source, rule_code):

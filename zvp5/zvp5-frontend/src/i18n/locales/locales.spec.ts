@@ -183,7 +183,7 @@ function messageReferences(source: string): {
 
 // vue-i18n 的消息体同时也是模板语法:`@` 是链接消息前缀,`|` 是复数分隔,
 // `{}` 是插值。文案里出现裸 `@`(典型是 root@host)时,开发构建会把编译错误
-// 打到 console 后回退原文,生产构建则直接抛 CompileError —— 本轮 SSH 终端页
+// 输出到 console 后回退原文,生产构建则直接抛 CompileError —— 本轮 SSH 终端页
 // 就是 `root@127.0.0.1` 让 t('server.ssh.authScene') 抛错、授权框永远打不开。
 // 这里直接用编译器收集每条文案的 onError,不依赖运行时是否回退。
 describe('locale messages', () => {

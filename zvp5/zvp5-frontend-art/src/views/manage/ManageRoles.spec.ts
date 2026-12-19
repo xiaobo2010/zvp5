@@ -59,7 +59,7 @@ vi.mock('@/stores/user', () => ({
 }))
 
 // 用真实中文 locale 当翻译器：断言里写「没有权限修改角色策略」这种文案，
-// 才能证明 403/400 落到人话提示，而不是仅仅把 key 传了出去。
+// 才能证明 403/400 落到可读提示，而不是仅仅把 key 传了出去。
 vi.mock('vue-i18n', async () => {
   const { zhCN } = await import('@/i18n/locales/manage')
   const messages: Record<string, unknown> = { manage: zhCN }
@@ -498,7 +498,7 @@ describe('角色策略', () => {
   it('加载中先显示占位文案，成功后换成开关矩阵', async () => {
     const wrapper = mountPage()
 
-    // 还没等请求落地：此时只有加载卡片
+    // 请求尚未完成：此时只有加载卡片
     expect(wrapper.text()).toContain('策略加载中…')
     expect(wrapper.findAll('.el-switch-stub')).toHaveLength(0)
 

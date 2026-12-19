@@ -4,8 +4,8 @@
 （``db.state.window_hit``，键 ``read:<oid>``），此时 ``LIMIT`` 就是全局限额；
 Redis 未配置或命令失败时回退到进程内 deque（改造前的实现，语义不变）——单
 worker 下即为全局限制，多 worker 时每进程各算各的窗口。时间基准用
-``time.monotonic()``。管理员与普通用户同一档位——读预算挡的是「一个账号把库
-拖死」，与权限高低无关。
+``time.monotonic()``。管理员与普通用户同一档位——读预算限制的是「一个账号导致数据库
+过载」，与权限高低无关。
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def reset_state() -> None:
 
 
 async def read_budget(user=Depends(get_current_user)) -> None:
-    """重查询端点的依赖闸：超限 429 + ``Retry-After``。"""
+    """重查询端点的限流校验：超限 429 + ``Retry-After``。"""
     try:
         await check(str(user.get("id") or ""))
     except ReadRateLimited as exc:

@@ -6,7 +6,7 @@ import { installPageTransition } from './composables/pageTransition'
 import router from './router'
 import './styles/base.css'
 
-// 静态托管只有根站回落时，旧 history 深链接改写到当前子应用的 hash 路由。
+// 静态托管仅在根站回退时，将旧的 history 深链接改写为当前子应用的 hash 路由。
 const base = themePageBase
 const prefix = base === '/' ? '' : base.replace(/\/$/, '')
 const rest = window.location.pathname.startsWith(`${prefix}/`)
@@ -23,8 +23,8 @@ if (rest && rest !== 'index.html') {
 
 /**
  * 平板/触屏没有 hover，且 iOS Safari 只有在文档上挂过触摸监听时才稳定触发
- * ``:active``。给按下的按钮补一个短命的类，让按压动画在抬手后仍能放完，
- * 而不是被一次快速 tap 吞掉。
+ * ``:active``。给按下的按钮添加一个短时生效的类，使按压动画在抬起后仍能播放完整，
+ * 不会因一次快速 tap 被提前取消。
  */
 function installTouchPressFeedback() {
   if (!window.matchMedia || !window.matchMedia('(hover: none), (pointer: coarse)').matches) {
@@ -50,8 +50,8 @@ function installTouchPressFeedback() {
 
       release()
       pressed = target
-      // 同一按钮连点时，先强制一次样式计算，动画才会从头重播，而不是被
-      // 浏览器合并成「类没变过」。
+      // 同一按钮连续点击时，先强制一次样式计算，使动画从头重新播放，避免被
+      // 浏览器当作类名未变化而合并。
       void target.offsetWidth
       target.classList.add('is-touch-pressed')
       window.setTimeout(release, 420)

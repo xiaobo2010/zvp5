@@ -3,7 +3,7 @@ import DOMPurify, { type Config } from 'dompurify'
 import { isXuehaiAvailable } from '@/plugins/ua.ts'
 
 /**
- * 渲染上限：超过这个长度的文本只渲染前半截。
+ * 渲染上限：超过这个长度的文本仅渲染前一部分。
  *
  * 超长正文（AI 长回复、整篇文件预览）全量 parse + sanitize 一次要几十毫秒，
  * 还会把 DOM 撑到几千个节点；截断 + 一句提示更划算。

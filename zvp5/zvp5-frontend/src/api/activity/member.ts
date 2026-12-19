@@ -10,7 +10,7 @@ import type { ActivityMember, NewActivityMember } from '@/../types/v2'
  * 会被忽略，行为与原来完全一致，因此前端可以先于后端发布。
  *
  * `options.timeout` 覆盖 axios 实例默认的 12s：批量写入 + 大活动时后端要跑事务，
- * 用默认超时会被中途掐断。
+ * 使用默认超时会导致请求中断。
  */
 export async function insertMany(
   aid: string,

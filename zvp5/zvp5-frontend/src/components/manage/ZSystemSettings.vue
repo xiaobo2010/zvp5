@@ -174,7 +174,7 @@ function flatRowsOf(item: SystemSettingItem): FlatDictRow[] {
   return Array.isArray(draft) ? (draft as FlatDictRow[]) : []
 }
 
-/** 只有角色×能力表才需要独占整行；扁平 dict 就两列，挤在控件列里正好。 */
+/** 只有角色×能力表才需要独占整行；扁平 dict 就两列，放在控件列里刚好。 */
 function isWideRow(item: SystemSettingItem): boolean {
   return resolveControlKind(item) === 'roleQuota'
 }
@@ -443,7 +443,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 首次加载：骨架屏占位，避免出现空白页 -->
+    <!-- 首次加载：加载占位，避免出现空白页 -->
     <section v-else-if="loading && !items.length" class="yg-card">
       <div class="yg-card__body">
         <div class="yg-skeleton is-active">
@@ -754,7 +754,7 @@ onMounted(() => {
   border-bottom: none;
 }
 
-/* 角色额度表列数多，独占整行：挤在右侧控件列里会被压到只剩横向滚动 */
+/* 角色额度表列数多，独占整行：放在右侧控件列里会被压缩到只剩横向滚动 */
 .setting-row.is-wide {
   grid-template-columns: minmax(0, 1fr);
 }

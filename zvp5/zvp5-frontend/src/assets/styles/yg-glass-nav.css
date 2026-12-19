@@ -11,7 +11,7 @@
 
 /* ==========================================================================
    10.6 液态玻璃导航（参考 rdev/liquid-glass-react：高光折射 + 弹性交互）
-   横屏 = 左侧玻璃栏；竖屏 = 底部悬浮药丸。仅此组件使用强玻璃材质。
+   横屏 = 左侧玻璃栏；竖屏 = 底部悬浮导航。仅此组件使用强玻璃材质。
    ========================================================================== */
 .yg-glass-nav {
   position: relative;
@@ -49,18 +49,18 @@
   }
 }
 
-/* —— 竖屏：底部悬浮药丸 —— */
-/* 竖屏药丸是 fixed 层、背后是滚动内容，每帧都要重采样；模糊半径压到 12px
+/* —— 竖屏：底部悬浮导航 —— */
+/* 竖屏悬浮导航是 fixed 层、背后是滚动内容，每帧都要重采样；模糊半径压到 12px
    以降低滚动手势期间的低端平板掉帧风险（横屏栏背后是静态 shell，保持 24px）。
-   层级刻意保持 100（低于顶栏的 --yg-z-sticky = 1020）：药丸是内容层上的悬浮件，
-   必须让顶栏压住自己，也不该盖过弹层/提示；要调整观感请改尺寸，别抬 z-index。 */
+   层级刻意保持 100（低于顶栏的 --yg-z-sticky = 1020）：悬浮导航是内容层上的悬浮件，
+   必须位于顶栏之下，也不应遮挡弹层/提示；要调整观感请改尺寸，不要提高 z-index。 */
 .yg-glass-nav--portrait {
   position: fixed;
   left: 50%;
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
-  /* 兜底上限：极端缩放或超矮视口下，药丸不允许吃掉整屏内容 */
+  /* 上限保障：极端缩放或超矮视口下，悬浮导航不允许占满整屏内容 */
   max-height: calc(100dvh - env(safe-area-inset-top, 0px) - var(--yg-space-8));
   border-radius: 0;
   background:
@@ -76,9 +76,9 @@
     0 2px 8px rgba(28, 28, 30, 0.08);
 }
 
-/* 键盘弹起（visual viewport 被压到 480px 以下）时药丸整体缩一圈：
+/* 键盘弹起（visual viewport 被压到 480px 以下）时悬浮导航整体缩小：
    内边距回到 4px、触控项收到 40px，避免浮在输入框上方挡住正在输入的内容。
-   只作用于竖屏药丸，横屏玻璃栏不受影响。 */
+   只作用于竖屏悬浮导航，横屏玻璃栏不受影响。 */
 @media (max-height: 480px) {
   .yg-glass-nav--portrait .yg-glass-nav__items {
     padding: var(--yg-space-1);
@@ -144,10 +144,10 @@ html.dark .yg-glass-nav--portrait {
   margin-top: auto;
 }
 
-/* 弹性滑动指示器（液态玻璃高亮药丸）
+/* 弹性滑动指示器（液态玻璃高亮块）
    位移弹簧由 UserNav.vue 用 Web Animation 显式播放（读当前渲染位移 → 弹簧到目标项）：
    CSS transition 版本在切到 /me 时会被页面挂载期间的样式重算取消（transitioncancel），
-   表现为「第一次有动画、之后直接跳过去」。这里只保留透明度过渡，尺寸/位移一律交给
+   表现为「第一次有动画、之后直接变化」。这里只保留透明度过渡，尺寸/位移一律交给
    显式动画或行内样式，避免两套机制互相打断。 */
 .yg-glass-nav__indicator {
   position: absolute;

@@ -15,7 +15,7 @@
 离线：业务库仓库是 fake、session 依赖 yield None、socket 断连被替身接管；
 维护态库用 ``ZVP5_SYSTEM_DB`` 隔离到 ``tmp_path``，绝不碰仓库根下的真实状态库。
 
-跑法：``.venv/bin/python -m pytest tests/test_retention_async.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_retention_async.py -q``
 """
 
 from __future__ import annotations
@@ -245,7 +245,7 @@ def _no_append_only_purge(monkeypatch):
 def _no_scene_conversation_purge(monkeypatch):
     """只读场景会话（终端 / 文件编辑）的清理走真实会话仓储：本文件不验证它，
     统一桩成「0 条」，让编排仍走完同一段路径（场景窗口由
-    ``tests/test_ai_scene_conversations.py`` 单独钉住）。"""
+    ``tests/test_ai_scene_conversations.py`` 单独覆盖）。"""
 
     async def _none(now=None):
         return {"cutoff": "", "deleted": 0, "scanned": 0, "remaining": 0}
@@ -303,7 +303,7 @@ def client(monkeypatch):
 
 
 def _query(path: Path, sql: str) -> list[tuple]:
-    """裸读状态库；表还没建（作业一次都没跑过）时返回空。"""
+    """直接读取状态库；表还没建（作业一次都没执行过）时返回空。"""
     try:
         with closing(sqlite3.connect(path)) as conn:
             return conn.execute(sql).fetchall()
@@ -540,11 +540,11 @@ def test_maintenance_entry_failure_aborts_the_purge(state_db, repos, disconnects
 def test_purge_cancellation_still_restores_maintenance(state_db, repos, disconnects):
     """进程退出（任务被取消）也要恢复维护态。"""
     logs, _, _ = repos
-    logs.delay = 0.05  # 保证 cancel 时任务确实还挂在 await 上
+    logs.delay = 0.05  # 保证 cancel 时任务确实仍在等待 await
 
     async def _scenario() -> str:
         task = asyncio.ensure_future(retention.purge_now(actor=ADMIN_OID))
-        await asyncio.sleep(0)  # 让作业跑到第一个 await
+        await asyncio.sleep(0)  # 让作业执行到第一个 await
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -563,7 +563,7 @@ def test_purge_cancellation_still_restores_maintenance(state_db, repos, disconne
 def test_run_returns_the_job_handle_immediately(client, repos, disconnects, state_db):
     http, _ = client
     logs, _, _ = repos
-    logs.delay = 0.2  # 请求返回时作业仍在跑
+    logs.delay = 0.2  # 请求返回时作业仍在执行
 
     response = http.post(RUN_URL)
 
@@ -691,7 +691,7 @@ def test_run_failure_is_surfaced_in_progress_without_leaking_internals(
 def test_run_then_progress_exposes_last_run_after_the_next_job(
     client, repos, state_db
 ):
-    """契约示例：``running=true`` 时 ``last_run`` 是上一次跑完的作业。"""
+    """契约示例：``running=true`` 时 ``last_run`` 是上一次执行完成的作业。"""
     http, _ = client
 
     first = http.post(RUN_URL).json()["data"]
@@ -785,4 +785,4 @@ def test_run_retention_progress_callback_is_optional(
 def test_retention_module_registers_the_auto_source_probe():
     """探针由 tasks.retention 在 **import 时**注册（因此不需要改 main.py）。"""
     assert system_state._auto_source_probe is retention._auto_purge_probe
-    assert retention._auto_purge_probe() is False  # 没有作业在跑
+    assert retention._auto_purge_probe() is False  # 没有作业在执行

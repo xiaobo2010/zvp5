@@ -1,11 +1,11 @@
 """AI 网关的安全/性能硬化：请求体上限、请求时 SSRF 复核、OCR 地址校验、历史查询合并。
 
-四件事，各自钉在「不改行为的那一侧」：
+四件事，各自验证「不影响现有行为的一侧」：
 
 * **体积/条数**：超限回 OpenAI 形状的 413/400（客户端按 ``error.code`` 分支），
-  合规请求一个字节都不受影响；``Content-Length`` 撒谎时按实际读取量判。
+  合规请求一个字节都不受影响；``Content-Length`` 与实际不符时按实际读取量判断。
 * **SSRF**：录入时校验过 ``base_url`` 不够（DNS rebinding），发请求前用同一套私网
-  黑名单再看一眼；官方域名与服务端作用域走「一次 DNS 都不做」的快路径，命中结果
+  黑名单再校验一次；官方域名与服务端作用域走「一次 DNS 都不做」的快路径，命中结果
   按主机缓存 60 秒。全部用桩 DNS，不出网。
 * **OCR 引擎地址**：写入口拒绝指向私网的 ``base_url``/``endpoint``。
 * **会话面下线**：``chat`` 模式已移除，历史回放只走 agent 的 run 队列（这部分
@@ -148,7 +148,7 @@ def test_chunked_body_over_limit_is_413_without_content_length(small_limits):
 def test_content_length_over_limit_is_413_before_reading_the_body(small_limits):
     """声明超限就立刻回 413：连 body 都不读（省内存，也是最快的一条路）。
 
-    直接构造一个「一读 body 就抛」的请求，把「先看 Content-Length」这条顺序钉住
+    直接构造一个读取 body 就抛异常的请求，以固定「先检查 Content-Length」这一顺序
     ——只断言状态码的话，读完之后再判也能得到 413，顺序退化了也看不出来。
     """
     from starlette.requests import Request as StarletteRequest
@@ -221,7 +221,7 @@ def test_single_message_too_long_is_400(small_limits):
 
 
 def test_multimodal_text_parts_count_towards_the_limit(small_limits):
-    """``content`` 是数组时只算 text 段：图片按字节由体积上限兜。"""
+    """``content`` 是数组时只算 text 段：图片按字节由体积上限约束。"""
     content = [
         {"type": "text", "text": "x" * 20},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
@@ -234,7 +234,7 @@ def test_multimodal_text_parts_count_towards_the_limit(small_limits):
 
 
 def test_valid_payload_passes_the_gate(small_limits, monkeypatch):
-    """闸门对合规请求零影响：正常走到「没有可用 provider」的 503。"""
+    """校验对合规请求零影响：正常走到「没有可用 provider」的 503。"""
 
     async def _catalog(user_oid: str) -> list[dict]:
         return []
@@ -413,7 +413,7 @@ def test_unresolvable_host_keeps_the_old_error_path(upstream, dns):
 
 
 def test_ocr_engine_endpoint_url_forms_are_parsed():
-    """阿里 endpoint 常常没有 scheme，裸 ``host:port`` 也必须认出来。"""
+    """阿里 endpoint 常常没有 scheme，无 scheme 的 ``host:port`` 也必须认出来。"""
     assert credentials.host_of_url("ocr-api.cn-hangzhou.aliyuncs.com") == (
         "ocr-api.cn-hangzhou.aliyuncs.com"
     )

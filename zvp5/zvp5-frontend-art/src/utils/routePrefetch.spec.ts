@@ -135,7 +135,7 @@ describe('warmupFonts 字体预热', () => {
     ).not.toThrow()
     expect(load).toHaveBeenCalledTimes(2)
 
-    // 走一个微任务节拍，确认 rejection 被吞掉而不是 unhandled
+    // 等待一个微任务，确认 rejection 被忽略而不是 unhandled
     await Promise.resolve().then(() => {})
 
     if (originalDescriptor) Object.defineProperty(document, 'fonts', originalDescriptor)

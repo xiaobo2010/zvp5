@@ -239,7 +239,7 @@ const cells = computed(() => {
 })
 
 const totalText = computed(() => shown.total.toFixed(decimalsOf(target.value.total)))
-// store 里已有缓存时长时直接展示并在原位缓动；只有完全没有数据的首次加载才出骨架
+// store 里已有缓存时长时直接展示并在原位缓动；只有完全没有数据的首次加载才显示加载占位
 const showSkeleton = computed(() => loading.value && !loaded.value && target.value.total === 0)
 
 /* ---------- 进度条渐变色：低→警示色，高→强调色 ---------- */
@@ -952,7 +952,7 @@ function getTickColor(tickIndex: number) {
   line-height: 1.6;
 }
 
-/* ---------- 状态：错误 / 骨架 ---------- */
+/* ---------- 状态：错误 / 加载占位 ---------- */
 .phi-time__state {
   position: relative;
   z-index: 1;

@@ -1,9 +1,9 @@
 """``/api/ai`` 的 HTTP 契约：两套错误体、配额时机、上游切换与审计。
 
-只起一个挂 ``ai_router`` 的迷你 app（与 ``test_router_error_boundaries.py`` 同一
+只起一个注册 ``ai_router`` 的最小 app（与 ``test_router_error_boundaries.py`` 同一
 手法），文件仓储 / 配额 / 凭据 / 上游调用全部是内存桩，不连库、不出网。
 
-这里守的是「协议边界」而不是实现细节：客户端是 OpenAI SDK，它只认
+这里验证的是「协议边界」而不是实现细节：客户端是 OpenAI SDK，它只认
 ``{"error": {...}}``；``/api/ai/ocr`` 走仓库自己的 ``{"status","code","data"}``
 + ``detail``。两者混了，SDK 那边会直接抛解析错误。
 """
@@ -114,7 +114,7 @@ def _isolated_gateway(monkeypatch, quiet_ai_governance):
     # 频控是进程级滑动窗口：同一 oid 的 OCR 请求数会跨用例累积，也会被同进程的
     # 其它测试文件（如 test_ai_ocr_wiring.py）提前消耗。每个用例从空窗口开始。
     rate_limit.reset_state()
-    # 信号量会绑定 event loop；TestClient 每个请求一个新 loop，跨用例复用会炸。
+    # 信号量会绑定 event loop；TestClient 每个请求一个新 loop，跨用例复用会抛异常。
     routing._semaphore = None
     routing._semaphore_size = 0
     monkeypatch.setattr(settings, "AI_PROVIDERS", {}, raising=False)
@@ -198,7 +198,7 @@ def _ocr(files_repo, mime="image/png", ocr_status=None):
 def ocr_deps(monkeypatch, files_repo):
     """OCR 入队的依赖：读权限、用户额度（peek/consume）、站点额度、引擎表、后台任务。
 
-    ``engines`` 默认给一行（后面车道 3a 起的真实现要求「没有 enabled 引擎就 503」，
+    ``engines`` 默认给一行（后续并行任务 3a 的真实现要求「没有 enabled 引擎就 503」，
     这里给了才能覆盖到正常路径）；``site_results`` 是可用站点额度的队列，空队列时
     按「还够」处理。
     """
@@ -313,7 +313,7 @@ def test_ocr_exhausted_quota_is_429_with_headers(files_repo, ocr_deps, audit_rep
     assert response.headers["X-AI-Quota-Limit"] == "7"
     # 用户额度竞态失败时把已占的站点额度退回去。
     assert ocr_deps["refund"].calls == [("tencent", 1)]
-    # 配额被拒就不能把附件挂进队列（否则前端看到 pending 却永远等不到结果）。
+    # 配额被拒就不能把附件加入队列（否则前端看到 pending 却永远等不到结果）。
     assert files_repo.statuses == []
     assert ocr_deps["background"] == []
 
@@ -358,7 +358,7 @@ def test_health_is_admin_only(catalog):
 
 
 def test_health_never_echoes_keys(catalog):
-    # 故意在 entry 里塞明文 api_key：即使目录被污染，health 也只投影固定字段。
+    # 故意在 entry 里加入明文 api_key：即使目录被污染，health 也只投影固定字段。
     catalog(
         [
             {**_entry("mine", "a" * 24, scope="personal"), "api_key": SECRET},
@@ -388,7 +388,7 @@ def test_health_does_not_echo_the_dead_routes_config(catalog):
     body = _client().get("/api/ai/health").json()["data"]
 
     assert "routes" not in body
-    # 其余运维字段还在（删的是死配置，不是整个视图）。
+    # 其余运维字段还在（删除的是已废弃配置，不是整个视图）。
     assert set(body) >= {
         "enabled",
         "max_concurrency",
@@ -564,7 +564,7 @@ def test_chat_qualified_model_locks_provider_without_failover(
 
 
 def test_chat_fails_over_on_upstream_5xx(upstream, monkeypatch, audit_repo):
-    """非锁定多候选（经真实 select_route_from_entries）遇到可重试错误仍会兜底到下一候选。"""
+    """非锁定多候选（经真实 select_route_from_entries）遇到可重试错误仍会回退到下一候选。"""
     first = _entry("first", "a" * 24, scope="shared")
     second = _entry("second", "b" * 24, scope="shared")
     route = asyncio.run(
@@ -598,7 +598,7 @@ def test_chat_fails_over_on_upstream_5xx(upstream, monkeypatch, audit_repo):
     assert response.status_code == 200
     assert json.loads(response.body)["id"] == "second-ok"
     assert [call["entry"]["name"] for call in calls] == ["first", "second"]
-    # 上游请求体里永远是裸模型名：合格 ID 是我们自己的命名空间。
+    # 上游请求体里永远是无前缀模型名：合格 ID 是我们自己的命名空间。
     assert [call["payload"]["model"] for call in calls] == ["gpt-x", "gpt-x"]
     # 第一次失败也要留审计（否则「用户说慢」时看不到中间那次 502）。
     assert [(row["provider"], row["status"]) for row in audit_repo.rows] == [
@@ -610,7 +610,7 @@ def test_chat_fails_over_on_upstream_5xx(upstream, monkeypatch, audit_repo):
 def test_chat_bare_name_shared_by_two_providers_is_400_model_ambiguous(
     catalog, upstream, audit_repo
 ):
-    """裸名命中多家 → 400 并列出候选；不允许「先出现者胜」再决定渠道。"""
+    """无前缀模型名命中多家 → 400 并列出候选；不允许「先出现者胜」再决定渠道。"""
     catalog(
         [
             _entry("first", "a" * 24, scope="shared"),
@@ -709,10 +709,10 @@ def test_chat_audit_never_records_the_api_key(catalog, upstream, monkeypatch, au
 
 
 # ---------------------------------------------------------------------------
-# 角色门禁（AI_ALLOWED_ROLES）
+# 角色权限校验（AI_ALLOWED_ROLES）
 # ---------------------------------------------------------------------------
 #
-# 门禁是「谁能花平台的 AI 额度」的唯一闸门：放进来就等于允许他消耗上游费用。
+# 权限校验是「谁能花平台的 AI 额度」的唯一依据：放进来就等于允许他消耗上游费用。
 # 两个协议面的拒绝体**故意不同**——`/ocr` 走仓库的 `detail`，`/v1/*` 走 OpenAI
 # SDK 认得的 `{"error": {...}}`；混用会让 SDK 抛解析错误而不是显示 403。
 
@@ -802,11 +802,11 @@ def test_gate_roles_are_configurable(catalog, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# chat 面的角色门：只对学生会及以上开放（用户拍板）
+# chat 面的角色门：只对学生会及以上开放（用户确认）
 # ---------------------------------------------------------------------------
 #
 # 「chat 也是 AI 功能」：学生 / 团支书一律进不来（403 ``AI_FORBIDDEN``，OpenAI
-# 错误壳），学生会（department）进来之后走一次 LLM 前置判定，管理员天然旁路。
+# 错误壳），学生会（department）进来之后走一次 LLM 前置判定，管理员默认跳过判定。
 # 角色口径只有 ``AI_ALLOWED_ROLES`` 一处，不另抄一份表。
 
 
@@ -883,7 +883,7 @@ def test_chat_department_is_screened_by_the_llm(
 
     async def _screen(user, text, *, model_hint=None):
         seen.append({"user": dict(user), "text": text, "model_hint": model_hint})
-        # 判定成立：这是「真的无关」，不是「判定跑不起来」，所以会写违规证据。
+        # 判定成立：这是「真的无关」，不是「判定无法执行」，所以会写违规证据。
         return safety_guard.ScreenResult(
             allowed=False, category="unrelated_request", reason="与平台无关"
         )
@@ -911,7 +911,7 @@ def test_chat_department_is_screened_by_the_llm(
 
 
 def test_chat_admin_bypasses_the_llm_screen(catalog, upstream, monkeypatch):
-    """管理员天然旁路：不跑判定，正常调用照旧。"""
+    """管理员默认跳过 LLM 判定，正常调用保持不变。"""
 
     async def boom(*_args, **_kwargs):
         raise AssertionError("admin 不该触发安全判定")
@@ -936,7 +936,7 @@ def test_chat_admin_bypasses_the_llm_screen(catalog, upstream, monkeypatch):
 def test_denied_chat_does_not_charge_or_call_upstream_but_leaves_an_audit_row(
     catalog, upstream, monkeypatch, audit_repo
 ):
-    """被门禁挡下的请求不扣额度、不打上游，但**要留一行 rejected 审计**。
+    """被权限校验拒绝的请求不扣额度、不调用上游，但**要留一行 rejected 审计**。
 
     审计从「只记成功的调用」改成「记每一次尝试」是刻意的：没有这一行，
     「某个角色一直在试但一直被拒」在后台完全看不见（这正是要审计的滥用信号）。

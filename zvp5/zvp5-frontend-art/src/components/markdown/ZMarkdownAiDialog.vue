@@ -47,7 +47,7 @@ const AI_SCENE_MARKDOWN = 'markdown-assistant'
 /**
  * 流式期间预览的刷新节奏。
  *
- * markdown 解析 + 净化不便宜，逐字重渲染会把主线程占满；每 300ms 最多一次，
+ * markdown 解析 + 净化开销较高，逐字重渲染会把主线程占满；每 300ms 最多一次，
  * 结束后再完整渲染一次收尾。
  */
 const STREAM_PREVIEW_THROTTLE_MS = 300
@@ -200,7 +200,7 @@ async function run(): Promise<void> {
   error.value = null
   interrupted.value = false
   loading.value = true
-  // 流式期间直接看渲染结果：边生成边看排版，比盯纯文本舒服。
+  // 流式期间直接展示渲染结果：边生成边查看排版，优于纯文本显示。
   resultView.value = 'preview'
   controller = new AbortController()
   try {
@@ -431,7 +431,7 @@ function apply(): void {
   overflow-y: auto;
 }
 
-/* 思考过程：弱化的旁注，不与正文抢注意力 */
+/* 思考过程：弱化的旁注，视觉权重低于正文 */
 .yg-markdown-ai__reasoning {
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--el-border-color-lighter);

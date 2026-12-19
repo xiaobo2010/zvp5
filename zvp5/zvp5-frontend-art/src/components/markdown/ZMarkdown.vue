@@ -17,7 +17,7 @@ const props = withDefaults(
     source: string
     /** 行内模式：渲染成 span 而不是 div。 */
     inline?: boolean
-    /** 渲染上限（字符）：超过只渲染前半截并给一句提示。≤0 表示不限制。 */
+    /** 渲染上限（字符）：超过仅渲染前一部分并给一句提示。≤0 表示不限制。 */
     maxChars?: number
     /** 立刻渲染：调用方自己已经节流过时用，跳过组件内的防抖。 */
     immediate?: boolean
@@ -51,7 +51,7 @@ function renderCached(source: string, inline: boolean): string {
   const key = cacheKey(source, inline)
   const hit = cache.get(key)
   if (hit !== undefined) {
-    // 命中就挪到队尾：最近用过的先被淘汰。
+    // 命中后移到队尾（Map 保持插入顺序），最久未使用的条目最先被淘汰。
     cache.delete(key)
     cache.set(key, hit)
     return hit
@@ -68,7 +68,7 @@ function renderCached(source: string, inline: boolean): string {
 }
 
 /**
- * 超长文本只渲染前半截。
+ * 超长文本仅渲染前一部分。
  *
  * 切在行尾：半行 Markdown（半个表格行、半个代码块）渲染出来是乱的，宁可少给一行。
  */

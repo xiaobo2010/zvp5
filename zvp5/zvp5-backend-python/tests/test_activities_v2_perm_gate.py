@@ -1,14 +1,14 @@
-"""``PUT /api/v1/activities/{id}/status`` 的 admin 放行闸门。
+"""``PUT /api/v1/activities/{id}/status`` 的 admin 放行校验。
 
 回归的是 ``modify_activity_status_v2`` 里读错键的老 bug：判断写的是
 ``user.get("perm")``（已退役的键），现役用户字典只有 ``per``。键读不到时
 ``"admin" not in None`` 会抛 ``TypeError``，于是**任何**尝试修改非 pending
-活动的请求都会 500，而不是走 400 的既定拒绝文案 —— admin 也一并被打死。
+活动的请求都会 500，而不是走 400 的既定拒绝文案 —— admin 也一并失败。
 
-钉住三点：
+固定三点：
 
 1. admin 改非 pending 活动：不再 TypeError，正常落库；
-2. 普通用户改非 pending 活动：400 + 既有 detail（闸门仍然生效）；
+2. 普通用户改非 pending 活动：400 + 既有 detail（校验仍然生效）；
 3. pending 活动不受该分支影响（原来就允许）。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_activities_v2_perm_gate.py -q
@@ -116,7 +116,7 @@ def state(monkeypatch):
     monkeypatch.setattr(
         backends, "get_users_repo", lambda session=None: _UsersRepo(state)
     )
-    # 后台时长重算与闸门无关，别在事件循环里留 fire-and-forget 任务。
+    # 后台时长重算与该校验无关，别在事件循环里留 fire-and-forget 任务。
     monkeypatch.setattr(
         activities_router, "_schedule_user_time_refresh", lambda activity_id: None
     )
@@ -173,7 +173,7 @@ async def test_pending_activity_is_untouched_by_the_admin_gate(state):
 
 @pytest.mark.asyncio
 async def test_admin_branch_reads_the_live_per_key(state):
-    """用户字典里没有 ``perm`` 键也不再崩：分支只看 ``per``。"""
+    """用户字典里没有 ``perm`` 键也不再抛出异常：分支只看 ``per``。"""
 
     state["activity"] = _activity("effective")
 

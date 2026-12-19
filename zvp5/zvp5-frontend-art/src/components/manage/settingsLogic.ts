@@ -52,7 +52,7 @@ export interface SettingSection {
 /** 角色额度表的列（能力）顺序：ocr / chat 在前，其余按出现顺序。 */
 const ROLE_QUOTA_KIND_ORDER = ['ocr', 'chat']
 
-/** 角色额度表里没有候选值时提供的兜底角色（后端给了 options 就以后端为准）。 */
+/** 角色额度表里没有候选值时提供的默认角色（后端给了 options 就以后端为准）。 */
 export const DEFAULT_ROLE_IDS = ['admin', 'department', 'student', 'secretary']
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -97,7 +97,7 @@ function toStringList(value: unknown): string[] {
   return value.map((entry) => toText(entry)).filter((entry) => entry !== '')
 }
 
-/** 值类型 → 控件类型。未知的类型按文本处理，不让页面崩。 */
+/** 值类型 → 控件类型。未知的类型按文本处理，避免页面崩溃。 */
 export function resolveControlKind(item: SystemSettingItem): SettingControlKind {
   switch (item.type) {
     case 'int':
@@ -143,9 +143,9 @@ export function dictShape(value: unknown): 'flat' | 'nested' {
 /**
  * 扁平 dict 要渲染的键。
  *
- * 键清单只能来自后端：有 options 就按 options 的顺序排（后端认哪些能力由它说了算），
+ * 键清单只能来自后端：有 options 就按 options 的顺序排（后端认哪些能力由它决定），
  * 没有 options 就用现有值的键序。两种情况都**不新增**未知键 —— 后端只认自己那几个
- * 能力，凭空补一个 0 会被打回，或给永不查询的键设上限。
+ * 能力，凭空补一个 0 会被后端拒绝，或给永不查询的键设上限。
  */
 export function flatDictKeys(item: SystemSettingItem): string[] {
   return orderedFlatKeys(item.value, item.options)

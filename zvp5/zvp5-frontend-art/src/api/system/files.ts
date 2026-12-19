@@ -38,12 +38,6 @@ export function listFiles(path: string, offset = 0, limit = 500) {
   })
 }
 
-export function statFile(path: string) {
-  return axios.get<FileOpResponse>('/system/files/stat', {
-    params: { path }
-  })
-}
-
 // 与后端 /preview 契约一一对应:kind 决定 content 的消费方式
 export type FilePreviewKind = 'text' | 'image' | 'binary' | 'too_large'
 
@@ -114,7 +108,7 @@ export function deleteEntry(path: string, recursive: boolean) {
 }
 
 // 文本写回:与后端 services/file_ops.py:write_text 一一对应。
-// encoding 只放行 utf-8 与 gbk(latin-1 是预览解码兜底,写回会破坏原始字节)。
+// encoding 只放行 utf-8 与 gbk(latin-1 是预览解码的后备方案,写回会破坏原始字节)。
 export interface FileEditData {
   path: string
   size: number

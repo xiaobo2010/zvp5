@@ -111,7 +111,7 @@ const discoverError = ref('')
 const discoverResult = ref<AiModelDiscoverResult | null>(null)
 const discoverApplying = ref(false)
 
-/** 渠道选项：当前行数据里 providers 的并集；老数据只有 provider，providersOf 已兜底。 */
+/** 渠道选项：当前行数据里 providers 的并集；老数据只有 provider，providersOf 已处理兼容。 */
 const providerOptions = computed<string[]>(() => {
   const seen = new Set<string>()
   for (const row of rows.value) {

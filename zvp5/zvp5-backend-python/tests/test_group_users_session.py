@@ -4,7 +4,7 @@
 
 1. 权限组判定 / 班级读取 / 成员页三个 repo 调用**共享同一个 session**（一次
    checkout），class 组与权限组两条分支都如此；
-2. 响应 JSON 逐字段不变（``group`` / ``password`` 后处理照旧）。
+2. 响应 JSON 逐字段不变（``group`` / ``password`` 后处理保持不变）。
 
     cd <repo root> && .venv/bin/python -m pytest tests/test_group_users_session.py -q
 """

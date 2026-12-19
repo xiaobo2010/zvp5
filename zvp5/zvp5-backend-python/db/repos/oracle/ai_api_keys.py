@@ -230,7 +230,7 @@ class OracleAIApiKeysRepo:
         enabled: bool = True,
         expires_at: datetime | None = None,
     ) -> str:
-        """插入一把 key 并返回新 ``_id``；撞唯一键抛 :class:`DuplicateApiKey`。"""
+        """插入一把 key 并返回新 ``_id``；触发唯一键冲突抛 :class:`DuplicateApiKey`。"""
         oid = new_oid()
         stmt = _insert_stmt(
             oid=oid,

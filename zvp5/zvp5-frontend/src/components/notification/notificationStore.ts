@@ -13,7 +13,7 @@
  *   3) 成功 → 用回执版本确认（confirmReadMark）；失败 → 回滚（rollbackReadMark），
  *      该通知会在下次检查时重新出现，界面据此给出轻量重试入口。
  *
- * 脏读防护：
+ * 并发覆盖防护：
  *   - 服务端 read 映射与本地 pending 一律「取大」合并，较慢的旧响应不会把刚写入的
  *     版本打回未读；
  *   - 账号切换用代际计数（generation）作废旧请求的响应，旧账号的通知不会漏进
@@ -46,7 +46,7 @@ import {
   type NotificationMarker
 } from '@/utils/notificationState'
 
-/** 单次同步最多补写多少条历史已读（避免一次性打爆接口）。 */
+/** 单次同步最多补写多少条历史已读（避免一次请求给接口造成过大负载）。 */
 const LEGACY_FLUSH_LIMIT = 30
 
 /**
@@ -54,10 +54,10 @@ const LEGACY_FLUSH_LIMIT = 30
  *
  * 老版本后端没有 `/v1/notifications/read`：`GET` 会被 `/{oid}` 的 PUT/DELETE
  * 命中而返回 405，`POST /{oid}/read` 同理。命中一次就停止轮询，避免每次同步
- * 都打一发必然失败的请求；`bindNotificationAccount` 会重置它，所以后端上线
+ * 都会发送一次必然失败的请求；`bindNotificationAccount` 会重置它，所以后端上线
  * 后重新登录即恢复，无需改前端。
  *
- * 注意这不是「吞掉错误」：真正失败（5xx / 网络）不算端点缺失，仍会走
+ * 注意这不是「忽略错误」：真正失败（5xx / 网络）不算端点缺失，仍会走
  * readFailed 与重试入口；列表接口失败也照旧标记 failed。
  */
 const readEndpoint = { available: true }
@@ -108,7 +108,7 @@ function receiptVersion(receipt: { version?: number } | undefined, fallback: num
  * 只保留本地持久化的「不再显示」偏好。
  *
  * 绑定后立即拉一次已读映射：它体积小、且所有入口（横幅、收件页、资料页）
- * 都要用它判断未读，早一点拿到，页面上的未读标记才不会先闪一下「全未读」。
+ * 都要用它判断未读，提前获取后，页面上的未读标记才不会先短暂显示为「全未读」。
  */
 export function bindNotificationAccount(accountId: string | number | null | undefined): void {
   const key = notificationAccountKey(accountId)
@@ -192,7 +192,7 @@ export async function syncReadMap(signal?: AbortSignal): Promise<void> {
  * 同步：已读映射与通知列表并行拉取，合并后统一生效。
  *
  * 两者分开结算：已读映射是辅助数据，后端尚未上线该端点（老版本对
- * `GET /notifications/read` 返回 405）时不能连带拖垮通知列表 —— 列表照常
+ * `GET /notifications/read` 返回 405）时不能连带影响通知列表 —— 列表照常
  * 展示，只是已读回到本地 + pending 的判断。列表本身失败才标记 failed。
  */
 export async function syncNotifications(signal?: AbortSignal): Promise<void> {

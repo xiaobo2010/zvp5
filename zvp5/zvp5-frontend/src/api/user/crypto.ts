@@ -50,17 +50,3 @@ async function encryptData(publicKey: CryptoKey, data: string) {
 }
 
 export { importPublicKey, encryptData }
-
-// // Example usage
-// (async () => {
-//   const publicKeyPem = 'YOUR PUBLIC KEY PEM HERE';
-//   const dataToEncrypt = "Hello, World!";
-
-//   try {
-//       const publicKey = await importPublicKey(publicKeyPem);
-//       const encryptedData = await encryptData(publicKey, dataToEncrypt);
-//       console.log("Encrypted Data:", new Uint8Array(encryptedData));
-//   } catch (e) {
-//       console.error("Encryption error", e);
-//   }
-// })();

@@ -2,7 +2,7 @@
 
 ``/api/users/auth`` 被逐字列入 ``MAINTENANCE_EXEMPT_PATHS``（main.py:139）且
 豁免判定先于 admin 判定（main.py:163-167），所以中间件永远不会拦它——否则
-管理员无法登录关掉维护。拒绝因此只能落在端点内，本文件钉住它：
+管理员无法登录关闭维护。拒绝因此只能落在端点内，本文件固定这一行为：
 
 1. 维护开启 + 普通用户 → 503，响应 JSON 里**不存在** ``token`` 字段（也不能
    在响应正文里出现 token 值）；
@@ -12,8 +12,8 @@
    且正文里不含提交的凭据；
 5. 审计写失败不得把 503 变成 500（拒绝仍然生效）。
 
-全部离线：业务库（users / app_logs）全打桩，不连 Oracle；维护状态库由
-tests/conftest.py 隔离到 tmp_path。跑法：
+全部离线：业务库（users / app_logs）全部使用测试桩，不连 Oracle；维护状态库由
+tests/conftest.py 隔离到 tmp_path。运行方式：
 ``.venv/bin/python -m pytest tests/test_v4242_maintenance_login.py -q``
 """
 
@@ -79,7 +79,7 @@ def _disable_maintenance() -> None:
 
 @pytest.fixture
 def harness(monkeypatch):
-    """打桩认证后的库读取；返回 ``(TestClient, StubLogs)``。"""
+    """使用测试桩替换认证后的库读取；返回 ``(TestClient, StubLogs)``。"""
     logs = StubLogs()
     users = {
         NORMAL_OID: {
@@ -111,7 +111,7 @@ def harness(monkeypatch):
         return TOKEN, False
 
     async def get_active_for_user(user_oid):
-        # 学海设备是主设备且已绑定：设备闸不写额外审计，日志里只留 user_login。
+        # 学海设备是主设备且已绑定：设备校验不写额外审计，日志里只留 user_login。
         return [{"xuehai_id": XUEHAI}]
 
     async def no_device_ban(xuehai_id):
@@ -196,7 +196,7 @@ def test_blocked_login_is_not_logged_as_a_successful_login(harness):
 
 
 def test_verify_purpose_is_blocked_too_during_maintenance(harness):
-    """端点整体受闸：短票（purpose=verify）同样是 token，不得漏发。"""
+    """端点整体受校验约束：短票（purpose=verify）同样是 token，不得漏发。"""
     http, logs = harness
     _enable_maintenance()
 
@@ -208,7 +208,7 @@ def test_verify_purpose_is_blocked_too_during_maintenance(harness):
 
 
 def test_login_entry_uses_role_from_db_not_from_request(harness):
-    """闸门按库里的 roles 判定：请求体里塞 roles 不生效。"""
+    """校验按库里的 roles 判定：请求体里传入 roles 不生效。"""
     http, _logs = harness
     _enable_maintenance()
 
@@ -242,7 +242,7 @@ def test_audit_failure_still_refuses_with_503(monkeypatch, harness):
 
 
 # ---------------------------------------------------------------------------
-# ② 维护开启 + admin ⇒ 照常下发 token
+# ② 维护开启 + admin ⇒ 仍下发 token
 # ---------------------------------------------------------------------------
 
 

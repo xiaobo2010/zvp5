@@ -44,7 +44,7 @@ export interface ProviderModelResolution {
   /** 目标服务商可用于重解析的同名模型 id；为空表示目标下没有。 */
   targetModelId: string
   /**
-   * 原模型带的是别家前缀，但目标服务商有同裸名模型；后端显式 provider 时会
+   * 原模型带有其他服务商前缀，但目标服务商存在同裸名模型；后端显式 provider 时会
    * 剥离前缀改用目标服务商的同名模型。
    */
   reResolved: boolean
@@ -99,8 +99,8 @@ export function resolveProviderModel(
 
   const prefix = extractProviderFromModel(normalizedModel)
   if (prefix) {
-    // 前缀还在当前目录里才算一个仍然存在的服务商；否则只是历史残留，
-    // 不能承诺“剥前缀后用同名模型”，也不能凭空判兼容。
+    // 只有前缀仍存在于当前目录中，才视为仍然可用的服务商；否则仅为历史残留，
+    // 此时不能按“剥离前缀后使用同名模型”处理，也不能判定为兼容。
     const prefixKnown = models.some(
       (item) =>
         extractProviderFromModel(item.id) === prefix ||

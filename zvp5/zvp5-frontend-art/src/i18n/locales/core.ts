@@ -3,7 +3,7 @@
  * 主设备闸）与登录、关于、维护页会用到的消息，必须随入口静态打进来。
  *
  * 其余 4 个大字典（ai / manage / server / activity）走 `namespaces.ts` 的
- * 路由懒加载，别把它们的静态 import 挪回本文件或入口链上的任何模块。
+ * 路由懒加载，不要将其静态 import 移回本文件或入口链上的任何模块。
  */
 import * as about from './about'
 import * as common from './common'

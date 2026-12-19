@@ -7,7 +7,7 @@
  *   - 矩形徽章承载主读数（ON/OFF、连接池占用、剩余秒数…）
  *   - 右侧 HUD mono 标签给出通道名（SYS // DB），说明文字给出上下文
  *
- * 徽章用 clip-path 切出裁角，不依赖图片；tone 决定强调色，danger 态会呼吸。
+ * 徽章用 clip-path 切出裁角，不依赖图片；tone 决定强调色，danger 态有明暗动画。
  * 传入 progress（0–100）时，左侧垂直填充带按剩余比例从底部向上充能，
  * 连续平滑变化；不给 progress 时保持静态外观。
  */
@@ -21,7 +21,7 @@ const props = withDefaults(
     value?: string | number
     /** 说明文字 */
     hint?: string
-    /** 语气：accent 正常 / ok 良好 / warn 警告 / danger 危险 / idle 空闲 */
+    /** 色调：accent 正常 / ok 良好 / warn 警告 / danger 危险 / idle 空闲 */
     tone?: 'accent' | 'ok' | 'warn' | 'danger' | 'idle'
     /** 徽章尺寸 */
     size?: 'sm' | 'md' | 'lg'
@@ -89,7 +89,7 @@ function fitValue() {
 
   // 量自然字宽：inline-block 的收缩宽度会被可用宽度夹住，
   // 所以临时按 max-content + 基准字号量，量完把内联样式清掉
-  // （字号最终由父级的 fittedFont 决定，内联覆盖会盖掉继承值）
+  // （字号最终由父级的 fittedFont 决定，内联覆盖会覆盖继承值）
   text.style.width = 'max-content'
   text.style.maxWidth = 'none'
   text.style.fontSize = `${meta.font}px`

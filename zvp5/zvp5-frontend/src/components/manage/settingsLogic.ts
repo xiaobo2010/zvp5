@@ -52,7 +52,7 @@ export interface SettingSection {
 /** 角色额度表的列（能力）顺序：ocr / chat 在前，其余按出现顺序。 */
 const ROLE_QUOTA_KIND_ORDER = ['ocr', 'chat']
 
-/** 角色额度表里没有候选值时提供的兜底角色（后端给了 options 就以后端为准）。 */
+/** 角色额度表里没有候选值时提供的默认角色（后端给了 options 就以后端为准）。 */
 export const DEFAULT_ROLE_IDS = ['admin', 'department', 'student', 'secretary']
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -238,7 +238,7 @@ export function roleQuotaColumns(rows: RoleQuotaRow[]): string[] {
   return [...preferred, ...rest]
 }
 
-/** 角色额度表的行 → 存储值（角色名为空的行直接丢掉）。 */
+/** 角色额度表的行 → 存储值（角色名为空的行直接丢弃）。 */
 export function roleQuotaDict(rows: RoleQuotaRow[]): Record<string, Record<string, number>> {
   const out: Record<string, Record<string, number>> = {}
   for (const row of rows) {

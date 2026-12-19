@@ -1,10 +1,10 @@
 """Agent Fuel（AF）计费：公式、倍率解析、五类扣费点、个人 key 豁免。
 
-守的是三件事：
+保证的是三件事：
 
 1. **只有一个量纲**：``AF = max(1, ceil(total_tokens / 1000 × rate))``，实测与
    估算同源（改造前估算返回 token 个数，比实测大 1000 倍）；
-2. **倍率只在一处解析**：``AI_MODELS`` 覆盖行 → 完整 ID 优先、裸名兜底、默认 1，
+2. **倍率只在一处解析**：``AI_MODELS`` 覆盖行 → 完整 ID 优先、其次无前缀模型名、默认 1，
    进程内 60 秒缓存，管理端写成功后立刻失效；
 3. **个人 key 不扣 AF**（钱是管理员自己出的），但流水照记。
 """
@@ -110,8 +110,8 @@ async def test_rate_resolution_prefers_full_id_then_bare_name(rate_models) -> No
 
     assert await model_rates.resolve_rate(QUALIFIED) == 2.5  # 完整 ID
     assert await model_rates.resolve_rate("LAB/GPT-X") == 2.5  # 大小写不敏感
-    assert await model_rates.resolve_rate("gpt-y") == 0.5  # 裸名
-    assert await model_rates.resolve_rate("other/gpt-y") == 0.5  # 完整 ID 未命中 → 裸名
+    assert await model_rates.resolve_rate("gpt-y") == 0.5  # 无前缀模型名
+    assert await model_rates.resolve_rate("other/gpt-y") == 0.5  # 完整 ID 未命中 → 无前缀模型名
     assert await model_rates.resolve_rate("gpt-z") == 1.0  # 完全没配过
     assert await model_rates.resolve_rate(None) == 1.0
     assert await model_rates.resolve_rate("") == 1.0
@@ -140,9 +140,9 @@ async def test_reload_failure_degrades_to_base_rate_instead_of_raising(
     model_rates.invalidate()
     rate_models.fail = True
 
-    # 读库失败不抛：计费不能因为目录查询失败把已经生成的答案丢掉。
+    # 读库失败不抛异常：计费不能因为目录查询失败而丢弃已生成的答案。
     assert await model_rates.resolve_rate(QUALIFIED) == 1.0
-    # 失败在一个 TTL 内不重试（否则每个请求都撞一次挂掉的库）。
+    # 失败在一个 TTL 内不重试（否则每个请求都会访问一次故障库）。
     assert await model_rates.resolve_rate(QUALIFIED) == 1.0
     assert rate_models.calls == 2
 
@@ -191,7 +191,7 @@ async def test_admin_write_invalidates_the_rate_cache(monkeypatch, rate_models) 
 
 
 # ---------------------------------------------------------------------------
-# 扣费点（agent 轮 / 压缩轮）—— 用一个最小执行器环境跑真实 run 循环
+# 扣费点（agent 轮 / 压缩轮）—— 用一个最小执行器环境执行真实 run 循环
 # ---------------------------------------------------------------------------
 
 

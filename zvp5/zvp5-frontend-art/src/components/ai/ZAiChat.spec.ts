@@ -32,7 +32,7 @@ import { AiRequestError } from '@/api/ai'
  * 对话页（会话化之后）。
  *
  * 覆盖六件与旧版不同的事：会话栏与切换、上下文水位条、压缩分隔线、
- * 智能体提交后不阻塞、轮询到终态就停、以及进入页面接回在跑的任务。
+ * 智能体提交后不阻塞、轮询到终态就停、以及进入页面后接管运行中的任务。
  * 提案确认与双人动态码的既有行为一并守住。
  */
 
@@ -126,7 +126,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 })
 
 // 本文件把 vue-i18n 整体桩掉了，组件渲染只回显 key；但 resolveErrorMessage 的
-// 兜底文案直接读消息表，而 ai.* 字典已改为路由懒加载，这里先装载一次。
+// 默认文案直接读消息表，而 ai.* 字典已改为路由懒加载，这里先装载一次。
 beforeAll(async () => {
   const { loadNamespace } = await import('@/i18n/locales/namespaces')
   await loadNamespace('ai')
@@ -224,7 +224,7 @@ vi.mock('element-plus', async () => {
     props: { modelValue: Boolean, title: String },
     emits: ['update:modelValue', 'closed'],
     setup(props, { emit, slots, attrs }) {
-      // 真实 ElDialog 在离场动画结束后抛 closed；桩里退化成下一拍，
+      // 真实 ElDialog 在离场动画结束后抛 closed；桩里退化为下一次轮询，
       // 用来验证「结论只在 closed 才结算」这条约定。
       watch(
         () => props.modelValue,
@@ -375,7 +375,7 @@ function run(overrides: Partial<AiRun> = {}): AiRun {
   }
 }
 
-/** 提案骨架：新契约多了 preview / requires_dual_auth / dual_auth_cached。 */
+/** 提案测试数据：新契约多了 preview / requires_dual_auth / dual_auth_cached。 */
 function proposal(overrides: Partial<AiAgentProposal> = {}): AiAgentProposal {
   return {
     oid: 'a'.repeat(32),
@@ -406,7 +406,7 @@ const RISK_KEY = 'zvms.agent.riskAck.u1'
    工具
    --------------------------------------------------------------------------- */
 
-/** 假定时器下的「等一切落定」：推进 0 毫秒并把微任务链跑完。 */
+/** 假定时器下等待全部异步任务完成：推进 0 毫秒并把微任务链跑完。 */
 async function settle(times = 8): Promise<void> {
   for (let index = 0; index < times; index += 1) {
     await vi.advanceTimersByTimeAsync(0)
@@ -751,7 +751,7 @@ describe('手动压缩上下文', () => {
 
     expect(elMessageWarningSpy).toHaveBeenCalledWith('ai.chat.sessions.context.nothingToCompact')
     expect(elMessageSuccessSpy).not.toHaveBeenCalled()
-    // 只有进页面时那一次详情兜底？没有：空会话不拉详情。这里是零次。
+    // 进入页面时不请求会话详情（空会话），因此调用次数为零。
     expect(getConversation).not.toHaveBeenCalled()
 
     wrapper.unmount()
@@ -836,7 +836,7 @@ describe('智能体模式', () => {
       '查一下图书馆',
       expect.objectContaining({ clientMsgId: expect.any(String) })
     )
-    // 模型在会话上定死了：提交不再带 model。
+    // 模型在会话上已固定：提交不再带 model。
     expect(vi.mocked(submitRun).mock.calls[0]![2]).not.toHaveProperty('model')
     // 提交就结束了：按钮不再处于加载态，页面显示「后台执行中」。
     expect(findButton(wrapper, 'ai.chat.send')!.attributes('data-loading')).toBe('false')
@@ -869,7 +869,7 @@ describe('智能体模式', () => {
     expect(placeholder.exists()).toBe(true)
     expect(placeholder.text()).toContain('ai.chat.thinkingPlaceholder')
 
-    // 正文到了：占位让位给真实回复（首拍是 FAST 间隔，留 50ms 余量）
+    // 正文到了：占位由真实回复替换（首次轮询为 FAST 间隔，留 50ms 余量）
     await vi.advanceTimersByTimeAsync(POLL_FAST_INTERVAL_MS + 50)
     await settle()
 
@@ -1405,7 +1405,7 @@ describe('首次使用风险警示', () => {
     expect(dialog.text()).toContain('ai.agent.risk.ban')
     expect(dialog.text()).toContain('ai.agent.risk.audit')
 
-    // 门禁没放行：既没建会话，也没把最近的会话选进来
+    // 风险确认未通过：既没建会话，也没把最近的会话选进来
     expect(createConversation).not.toHaveBeenCalled()
     expect(listMessages).not.toHaveBeenCalled()
 
@@ -1423,9 +1423,9 @@ describe('首次使用风险警示', () => {
 
     expect(localStorage.getItem(RISK_KEY)).toBe('1')
     expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(false)
-    // 确认落库到服务端（幂等 POST）：换设备进入时 GET 能找回这次确认
+    // 确认写入服务端（幂等 POST）：换设备进入时 GET 能找回这次确认
     expect(ackAgentRisk).toHaveBeenCalled()
-    // 门禁放行后接回最近会话
+    // 风险确认通过后恢复最近会话
     expect(listMessages).toHaveBeenCalledWith('agent1', expect.objectContaining({ afterSeq: 0 }))
     wrapper.unmount()
 
@@ -1450,7 +1450,7 @@ describe('首次使用风险警示', () => {
     expect(createConversation).not.toHaveBeenCalled()
     expect(submitRun).not.toHaveBeenCalled()
 
-    // 取消后点「新建会话」：门禁重新弹框，依然不建
+    // 取消后点「新建会话」：风险确认重新弹框，依然不建
     await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
     await settle()
     expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(true)

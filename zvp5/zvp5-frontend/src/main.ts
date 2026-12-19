@@ -9,7 +9,6 @@ import router from './router'
 import i18n, { prefetchRemainingLocales } from './i18n'
 
 import { ElLoading } from 'element-plus/es/components/loading/index.mjs'
-// import CKEditor from '@ckeditor/ckeditor5-vue'
 
 import 'element-plus/theme-chalk/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
@@ -24,7 +23,7 @@ import './assets/styles/element-overrides.css'
 // 液态玻璃导航（UserNav）：仅该组件使用的强玻璃材质，令牌取自 yg/design-tokens.css
 import './assets/styles/yg-glass-nav.css'
 
-// 项目自定义层：EP 组件外观收尾 + 应用外壳
+// 项目自定义层：EP 组件外观调整 + 应用外壳
 import './assets/styles/flat.css'
 import './assets/main.css'
 
@@ -33,11 +32,11 @@ import './assets/styles/yg/user-v2.css'
 
 // Phigros 主题（愚人节ui）：暗色 + 青色 + 锐利几何 + 纯装饰判定线/网格
 import './assets/styles/yg/phi-theme.css'
-// 服务器管理台专用视觉层：卡片收口 + MAGI 六边形状态单元
+// 服务器管理台专用视觉层：卡片样式 + MAGI 六边形状态单元
 import './assets/styles/yg/phi-server.css'
 // Phi 遗留普通用户页面皮肤：登记 / 创建 / 详情流程的切角面板与表格
 import './assets/styles/yg/phi-legacy-pages.css'
-// Phi 主题的 body 级弹层（Teleport 逃出 .yg-phi 的 Dialog/Message/Popover）
+// Phi 主题的 body 级弹层（Teleport 渲染到 .yg-phi 之外的 Dialog/Message/Popover）
 import './assets/styles/yg/phi-portals.css'
 
 // 平板滚动流畅层：滚动进行中暂停纯装饰动画（性能规则，不承载视觉设计）
@@ -92,7 +91,6 @@ const app = createApp(App)
 app.use(createPinia().use(persistedstate))
 app.use(router as unknown as Plugin)
 app.use(i18n as unknown as Plugin)
-// app.use(CKEditor as unknown as Plugin)
 
 // Element Plus 组件由 unplugin-vue-components 的 ElementPlusResolver 按需
 // 引入（importStyle: false，全量 chalk CSS 仍在上方引入）；这里只全局注册
@@ -102,14 +100,14 @@ app.use(ElLoading)
 installTableExpandMotion()
 
 // 必须在 mount 之前：perf-tablet.css 的降载规则依赖 html[data-low-gpu]，
-// 若首帧之后再打属性，低端设备会先按满特效渲染一帧再切换，等于白烧一次合成。
+// 若首帧之后再设置属性，低端设备会先按完整特效渲染一帧再切换，额外触发一次合成。
 applyPerfAttributes()
 
-// 同理：流畅档的覆盖依赖 html[data-render-mode]，首帧前落定才不会闪一下精细版。
+// 同理：流畅档的覆盖依赖 html[data-render-mode]，首帧前确定才不会短暂显示精细版。
 installRenderMode()
 
 app.mount('#app')
 
-// 首屏出来之后再把未用到的字典拉下来：不与首屏资源抢带宽，
+// 首屏完成后加载未用到的字典：不与首屏资源争用带宽，
 // 之后点击导航（/ai、/manage、/server、/activity）已是本地命中。
 prefetchRemainingLocales()

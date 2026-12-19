@@ -6,9 +6,9 @@
 
 三条不能省的性质：
 
-* **失败不能卡住调度**。执行、跳过、失败都写 ``last_status`` 并推进
-  ``next_run_at``；漏掉的后果是一条坏任务被每个 tick 重试一次，日志和额度一起
-  被打爆。单条任务抛异常只影响它自己（tick 里逐条 try/except）。
+* **失败不能阻断调度**。执行、跳过、失败都写 ``last_status`` 并推进
+  ``next_run_at``；漏掉的后果是一条坏任务被每个 tick 重试一次，日志与额度一起
+  被耗尽。单条任务抛异常只影响它自己（tick 里逐条 try/except）。
 * **同一任务同一时刻最多 1 个 run**。靠两点：tick 内的 claim CAS（同一条任务
   只被一个 tick 领走），以及「owner 已有 queued|running 就跳过本周期」。后者是
   必须的——两次 tick 之间隔了几十秒，前一次的 run 可能还在跑。
@@ -18,7 +18,7 @@
 
 为什么不用 ``run_queue.submit``（**故意偏离**，改之前先读）：
 
-``run_queue.submit`` 是**交互式**提交的入口，它有三道只对交互有意义的闸：
+``run_queue.submit`` 是**交互式**提交的入口，它有三道只对交互有意义的校验：
 密码解锁（``agent_unlock.is_unlocked``，30 分钟就过期）、越狱审核证据链、以及
 「首条消息定会话标题」。定时任务在凌晨执行时解锁窗口早已过期，走 submit 等于
 让每一次计划执行都 ``skipped_locked``。所以这里直接复用同一套仓储原语
@@ -153,7 +153,7 @@ def _users() -> Any:
 def cron_trigger(expr: object) -> CronTrigger:
     """5 段式 crontab → ``CronTrigger``（固定上海时区）。
 
-    非法表达式在这里就抛 ``ValueError``/``KeyError``；调用方（创建/PATCH）翻成
+    非法表达式在这里就抛 ``ValueError``/``KeyError``；调用方（创建/PATCH）转换为
     422，调度侧则永远只会看到已经解析成功的表达式。
     """
     text = str(expr or "").strip()
@@ -181,7 +181,7 @@ def validate_cron(expr: object) -> str:
 def validate_interval(minutes: object) -> int:
     """``interval_minutes`` 必须是 ≥15 的整数。
 
-    15 分钟不是拍脑袋：定时任务每次都真实消耗额度，配成 1 分钟一定是误填。
+    15 分钟不是随意设定：定时任务每次都真实消耗额度，配成 1 分钟一定是误填。
     """
     if isinstance(minutes, bool) or not isinstance(minutes, int):
         raise ScheduledError(
@@ -200,7 +200,7 @@ def next_run_at(task: Mapping[str, Any], *, after: datetime) -> datetime:
     """下一次该跑的时刻（naive 本地时间，与 TIMESTAMP 列口径一致）。
 
     ``after`` 用「本次 tick 的 now」而不是「库里原来的 next_run_at」：任务已经
-    迟到很久（停机一天）时，按原排程补齐会连跑十几次，那不是用户想要的。
+    迟到很久（停机一天）时，按原排程补齐会连续执行十几次，那不是用户想要的结果。
     """
     kind = str(task.get("schedule_kind") or "interval")
     if kind == "cron":
@@ -240,7 +240,7 @@ def first_run_at(
 async def _conversation_for(task: Mapping[str, Any]) -> str:
     """复用该任务上一次的会话；没有就建一个新的 agent 会话。
 
-    复用而不是每次新建：一次任务跑几百次之后，左栏应该只有一条「定时任务 · X」，
+    复用而不是每次新建：一次任务执行几百次之后，左栏应该只有一条「定时任务 · X」，
     而不是几百条孤立会话。用完即弃的会话也会把会话表撑成日志表。
     """
     previous = await _repo().last_conversation_oid(task["_id"])
@@ -268,7 +268,7 @@ def _owner_identity(owner_oid: str, owner: Mapping[str, Any] | None) -> dict:
 
 
 async def _log_safety_skip(owner_oid: str, task_oid: str, reason: str) -> None:
-    """定时任务被安全认证跳过的审计（旁路：写失败不改变「不跑」的结论）。"""
+    """定时任务被安全认证跳过的审计（独立辅助路径：写失败不改变「不执行」的结论）。"""
     try:
         await ZVMSLog(
             "",
@@ -277,7 +277,7 @@ async def _log_safety_skip(owner_oid: str, task_oid: str, reason: str) -> None:
             type="ai_safety_guard_scheduled_skip",
             level="warning",
         ).insert_log()
-    except Exception:  # noqa: BLE001 - 审计是旁路
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径
         _logger.exception("写入 ai_safety_guard_scheduled_skip 日志失败")
 
 
@@ -357,7 +357,7 @@ async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:
     owner_oid = str(task["owner_oid"])
     stored_model = await _canonical_model(owner_oid, task.get("model"))
 
-    # 灰区闸门：department owner 的 prompt 在提交前过一遍 LLM 安全认证。
+    # 灰区校验：department owner 的 prompt 在提交前经过一次 LLM 安全认证。
     # 任务内容是 owner 自己写的，判定成立就由 owner 承担：记违规 + 警告 + 首档
     # 封号；判定跑不起来（无凭据/超时/坏 JSON）只跳过本周期，不产生证据。
     owner = await _users().get_by_oid(owner_oid)
@@ -398,7 +398,7 @@ async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:
         model=stored_model,
     )
     run_id = str(row.get("_id") or run_id)
-    # 归因必须在 kick 之前：泵一起来就可能开跑，晚写会出现 task_oid 为空的窗口。
+    # 归因必须在 kick 之前：队列泵启动后可能立即开始执行，晚写会出现 task_oid 为空的窗口。
     await _repo().attach_run_task(run_id, task_oid)
     await run_queue.kick()
     return run_id
@@ -504,7 +504,7 @@ async def tick(now: datetime | None = None) -> dict[str, int]:
 
     try:
         claimed = await repo.claim_due(moment)
-    except Exception:  # noqa: BLE001 - 调度器是旁路，不能把异常抛回 APScheduler
+    except Exception:  # noqa: BLE001 - 调度器是独立辅助路径，不能把异常抛回 APScheduler
         _logger.exception("ai scheduled tasks: claim failed")
         return summary
 
@@ -557,7 +557,7 @@ async def run_now(task: Mapping[str, Any], *, now: datetime | None = None) -> st
     """手动立即执行一次（``POST /{oid}/run-now``）。
 
     与 tick 共用前置检查，所以「未审核 / 已在跑 / 无 key / 额度不足」在这里是
-    **错误**而不是跳过——用户点了按钮，必须知道为什么没跑。
+    **错误**而不是跳过——用户点击了按钮，必须知道为什么没有执行。
     """
     moment = now or datetime.now()
     status, reason = await _preflight(task)

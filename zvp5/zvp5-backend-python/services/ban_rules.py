@@ -1,8 +1,8 @@
 """规则封禁的公共积木：配置解析、处罚梯度、落封禁（不降级）。
 
 为什么只剩「积木」：规则的**求值**已经搬到各自的入口
-（``services.device_guard`` 的设备闸、``services.violation_guard`` 的上报闸），
-因为三条规则用的证据完全不同（设备号 / 登录流水 / 客户端信号），硬塞进一个
+（``services.device_guard`` 的设备校验、``services.violation_guard`` 的上报校验），
+因为三条规则用的证据完全不同（设备号 / 登录流水 / 客户端信号），合并进一个
 函数只会让参数表变成一堆「这条规则用不到」的占位符。本模块只保留三者共用的
 部分，算法只有一份，梯度不会各自漂移。
 
@@ -39,7 +39,7 @@ DEFAULT_MODE = MODE_BAN
 def normalize_mode(value) -> str:
     """未知/缺失的 ``mode`` 归一成 ``ban``：缺省即既有规则的行为。
 
-    未知值不能猜成 ``alert``——那会让一条本该封禁的规则静默失效，而管理员在
+    未知值不能推断为 ``alert``——那会让一条本该封禁的规则静默失效，而管理员在
     界面上看到的是「规则已启用」。坏数据也在这里降级并留一条 warning。
     """
     if value is None or value == "":
@@ -113,7 +113,7 @@ def rule_config(rule: dict | None) -> dict:
 
     逐项归一而不是整体丢弃：规则的 config 是文本 JSON，历史上出现过只有
     ``{"threshold":3}`` 的形状（V016 的 seed、以及注册表默认值被原样写库的
-    情况）。整体丢弃会把管理员已调过的 threshold 悄悄改回默认值，逐项合并则
+    情况）。整体丢弃会把管理员调整过的 threshold 静默改回默认值，逐项合并则
     只补缺失项——注册表给的默认值因此不会「半份配置」直接进判定层。
     """
     return normalize_config(_json_value((rule or {}).get("config"), None))
@@ -219,10 +219,10 @@ async def set_ban_unless_stronger(
 
 
 async def get_rule_by_trigger(trigger: str) -> dict | None:
-    """按**检查项**取规则：求值入口只认 trigger，不认管理员起的名字。
+    """按**检查项**取规则：求值入口仅接受 trigger，不接受管理员起的名字。
 
-    读表失败照旧冒泡给调用方——这里不吞异常，fail-open 由各入口自己决定
-    （登录放行、设备闸回落默认上限），两处的「放行」语义并不相同。
+    读表失败照常向上抛出给调用方——这里不捕获异常，fail-open 由各入口自行决定
+    （登录放行、设备校验回落默认上限），两处的「放行」语义并不相同。
     """
     return await backends.get_ban_rules_repo().get_by_trigger(trigger)
 

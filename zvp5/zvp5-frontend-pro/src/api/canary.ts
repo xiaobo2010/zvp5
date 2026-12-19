@@ -318,11 +318,6 @@ export async function fetchVersion(): Promise<string> {
   return value?.version ?? ''
 }
 
-export async function fetchHealth(): Promise<string> {
-  const value = await request<string>('/health')
-  return typeof value === 'string' ? value : 'OK'
-}
-
 export interface CreateActivityInput {
   name: string
   description: string
@@ -400,7 +395,7 @@ export async function fetchActivities(
   const id = currentUserId()
   if (!id) throw new CanaryApiError('请先登录 canary 账号。', 401)
 
-  // 班级/校园范围只属于管理视角。即使调用方漏了 UI 闸，也不把请求发出去。
+  // 班级/校园范围只属于管理视角。即使调用方遗漏了界面层校验，也不发出请求。
   if (scope !== 'mine' && !isAdminOrDepartment()) {
     return { activities: [], total: 0 }
   }

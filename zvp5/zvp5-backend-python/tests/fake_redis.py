@@ -60,7 +60,7 @@ class FakeRedis:
         removed = 0
         for key in keys:
             removed += 1 if self.kv.pop(key, None) is not None else 0
-            # 真 Redis 的 DEL 连 TTL 一起丢；不跟着清会让 pttl 谎报「还活着」。
+            # 真 Redis 的 DEL 会一并删除 TTL；不跟着清会让 pttl 误报「仍存在」。
             self.ttl.pop(key, None)
         return removed
 
@@ -108,7 +108,7 @@ class FakeRedis:
         """按脚本内容分派到等价的 Python 实现。
 
         真 Redis 执行 Lua 是原子的；测试替身无法提供真原子性，但能保证
-        「一次 EVAL = 一次往返」以及脚本语义（拒绝不写成员、TTL 与自增同生共死）
+        「一次 EVAL = 一次往返」以及脚本语义（拒绝不写成员、TTL 与自增同步存在与失效）
         与生产一致。脚本内容变了就必须同步这里，故按关键命令识别。
         """
         self._check()

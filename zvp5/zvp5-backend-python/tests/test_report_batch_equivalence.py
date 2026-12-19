@@ -2,7 +2,7 @@
 
 两条夜间链路（``tasks.compute_time.generate_reports`` 与
 ``routers.exports_router._process_task``）从「逐用户查库」改成「整批预加载 +
-内存组装」后，输出必须逐字节不变。这里用同一份假数据集同时跑：
+内存组装」后，输出必须逐字节不变。这里用同一份假数据集同时运行：
 
 * 逐用户老路径：``build_statement_data(id, period)``（不带任何预加载参数）
   与 ``calculate_user_time`` / ``generate_description``；
@@ -10,7 +10,7 @@
 
 对比的是序列化后的 JSON（唯一被抹掉的是 ``export_time``，它取 ``now()``）。
 
-顺带钉住查询次数：批量路径里 ``list_for_member`` / ``get_by_oid`` 必须为 0，
+同时固定查询次数：批量路径里 ``list_for_member`` / ``get_by_oid`` 必须为 0，
 ``list_by_members`` 只出现一次，查询数与用户数无关。
 
 Run from the repository root::

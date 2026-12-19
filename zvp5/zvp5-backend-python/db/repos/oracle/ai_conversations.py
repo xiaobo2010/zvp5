@@ -10,7 +10,7 @@
 * **列表不 select ``summary``**（CLOB）。单会话 200 轮 ≈1.6MB，翻页时把它拉回来
   等于每次读几 MB。``_columns()``（详情/上下文组装）与 ``_list_columns()``（列表）
   分开，测试钉住这个差别。
-* **``seq`` 只有一个来源**：锁会话行后的 ``MAX(seq)+1``。客户端算号在重试时会撞
+* **``seq`` 只有一个来源**：锁会话行后的 ``MAX(seq)+1``。客户端算号在重试时会触发
   ``uq_ai_messages_conv_seq``，而修复「重号」比修复「少一条消息」贵得多。
 * 计数字段用 SQL 自增（``tokens_total = tokens_total + :n``），不读后写：同一会话
   可能被 chat 与 agent 两条路径同时累加，读后写会丢一次。``context_tokens`` 例外，
@@ -39,7 +39,7 @@ from db.repos.oracle.users import UserGoneError
 
 Row = dict[str, Any]
 
-# 列表页上限：与 HTTP 层的 limit ≤ 100 对齐（数据层再兜一次，免得写错一层就拉着
+# 列表页上限：与 HTTP 层的 limit ≤ 100 对齐（数据层再限制一次，避免某一层写错就查询
 # 整张表）。默认 50 是「一屏 + 一点预取」。
 LIST_LIMIT_MAX = 100
 LIST_LIMIT_DEFAULT = 50
@@ -356,7 +356,7 @@ def _base_conversation_row(mapping: Any) -> Row:
 def _conversation_row(mapping: Any) -> Row:
     """详情行映射：``_columns()`` 全列投影，含 ``summary``（上下文组装要读它）。
 
-    只能喂详情投影的行。列表投影没有 ``summary`` 列，喂进来会抛
+    只接受详情投影的行。列表投影没有 ``summary`` 列，传入会抛
     ``NoSuchColumnError``——列表走 :func:`_list_row`。
     """
     row = _base_conversation_row(mapping)
@@ -408,8 +408,8 @@ def _message_columns() -> tuple[Any, ...]:
 def _lock_conversation_stmt(conversation_oid: str):
     """seq 分配的前提：先锁会话行，再取 ``MAX(seq)``。
 
-    没有这把锁，两个并发写者会算出同一个 ``seq``，第二个撞
-    ``uq_ai_messages_conv_seq``（正确但白跑一趟）；有它，二者串行。锁的是**会话
+    没有这把锁，两个并发写者会算出同一个 ``seq``，第二个触发
+    ``uq_ai_messages_conv_seq``（正确但会多执行一次）；有它，二者串行。锁的是**会话
     行**而不是消息表：Oracle 没有间隙锁，锁消息表挡不住「读 MAX 时还没有下一行」。
     """
     return (
@@ -426,7 +426,7 @@ def _max_seq_stmt(conversation_oid: str):
     )
 
 
-# 这三个键由仓储层在锁内决定：调用方传了也只会被丢掉（而不是悄悄覆盖事实）。
+# 这三个键由仓储层在锁内决定：调用方传入也会被丢弃（而不是静默覆盖事实）。
 _OWNED_MESSAGE_KEYS = ("seq", "created_at", "conversation_oid")
 
 
@@ -461,7 +461,7 @@ def _insert_message_values(
         "conversation_oid": fields["conversation_oid"],
         "seq": seq,
         "role": fields["role"],
-        # 多模态消息的 content 可能是 part 数组；批量数组绑定同样不认 list/dict，
+        # 多模态消息的 content 可能是 part 数组；批量数组绑定同样不接受 list/dict，
         # 统一收敛成 JSON 文本（普通字符串原样通过）。
         "content": _json_text(fields.get("content")),
         # 思考过程：只对 assistant 行有值；tool/user 行留 NULL。
@@ -811,7 +811,7 @@ class OracleAIMessagesRepo:
         usage: Mapping[str, int | None] | None = None,
     ) -> list[Row]:
         if not rows:
-            # 空批次不发任何语句：一轮里没有任何可落库的消息，就不该顺手刷新
+            # 空批次不发任何语句：一轮里没有任何可落库的消息，就不应同时刷新
             # updated_at（那会让空轮次看起来像"有新内容"）。
             return []
         now = _now()
@@ -862,11 +862,11 @@ class OracleAIMessagesRepo:
             except NotSupportedError:
                 # python-oracledb 的数组绑定对个别 Python 类型（DPY-3002）说不。
                 # 单条插入走的是常规绑定处理器，能正确处理；退化成逐行写，
-                # 宁可多几次往返，也不能让一整轮已经生成的回答丢掉。
+                # 宁可多几次往返，也不能让一整轮已经生成的回答被丢弃。
                 for value in values:
                     await session.execute(insert(ai_messages_tbl).values(**value))
             # 会话侧累加仍在同一个事务里（评审 P1-4）：消息与计数必须一起可见，
-            # 否则「消息多了但 message_count 没动」会让分页与删除回执撒谎。
+            # 否则「消息多了但 message_count 没动」会让分页与删除回执与实际数量不一致。
             await session.execute(
                 _bump_conversation_stmt(
                     str(conversation_oid),

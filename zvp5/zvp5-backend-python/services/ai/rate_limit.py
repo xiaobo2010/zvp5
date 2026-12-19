@@ -1,6 +1,6 @@
 """按用户 + 能力的分钟级频控（滑动窗口，进程内）。
 
-月额度防长期滥用，这一层防的是「单个用户在一分钟内把单 worker 打满」：OCR 走
+月额度防止长期滥用，这一层防止的是「单个用户在一分钟内占满单 worker」：OCR 走
 进程内引擎、chat 走外部上游，但两者都会占事件循环与并发槽，光有月额度挡不住
 突发。
 
@@ -13,7 +13,7 @@ Redis 未配置或读取失败时回退到进程内 deque —— 单 worker 下�
 
 时间基准用 ``time.monotonic()`` 而不是 wall clock：NTP 校时/手工改时间会让
 ``time.time()`` 跳变，窗口可能瞬间变成负长度或几十年，用户要么被无故放行要么
-被永久锁死。monotonic 只保证单调，正好是窗口需要的性质。
+被永久锁定。monotonic 只保证单调，正好是窗口需要的性质。
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ from . import config
 
 _logger = logging.getLogger(__name__)
 
-# 超过这个 key 数就顺手清一次：偶发 O(n) 远好过让字典跟着「用户数 × 能力数」
-# 无限长大（每个空 deque 也要占内存）。不引后台线程——单 worker 里多一个线程
+# 超过这个 key 数就同时清理一次：偶发 O(n) 远好于让字典随「用户数 × 能力数」
+# 无限增长（每个空 deque 也要占内存）。不引入后台线程——单 worker 里多一个线程
 # 只是多一处要关的东西。
 MAX_KEYS = 5000
 
@@ -68,7 +68,7 @@ def effective_limit(kind: str) -> int:
     无 Redis 的多 worker 部署下，本进程阈值 = ``ceil(全局阈值 / worker 数)``，
     至少 1；0 = 不限。向上取整而不是向下：向下会把「全局 10 次 / 3 worker」
     压成每进程 3 次（全局 9），比配置更紧；取整后最坏是全局略超一点，但不会
-    因为除不尽而悄悄收紧额度。
+    因为除不尽而静默收紧额度。
     """
     limit = config.rate_limit_per_minute(kind)
     if limit <= 0:

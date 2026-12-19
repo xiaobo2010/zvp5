@@ -1,13 +1,13 @@
-"""AI 面的角色功能开关（V043 ``ROLE_FEATURES``）闸门。
+"""AI 面的角色功能开关（V043 ``ROLE_FEATURES``）校验。
 
 口径与 ``test_role_feature_gates_admin.py`` 一致：**只加不删**。既有的角色白名单
-（``AI_ALLOWED_ROLES``）、密码再认证、双人码、解锁门、安全闸全部保留；功能开关
-只在它们**之后**再收一次。因此每个 key 都钉两件事：
+（``AI_ALLOWED_ROLES``）、密码再认证、双人码、解锁校验、安全校验全部保留；功能开关
+只在它们**之后**再收一次。因此每个 key 都固定两件事：
 
 * 关掉 → 403 且**没有副作用**（不调上游、不扣额度、不建任务、不写 ``AI_CALL_LOGS``）；
 * 开着（``department`` 默认全开）→ 行为与改造前逐条一致。
 
-另外钉住三件容易静默漂移的事：``admin`` 在策略层恒真（关掉所有开关也不影响管理
+另外固定三件容易静默变化的行为：``admin`` 在策略层恒真（关闭所有开关也不影响管理
 员）；未知/拼错的 key 恒 False（拼错不放行）；两个 OpenAI 兼容面端点被拒时必须
 回 ``{"error": {...}}`` 而不是仓库的 ``detail``（SDK 只认前者）。
 
@@ -96,7 +96,7 @@ class FakeAuditRepo:
 
 
 class _NoRepo:
-    """任何仓储访问都算「闸门没挡住」。"""
+    """任何仓储访问都算「校验没有拦住」。"""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -194,7 +194,7 @@ def test_admin_short_circuits_every_switch_and_unknown_keys_are_denied(monkeypat
 
     for key in policy.FEATURE_KEYS:
         assert has_feature(ADMIN_USER, key) is True, key
-    # 拼错/未知 key 一律 False：即使数据里塞了一行也不放行。
+    # 拼错/未知 key 一律 False：即使数据里传入一行也不放行。
     assert has_feature({"per": ["admin"]}, "ai.chta") is True  # admin 仍短路
     assert has_feature(DEPT_USER, "ai.chta") is False
     assert has_feature(DEPT_USER, "ai.chat") is False  # 被上面的 setitem 关掉了
@@ -231,7 +231,7 @@ def gateway(monkeypatch):
 
     monkeypatch.setattr(credentials, "catalog", _catalog)
     monkeypatch.setattr(credentials, "resolve_api_key", _resolve)
-    # 本文件不验证安全闸（那是 test_safety_guard* 的事）：固定放行，保证计数只
+    # 本文件不验证安全校验（那是 test_safety_guard* 的事）：固定放行，保证计数只
     # 反映真正的上游调用。
     monkeypatch.setattr(safety_guard, "screen", _allowed)
 
@@ -260,7 +260,7 @@ def gateway(monkeypatch):
 
 
 def test_unknown_key_does_not_disturb_an_existing_endpoint(gateway, monkeypatch):
-    """策略表里出现一个代码不认识的 key 时，既有端点照旧（不误拒、不误放）。"""
+    """策略表里出现一个代码不认识的 key 时，既有端点行为不变（不误拒、不误放）。"""
     monkeypatch.setitem(policy._features, ("department", "ai.chta"), True)
     assert has_feature(DEPT_USER, "ai.chta") is False
 
@@ -391,7 +391,7 @@ def test_ocr_switch_on_keeps_both_entries_working(ocr_env):
 
 
 def test_ocr_keeps_the_password_and_role_gates_in_front(ocr_env, monkeypatch):
-    """开关不能把既有的密码再认证与角色白名单顶掉。"""
+    """开关不能取代既有的密码再认证与角色白名单。"""
     # 1) 密码没通过：仍是密码错误，不是功能开关的 403。
     ocr_env.state["password_ok"] = False
     bad_password = ocr_env.client.post(
@@ -450,7 +450,7 @@ def test_agent_switch_off_blocks_unlock_and_does_not_authorise(agent_env, monkey
     body = response.json()
     assert body["error"]["code"] == "AI_FORBIDDEN"
     assert body["error"]["message"] == FEATURE_DENIED
-    # 解锁没发生：不给「解锁了却不能用」留下半截状态。
+    # 解锁没发生：不给「解锁了却不能用」留下不完整状态。
     assert asyncio.run(agent_unlock.is_unlocked(DEPT)) is False
     assert agent_env.audit.rows == []
 
@@ -632,7 +632,7 @@ def test_schedule_switch_off_blocks_owner_scoped_and_review_endpoints(
 
 
 def test_schedule_switch_on_keeps_department_create(schedule_env):
-    # 清掉夹具里那条已存在的任务：department 的角色级条数上限是 1，留着会先吃 409。
+    # 清掉夹具里那条已存在的任务：department 的角色级条数上限是 1，保留时会先触发 409。
     schedule_env.repo.rows.clear()
     response = schedule_env.client.post(
         "/api/ai/scheduled-tasks",
@@ -766,7 +766,7 @@ def test_quota_manage_switch_off_blocks_all_three_admin_endpoints(
         assert response.status_code == 403
         assert response.json()["detail"] == FEATURE_DENIED
 
-    # 连目标用户的角色都没查：闸门在仓库访问之前。
+    # 连目标用户的角色都没查：校验在仓库访问之前。
     assert quota_env.users.calls == []
     assert quota_env.snapshot.calls == []
     assert quota_env.set_limit.calls == []

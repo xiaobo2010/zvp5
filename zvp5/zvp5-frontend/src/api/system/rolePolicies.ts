@@ -19,7 +19,7 @@ import { aiRequest } from '@/api/ai/http'
 /**
  * 13 个功能开关的 key，顺序即页面展示顺序。
  *
- * 后端 GET 会下发 `feature_keys`，以前端渲染为准；这里的常量只作兜底
+ * 后端 GET 会下发 `feature_keys`，以前端渲染为准；这里的常量只作后备
  * （首次加载失败后在本地仍然能画出完整矩阵）。
  */
 export const ROLE_FEATURE_KEYS = [

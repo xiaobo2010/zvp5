@@ -108,7 +108,7 @@ export function validateStaticBase(value: string | undefined): string {
   return validateHttpsOrRootBase(value, 'VITE_STATIC_BASE')
 }
 
-/** 页面壳 Origin，用于跨域 Manifest 仍把 PWA scope/start_url 锚定在页面域。 */
+/** 页面壳 Origin，用于跨域 Manifest 仍把 PWA scope/start_url 限定在页面域。 */
 export function validatePageBase(value: string | undefined): string {
   return validateHttpsOrRootBase(value, 'VITE_PAGE_BASE')
 }

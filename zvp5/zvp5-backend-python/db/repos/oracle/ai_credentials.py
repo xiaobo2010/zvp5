@@ -17,7 +17,7 @@ key）。它们的字段与读取路径完全一样，区别只有两点：
 密钥只以密文形态存在：``api_key_cipher`` 是 AES-GCM 密文的 base64，明文既不落
 库也不进日志；``key_hint`` 只留末四位用于展示，不是解密依据。
 
-``create`` 撞唯一键时**不静默吞**：向上抛 :class:`DuplicateCredential`，由服务
+``create`` 触发唯一键冲突时**不静默忽略**：向上抛 :class:`DuplicateCredential`，由服务
 层转成 409。否则管理员会以为新 key 存下来了，实际用的还是旧 key。
 
 Session ownership mirrors :mod:`db.repos.oracle.users`: with no injected session
@@ -57,7 +57,7 @@ class DuplicateCredential(Exception):
     """``(scope, owner_oid, name)`` 已存在（Oracle -1 → IntegrityError）。
 
     服务层据此返回 409。带 ``name`` / ``scope`` 是因为错误消息要说清「哪个名字
-    撞了」——只回一句「冲突」管理员没法判断该改名还是该改哪一行。
+    冲突值」——只回一句「冲突」管理员没法判断该改名还是该改哪一行。
     """
 
     def __init__(self, name: str, scope: str) -> None:
@@ -233,7 +233,7 @@ def _update_stmt(oid: str, values: dict[str, Any], updated_at: datetime):
     """单条 UPDATE：命中的字段 + ``updated_at``，一次往返。
 
     ``updated_at`` 无条件刷新：即使这次没有字段变化（空 ``values``），被调用的
-    ``update`` 也是一次「管理员确认过这行」的事实，让它留下时间戳比悄悄返回
+    ``update`` 也是一次「管理员确认过这行」的事实，让它留下时间戳比静默返回
     ``False`` 更有用。
     """
     return (
@@ -269,7 +269,7 @@ def _models_list(raw: Any) -> list[str | dict]:
             parsed = json.loads(raw)
         except ValueError:
             # 约束保证入库的是合法 JSON；真出现坏串时按空列表处理而不是让整个
-            # 凭据列表 500 —— 一个 provider 的模型目录坏了不该拖垮其它 provider。
+            # 凭据列表 500 —— 一个 provider 的模型目录损坏不应影响其他 provider。
             _logger.warning("ai_credentials.models_json 不是合法 JSON，按空列表处理")
             return []
     else:
@@ -343,7 +343,7 @@ class OracleAICredentialsRepo:
         api_path: str | None = None,
         expires_at: datetime | None = None,
     ) -> str:
-        """插入一行并返回新 ``_id``；撞唯一键抛 :class:`DuplicateCredential`。
+        """插入一行并返回新 ``_id``；触发唯一键冲突抛 :class:`DuplicateCredential`。
 
         ``shared`` 行的 owner 在这里被强制改成哨兵：调用方传什么都一样。把这条
         规则放在仓储而不是服务层，是因为它是**唯一索引能否生效**的前提——任何

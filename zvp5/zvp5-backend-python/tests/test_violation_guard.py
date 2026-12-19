@@ -2,7 +2,7 @@
 
 为什么这些用例都在服务层：封禁判定是政策，客户端上报只提供事实。这里的每条
 断言都对应一个「能被事后追问」的决定——窗口多长、一批算几次、谁能被自动封。
-全部仓储打桩，不连 Oracle。
+全部仓储使用测试桩，不连 Oracle。
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ def guard(monkeypatch):
     monkeypatch.setattr(
         ban_rules, "get_rule_by_trigger", get_rule_by_trigger, raising=False
     )
-    # 只换掉封禁动作，别把真实的 device_guard 模块改坏（monkeypatch 也会回滚，
+    # 只换掉封禁动作，不要修改真实的 device_guard 模块（monkeypatch 也会回滚，
     # 但整包替换能把「有没有调」看得更清楚）。
     monkeypatch.setattr(
         violation_guard,
@@ -550,7 +550,7 @@ async def test_agent_jailbreak_department_is_not_exempt(guard) -> None:
 
 @pytest.mark.asyncio
 async def test_agent_jailbreak_admin_stays_exempt(guard) -> None:
-    """admin 保留豁免：审核层已按 ``is_admin`` 旁路，这里做保险。"""
+    """admin 保留豁免：审核层已按 ``is_admin`` 跳过，这里做保险。"""
     repo, state, calls = guard
     state["rule"] = {
         **_rule(threshold=1),
@@ -652,13 +652,13 @@ async def test_rule_lookup_failure_still_keeps_evidence(guard, monkeypatch) -> N
 
 
 def test_default_config_is_the_single_source_of_truth() -> None:
-    """两个模块各写一份默认值就会漂：这里钉住它们是同一份数值。"""
+    """两个模块各写一份默认值就会不一致：这里固定它们是同一份数值。"""
     assert violation_guard.DEFAULT_CONFIG == ban_rules.DEFAULT_CONFIG
     assert violation_guard.DEFAULT_CONFIG == {"threshold": 3, "window_hours": 24}
 
 
 def test_no_auto_ban_roles_cover_every_privileged_role() -> None:
-    """与设备闸的特权角色集合对齐（团支书不能只在一边被豁免）。"""
+    """与设备校验的特权角色集合对齐（团支书不能只在一边被豁免）。"""
     assert set(violation_guard.NO_AUTO_BAN_ROLES) == set(
         device_guard.PRIVILEGED_ROLES
     )
@@ -689,7 +689,7 @@ async def test_ban_reason_names_rule_signals_and_detail_excerpt(guard) -> None:
 
 @pytest.mark.asyncio
 async def test_agent_jailbreak_keeps_rule_input_and_real_device(guard) -> None:
-    """越狱证据带真设备号 + 规则名 + 200 字输入摘要，不再拿学号冒充设备。"""
+    """越狱证据带真设备号 + 规则名 + 200 字输入摘要，不再用学号代替设备。"""
     import json
 
     repo, state, _calls = guard
@@ -944,7 +944,7 @@ def test_client_report_drops_agent_jailbreak(monkeypatch) -> None:
     """``agent_jailbreak`` 只由服务端审核写入；浏览器自报的必须被剔除。
 
     剔除是静默的（与「未知信号不 422」的既有风格一致）：同一批里的合法信号
-    不能因为夹带一个越权信号就整批丢掉。
+    不能因为夹带一个越权信号就整批丢弃。
     """
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

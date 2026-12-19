@@ -1,11 +1,11 @@
 """文件根目录 jail（``services.file_ops.ALLOWED_ROOTS``）的边界。
 
 jail 是「文件管理端点」与「agent ``fs_*`` 工具」共同依赖的唯一判定点，所以这里的
-每一条都钉在**路径段**上而不是字符串前缀：
+每一条都基于**路径段**而不是字符串前缀：
 
 * 白名单内：站点根及其子路径、根自身（``/home`` 分支已随 ProtectHome=true
   的部署现实删除，见 ``services/file_ops.py`` 注释）；
-* 白名单外：``/etc`` / ``/root`` / ``/home`` / ``/www/zvp5-old``（同名前缀伪装）；
+* 白名单外：``/etc`` / ``/root`` / ``/home`` / ``/www/zvp5-old``（与白名单前缀相同的路径）；
 * 软链逃逸：白名单内的链接指向 ``/etc``，``realpath`` 之后仍被拒。
 
 ``tests/conftest.py`` 给所有用例把系统临时目录并进了白名单（用例都在 ``tmp_path``

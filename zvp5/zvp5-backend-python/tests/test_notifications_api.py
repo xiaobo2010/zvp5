@@ -7,7 +7,7 @@
 * 版本：全局版本只在成功写时 +1，单条版本每次成功编辑 +1，失败不推进；
 * 审计：发布/编辑/删除日志使用数据库里的真实显示名。
 
-全部离线：通知仓储与日志依赖打桩，不连 Oracle。
+全部离线：通知仓储与日志依赖使用测试桩，不连 Oracle。
 """
 
 from __future__ import annotations
@@ -447,7 +447,7 @@ def test_update_bumps_notice_and_global_but_keeps_author(api) -> None:
 
 
 def test_update_cannot_overwrite_author_fields(api) -> None:
-    """客户端塞进来的 author_* 字段必须被忽略；发布人是服务端事实。"""
+    """客户端传入的 author_* 字段必须被忽略；发布人是服务端事实。"""
     http, _repo, _log = api
     created = http.post(PREFIX, json=CREATE_PAYLOAD).json()["data"]["notification"]
 

@@ -65,7 +65,7 @@ def test_agent_content_wraps_only_when_images_are_present() -> None:
 
 
 def test_user_content_ignores_plain_json_that_is_not_our_part_shape() -> None:
-    """用户手打的 ``["hello"]`` 是普通文本，不能被当成附件消息吞掉。"""
+    """用户手打的 ``["hello"]`` 是普通文本，不能被误判为附件消息。"""
     assert run_queue._user_content('["hello"]') == '["hello"]'
     assert run_queue._user_content("普通文本") == "普通文本"
     assert run_queue._user_content("[not json") == "[not json"

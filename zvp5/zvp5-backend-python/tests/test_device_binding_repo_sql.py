@@ -7,7 +7,7 @@
   in user`` 才有意义），跟 ``ban_until`` 的 Mongo 语义一致。
 * ``set/clear_primary_xuehai`` 是**不带** ``session_id`` 赋值的 UPDATE：主设备
   不是身份凭证，换设备不该把账号在所有端踢下线。这条断言比「值写对了」更重
-  要，所以直接钉编译后的 SET 列集合。
+  要，所以直接固定编译后的 SET 列集合。
 * ``list_banned_by_xuehai`` 只做 ``primary_xuehai_id = ? AND banned = 1`` 的原始
   筛选，「此刻是否生效」留给 ``util.ban.ban_is_active``。这里确认 SQL 里**没有**
   ``ban_until`` 比较（有的话就是第二套判定口径）。
@@ -15,7 +15,7 @@
   全（未用/未撤销/未过期）+ ``created_at DESC``、挑战的 ``SELECT ... FOR UPDATE``
   与 ``attempts + 1``。
 * ``V014`` 与 ``db/models.py`` 的列集合/索引一致——``db.ddl_check`` 只比对 V001，
-  V014 是存量实例的补丁，它漂了不会有人报错，只能靠这里钉住。
+  V014 是存量实例的补丁，与模型不一致时不会有报错，只能靠这里固定。
 
 Nothing is executed: statements are compiled against the Oracle dialect with
 values inlined, no engine, no connection.
@@ -299,7 +299,7 @@ def test_temp_password_mark_used_is_guarded_by_used_at_null():
     assert sql.startswith("UPDATE temp_login_passwords SET ")
     assert "used_at=TO_DATE('2026-11-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS')" in sql
     assert f"temp_login_passwords.oid = '{USER_OID}'" in sql
-    # 守卫：已用过的码不能被改成「刚用过」（否则并发两次都能成功）
+    # 校验：已用过的码不能被改成「刚用过」（否则并发两次都能成功）
     assert "temp_login_passwords.used_at IS NULL" in sql
 
 
@@ -315,7 +315,7 @@ def test_temp_password_revoke_open_for_user_replaces_previous_codes():
     """签发新码前的作废：只碰该用户「仍可用」的码，且写 used_at（被取代）。"""
     sql = _sql(temp_passwords_repo._revoke_open_for_user_stmt(USER_OID, UNTIL))
 
-    # 生产 ADB 会话 pdml_enabled=YES：不串行化，同事务的 INSERT 会撞 ORA-12838。
+    # 生产 ADB 会话 pdml_enabled=YES：不串行化，同事务的 INSERT 会触发 ORA-12838。
     assert sql.startswith("UPDATE /*+ NO_PARALLEL */ temp_login_passwords SET ")
     assert "used_at=TO_DATE('2026-11-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS')" in sql
     assert f"temp_login_passwords.target_user_oid = '{USER_OID}'" in sql
@@ -445,7 +445,7 @@ def test_v014_creates_the_three_new_tables_with_the_modeled_columns():
 def test_device_challenge_attempts_column_is_wide_enough_to_count_past_ten():
     """第 10 次提交也要能落库：``NUMBER(1)`` 上限 9，写 10 就是 ORA-01438 → 500。
 
-    ``db.ddl_check`` 只校验 V001，V014 是存量实例的补丁，两边都钉住。
+    ``db.ddl_check`` 只校验 V001，V014 是存量实例的补丁，两边都固定。
     """
     modeled = ddl_check.parse_models()["tables"]["device_challenges"]["columns"][
         "attempts"
@@ -500,12 +500,12 @@ def test_v014_seeds_the_foreign_device_rule_without_colliding_with_v013():
 
 
 def test_v014_swallows_the_idempotency_error_codes():
-    """重复执行必须无害：列已存在吞 -1430，对象已存在吞 -955，索引吞 -1408。"""
+    """重复执行必须无害：列已存在时忽略 -1430，对象已存在时忽略 -955，索引已存在时忽略 -1408。"""
     text = V014_PATH.read_text(encoding="utf-8")
     assert "SQLCODE != -1430" in text  # ALTER TABLE ADD 列
     assert "SQLCODE != -955" in text  # CREATE TABLE
     assert "SQLCODE NOT IN (-955, -1408)" in text  # CREATE INDEX
-    # 建索引的块里不能只吞 -955：否则重跑时 ORA-01408 会让迁移中断
+    # 建索引的块里不能只忽略 -955：否则重跑时 ORA-01408 会让迁移中断
     index_blocks = text.split("EXECUTE IMMEDIATE 'CREATE")[1:]
     assert index_blocks, "V014 里应有 CREATE INDEX"
     for block in index_blocks:

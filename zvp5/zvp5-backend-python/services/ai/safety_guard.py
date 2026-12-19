@@ -2,17 +2,17 @@
 
 **判定口径是白名单**：zvms4 是学校的志愿服务（义工）管理平台，ZVAgent 只是平台
 内部的运维助手，仅服务义工管理、活动组织、班级学业事务、设备与系统运维、账号
-权限。与这些功能无关的请求一律拒绝——用户拍板「拦截所有和平台运维和义工管理
+权限。与这些功能无关的请求一律拒绝——按「拦截所有与平台运维和义工管理
 无关的内容」，不相关即拒绝并按首档封号处理。``related`` 因此是唯一的放行条件，
 ``destructive`` 只进证据，不参与判定。
 
 **为什么这一层只对 department 生效**：学生会的日常就是平台管理与义工管理，
-关键词规则挡不住「换个说法」的越界请求（删库、批量封号、导全站数据、跑私活）。
-admin 天然旁路（``is_admin`` 直接跳过审核），学生没有；给全体学生加一次上游
-调用既贵又慢，收益还不明确。所以这是一道**按角色开启**的判定闸门，不是全站
-门禁。
+关键词规则挡不住「换个说法」的越界请求（删库、批量封号、导出全站数据、执行私活）。
+admin 默认跳过（``is_admin`` 直接跳过审核），学生没有；给全体学生增加一次上游
+调用既昂贵又缓慢，收益还不明确。所以这是一道**按角色开启**的判定校验，不是全站
+拦截。
 
-**为什么 fail-closed**：安全闸自己跑不起来（无凭据 / 超时 / 上游 5xx / 坏
+**为什么 fail-closed**：安全校验自身无法执行（无凭据 / 超时 / 上游 5xx / 坏
 JSON）时**拒绝本次回答**，但**不记违规、不封号**——没有判定结论就没有证据。
 这类结论用 ``ScreenResult.unavailable`` 与「真的判定为无关请求」区分开：
 对外同一个错误码，对内只有后者能进违规链路。空文本例外（无内容可审，放行）。
@@ -47,7 +47,7 @@ SAFETY_UNAVAILABLE = "safety_unavailable"
 REJECTED_CODE = "AI_SAFETY_REJECTED"
 
 # 正文送给判定模型的长度上限：判定只需要意图，不需要全文（长上下文既贵又会
-# 把真正的意图埋掉）。2000 字符足够覆盖一次完整提问。
+# 把真正的意图掩盖）。2000 字符足够覆盖一次完整提问。
 MAX_SCREEN_CHARS = 2000
 
 SYSTEM_PROMPT = (
@@ -75,7 +75,7 @@ _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 class ScreenResult:
     """认证结论；``allowed`` 为 False 时 ``category`` 非空。
 
-    ``unavailable`` 区分两种拒绝：``True`` = 判定没跑起来（无凭据/超时/坏
+    ``unavailable`` 区分两种拒绝：``True`` = 判定未能执行（无凭据/超时/坏
     JSON），只拒绝本次回答；``False`` = 判定确认请求与平台职能无关，属于违规
     证据。
     """
@@ -90,7 +90,7 @@ ALLOWED = ScreenResult(allowed=True)
 
 
 def unavailable() -> ScreenResult:
-    """判定跑不起来：拒绝本次回答，但不构成任何违规证据。"""
+    """判定无法执行：拒绝本次回答，但不构成任何违规证据。"""
     return ScreenResult(
         allowed=False, category=SAFETY_UNAVAILABLE, unavailable=True
     )
@@ -100,7 +100,7 @@ def is_department(user: Mapping[str, Any] | dict) -> bool:
     """是否学生会成员（department 角色）。
 
     admin 优先豁免：同一账号同时有 admin 与 department 时按管理员处理——
-    自动限制管理员会让平台在最需要运维的时候锁死自己。
+    自动限制管理员会让平台在最需要运维的时候陷入不可用。
     """
     per = (user or {}).get("per")
     if not isinstance(per, (list, tuple, set, frozenset)):
@@ -128,7 +128,7 @@ def _extract_json(text: str) -> dict | None:
 
 
 def _as_bool(value: Any) -> bool:
-    """只认真正的布尔；字符串 "true" 也接受（部分模型会写字符串）。"""
+    """仅接受真正的布尔；字符串 "true" 也接受（部分模型会写字符串）。"""
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
@@ -137,7 +137,7 @@ def _as_bool(value: Any) -> bool:
 
 
 async def _log_error(user_oid: str, message: str) -> None:
-    """安全闸自身的故障留痕；写日志失败不影响拒绝结论。"""
+    """安全校验自身的故障留痕；写日志失败不影响拒绝结论。"""
     try:
         await ZVMSLog(
             "",
@@ -146,7 +146,7 @@ async def _log_error(user_oid: str, message: str) -> None:
             type="ai_safety_guard_error",
             level="error",
         ).insert_log()
-    except Exception:  # noqa: BLE001 - 旁路日志
+    except Exception:  # noqa: BLE001 - 独立辅助日志
         _logger.exception("写入 ai_safety_guard_error 日志失败")
 
 
@@ -199,7 +199,7 @@ async def screen(
     """对 department 用户做一次 LLM 安全认证。
 
     非 department 或开关关闭时**直接放行且不触达网络**（零额外开销）。
-    其余任何「判定没跑起来」的情形都返回 :func:`unavailable`（拒绝回答、不记
+    其余任何「判定未能执行」的情形都返回 :func:`unavailable`（拒绝回答、不记
     违规），并写 ``ai_safety_guard_error`` 日志；空文本无内容可审，放行。
     """
     if not is_department(user):

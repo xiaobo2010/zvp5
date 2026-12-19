@@ -1,13 +1,13 @@
-"""``services.ai.prompt_audit``：受控留存的捕获条件、脱敏、截断与旁路语义。
+"""``services.ai.prompt_audit``：受控留存的捕获条件、脱敏、截断与附加写入语义。
 
-这张表是「AI_CALL_LOGS 零正文」的唯一例外，所以每条都单独钉：
+这张表是「AI_CALL_LOGS 零正文」的唯一例外，所以每条都单独固定：
 
 * **谁留**：默认 ``department``（学生会）与 ``admin``；admin 自查同样需要留痕。
   捕获角色可配置，空集合 = 关闭；判定只看 roles 交集。
 * **留什么**：最后一条 ``role=user`` 的正文；content 数组取文本段。
 * **怎么留**：18 位身份证 / 11 位手机号先脱敏、再按 ``AI_PROMPT_MAX_CHARS`` 截断
   （顺序反了会切出半个号码，正则就再也遮不住）。
-* **失败怎么办**：写入抛任何异常都只记一条不含正文的 warning，主请求照常。
+* **失败怎么办**：写入抛任何异常都只记一条不含正文的 warning，主请求仍正常处理。
 
 全部离线：仓储是内存桩，不连库、不出网。
 """
@@ -111,7 +111,7 @@ def test_capture_roles_are_configurable(repo, monkeypatch):
 
 
 def test_empty_capture_roles_turns_the_capture_off(repo, monkeypatch):
-    """空集合是显式关闭（与 ``AI_ALLOWED_ROLES`` 的「空 = 写坏」语义不同）。"""
+    """空集合是显式关闭（与 ``AI_ALLOWED_ROLES`` 的「空 = 配置错误」语义不同）。"""
     monkeypatch.setattr(config, "AI_PROMPT_CAPTURE_ROLES", (), raising=False)
 
     assert _capture() is None
@@ -185,7 +185,7 @@ def test_mobile_number_is_masked_keeping_the_first_three_and_last_two():
 
 
 def test_other_numbers_are_left_alone():
-    """学号、班级号、token 数都不是身份证/手机号：多遮只会把正常内容改坏。"""
+    """学号、班级号、token 数都不是身份证/手机号：多遮只会破坏正常内容。"""
     text = "学号 20230101，班级 12，token 1234567"
     assert prompt_audit.mask_pii(text) == text
 
@@ -217,7 +217,7 @@ def test_default_limit_is_eight_thousand_chars(repo):
 
 
 # ---------------------------------------------------------------------------
-# 旁路：写入失败绝不冒泡、也绝不把正文写进日志
+# 附加写入：写入失败绝不向上抛出异常、也绝不把正文写进日志
 # ---------------------------------------------------------------------------
 
 
@@ -253,7 +253,7 @@ def test_blank_prompt_is_skipped(repo):
 
 
 def test_agent_run_captures_the_prompt_once_per_run(repo, monkeypatch):
-    """executor 的挂点在 run 入口，不在每轮循环里——所以一次 run 只有一行。"""
+    """executor 的接入点在 run 入口，不在每轮循环里——所以一次 run 只有一行。"""
     from services.agent import executor
 
     async def _chat_completion(payload, entry, api_key):

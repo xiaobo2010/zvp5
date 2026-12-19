@@ -301,7 +301,7 @@ ConnectFactory = Callable[[SshTarget], Awaitable[Any]]
 async def default_connect(target: SshTarget) -> Any:
     """真实连接：密钥认证，只允许连配置里的目标。
 
-    ``keepalive_interval`` 防止云厂商/NAT 把空闲 TCP 掐掉；终端自身的 15 分钟
+    ``keepalive_interval`` 防止云厂商/NAT 把空闲 TCP 中断；终端自身的 15 分钟
     空闲关闭由路由层判定，两者互不干扰。
     """
     return await asyncssh.connect(
@@ -474,7 +474,7 @@ def issue_ticket(
 ) -> tuple[str, int]:
     """发放一次性 ticket。返回 ``(ticket, expires_in)``。
 
-    ``target_id`` 绑进 ticket：WS 侧只认 ticket 里的目标，重连/改参数都换不掉
+    ``target_id`` 绑进 ticket：WS 侧仅接受 ticket 里的目标，重连/改参数都换不掉
     本次授权连向哪里。缺省取默认目标 id（老调用方不必改）。
 
     用 ``monotonic`` 而不是墙上时间：系统时钟被校准时不会让 ticket 提前失效或
@@ -494,7 +494,7 @@ def issue_ticket(
 def consume_ticket(ticket: str) -> Ticket | None:
     """校验并**弹出** ticket：两次并发使用同一个 ticket，只有一个能拿到。"""
     now = time.monotonic()
-    # 顺手清掉过期项，避免 dict 随失败尝试无界增长。
+    # 同时清掉过期项，避免 dict 随失败尝试无界增长。
     for key in [k for k, v in _tickets.items() if v.expires_at <= now]:
         _tickets.pop(key, None)
 

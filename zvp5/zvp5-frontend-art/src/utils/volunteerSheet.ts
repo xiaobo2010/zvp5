@@ -173,7 +173,3 @@ export async function parseVolunteerXlsx(buffer: ArrayBuffer): Promise<Volunteer
   })
   return normalizeVolunteerSheetRows(matrix)
 }
-
-export function volunteerRowsToTsv(rows: VolunteerSheetRow[]): string {
-  return rows.map((row) => row.join('\t')).join('\n')
-}

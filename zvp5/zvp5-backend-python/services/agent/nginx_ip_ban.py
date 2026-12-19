@@ -17,11 +17,11 @@ Agent 能力边界（本版本）：
 失败语义：
 - 等待 helper 的超时预算覆盖 ``flock`` 排队 + ``nginx -t`` + ``reload`` 余量；
   超时只代表「本进程没等到结果」，请求可能稍后才被执行，因此审计记
-  ``outcome=unknown`` 并保留可诊断的 ``request_id``，绝不假装「未执行」。
+  ``outcome=unknown`` 并保留可诊断的 ``request_id``，绝不误报为「未执行」。
 - result 文件必须 root 属主且非 group/world 可写；不符合即按「结果不可验证」
   处理（``AI_AGENT_RESULT_UNVERIFIED``），同样记 ``outcome=unknown``。
 - helper 的 ``test_output`` / ``reload_output`` 原文只留在本机 journal，本模块
-  只回传 exit code 与磁盘/运行态摘要，避免把宿主机配置细节泄露给模型。
+  只回传 exit code 与磁盘/运行态摘要，避免把主机配置细节泄露给模型。
 """
 
 from __future__ import annotations
@@ -334,7 +334,7 @@ _HELPER_ERROR_SUMMARIES = {
 
 def _translate_helper_failure(result: dict[str, Any], request_id: str) -> AgentError:
     code = _sanitize_audit_text(result.get("error_code") or "HELPER_ERROR", limit=64)
-    # helper 的 error 文案可能带宿主机路径、片段行或 nginx 输出；原文只进后端
+    # helper 的 error 文案可能带主机路径、片段行或 nginx 输出；原文只进后端
     # journal，给模型的只有稳定 code + 预置短文案 + 结构化 exit/状态摘要。
     logger.warning(
         "nginx-ip-ban helper failed request_id=%s code=%s detail=%s",
@@ -483,7 +483,7 @@ async def _audit(
             log_type=log_events.NGINX_IP_BAN,
             level=level,
         )
-    except Exception:  # noqa: BLE001 - 审计是旁路，写失败不改变工具结论
+    except Exception:  # noqa: BLE001 - 审计是独立辅助路径，写失败不改变工具结论
         logger.warning("nginx_ip_ban audit write failed", exc_info=True)
 
 

@@ -4,12 +4,12 @@
 
 * ``_user_doc`` 的封禁元数据**只在非 NULL 时出现**——永久封禁必须表现为
   ``"ban_until" not in user``，否则服务层无法区分「永久」与「已到期时间戳」。
-* ``set_ban`` / ``clear_ban`` 是**一条** UPDATE：闸门 ``banned`` 与四列元数据
-  必须同一语句落下，并且照旧轮换 ``session_id``（旧 token 立即失效）。这里断言
+* ``set_ban`` / ``clear_ban`` 是**一条** UPDATE：封禁标记 ``banned`` 与四列元数据
+  必须同一语句落下，并且仍轮换 ``session_id``（旧 token 立即失效）。这里断言
   编译后的 SQL 列集合与绑定值，而不是手写 SQL 子串。
 * ``count_distinct_xuehai`` 的谓词必须排除 Blank 设备号。**不能**写
   ``xuehai_id != ''``：Oracle 把空串当 NULL，``col != NULL`` 恒为 NULL，会把
-  整张表过滤成 0 行；实现用 ``length(trim(col)) > 0``，这里把这条钉住。
+  整张表过滤成 0 行；实现用 ``length(trim(col)) > 0``，这里固定这条规则。
 
 Nothing is executed: statements are compiled against the Oracle dialect with
 values inlined, no engine, no connection.
@@ -285,9 +285,9 @@ def test_ban_record_insert_covers_every_not_null_column():
     """回归：``created_at`` 漏列曾让生产封禁 500（ORA-01400）。
 
     离线 SQL 契约测试之前只断言「某些值出现过」，没有校验**必填列是否都在**，
-    于是 ``created_at NOT NULL``（无默认值）这条漏列一路跑到生产。这里直接拿
+    于是 ``created_at NOT NULL``（无默认值）这条漏列一路漏到生产。这里直接拿
     ORM 表定义做列级校验：凡 NOT NULL 且无 ``server_default`` 的列，insert
-    的 values 里必须存在——以后再丢一列，这条会先红。
+    的 values 里必须存在——以后再遗漏一列，这条会先失败。
     """
     stmt = ban_records_repo._insert_stmt(
         "0a00000000000000000000ff",
@@ -316,7 +316,7 @@ def test_ban_record_insert_covers_every_not_null_column():
 def test_ban_record_insert_uses_write_time_for_created_at():
     """``created_at`` 与 ``started_at`` 缺省值必须同源，不能各取一次 now。
 
-    直接跑 ``insert()`` 观察绑定值：调用方不传 ``started_at`` 时两列相等；
+    直接执行 ``insert()`` 观察绑定值：调用方不传 ``started_at`` 时两列相等；
     传了（补录场景）时 ``created_at`` 仍是写入时刻，晚于 ``started_at``。
     """
     captured: list[dict] = []
@@ -371,7 +371,7 @@ def test_ban_rules_update_by_code_patches_only_given_fields():
     assert sql.startswith("UPDATE ban_rules SET ")
     assert "enabled=0" in sql
     assert "updated_at=" in sql
-    # 没传的列一律不进 SET：name/config/penalties/trigger 都不该被顺手写成 NULL。
+    # 没传的列一律不进 SET：name/config/penalties/trigger 都不应被同时写成 NULL。
     for untouched in ("config=", "penalties=", "name=", "trigger_code="):
         assert untouched not in sql
     assert "WHERE ban_rules.code = 'foreign_device_login'" in sql
@@ -567,7 +567,7 @@ def test_banned_page_selects_currently_banned_users_only():
     assert "ORDER BY users.business_id ASC, users.oid ASC" in sql
     # 第 2 页 → OFFSET 20 ROWS
     assert "OFFSET 20 ROWS" in sql
-    # 读的是 users 上的封禁状态，不能拿流水表兜底
+    # 读取 users 上的封禁状态，不能回退到流水表
     assert "ban_records" not in sql
 
 
@@ -610,7 +610,7 @@ def test_banned_row_maps_permanent_ban_and_unknown_class():
 
 
 def test_delete_for_user_rule_targets_one_user_and_one_rule():
-    """梯度重置限定规则时，DELETE 必须同时钉住 user_oid 与 rule_code。
+    """梯度重置限定规则时，DELETE 必须同时限定 user_oid 与 rule_code。
 
     管理员封禁流水 ``rule_code IS NULL``，按规则删天然碰不到它们，所以指定
     规则时**不该**再叠加 ``source`` 谓词。

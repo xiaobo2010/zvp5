@@ -2,7 +2,7 @@
 
 `zvp5/themes/manifest.json` 是构建器 / Worker / 前端共用的**主题清单**，
 `services/theme_registry.py` 的 :data:`THEMES` 是接口、写路径校验与统计的**后端
-事实源**。两者漂移会出两种线上问题：
+事实源**。两者不一致会导致两种线上问题：
 
 - 清单里有、注册表没有 → 用户能打开那个应用，但切换会被 ``PUT /themes/me``
   以 400 拒绝，账号偏好永远回落到 canary；

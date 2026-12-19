@@ -1,10 +1,10 @@
 """``tools/setup_local.py`` 不得在生产机上凭空生成密钥。
 
 2026-10-30 的线上事故：新主机部署时 ``aes_key.txt`` / ``rsa_*.pem`` 没有随包迁移，
-有人在生产目录跑了这个「本地开发引导」脚本，脚本照常生成了新密钥。结果库里所有
+有人在生产目录运行了这个「本地开发引导」脚本，脚本仍生成了新密钥。结果库里所有
 ``AI_CREDENTIALS.api_key_cipher`` 与 ``AI_OCR_ENGINES.secret_cipher`` 全部解不开，
 AI 网关对每个请求回 ``AI_CREDENTIAL_UNREADABLE``。这里把「生产机缺密钥必须报错」
-钉成回归用例：宁可部署失败，也不能让数据在无人察觉时变成不可读。
+固定为回归用例：宁可部署失败，也不能让数据在无人察觉时变成不可读。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def test_production_host_is_allowed_when_keys_already_exist(tmp_path):
     (tmp_path / "rsa_private_key.pem").write_bytes(key.export_key())
     (tmp_path / "rsa_public_key.pem").write_bytes(key.publickey().export_key())
 
-    # 三个文件齐全时脚本本来就不会生成任何东西，生产标记不该拦住空跑。
+    # 三个文件齐全时脚本本来就不会生成任何东西，生产标记不该拦住空执行。
     setup_local.main(tmp_path)
 
     assert (tmp_path / "aes_key.txt").read_text(encoding="utf-8") == "a" * 64

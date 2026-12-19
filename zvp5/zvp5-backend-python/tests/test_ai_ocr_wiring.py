@@ -1,11 +1,11 @@
-"""OCR 接线（车道 3b）：入队选引擎 → 后台识别 → 落库。
+"""OCR 接线（并行任务 3b）：入队选引擎 → 后台识别 → 落库。
 
 这条链路以前只有「noop 占位」，所以真正容易错的是**接线的顺序与归属**：
 
 * 用户额度先 ``peek`` 后 ``consume``，站点额度只在「引擎已选中」之后才扣；
 * 站点额度按 ``priority`` 逐个尝试，被额度挡下的引擎不扣费（仓储是原子条件自增），
-  所以「第一个打满 → 自动轮换到下一个」是无副作用的；
-* 入队选中的引擎必须原样传给后台任务，否则「扣了 A 的站点额度、跑了 B」；
+  所以「第一个耗尽额度 → 自动轮换到下一个」是无副作用的；
+* 入队选中的引擎必须原样传给后台任务，否则会出现「扣了 A 的站点额度、执行了 B」；
 * 手动重识别（attachments 端）走同一套计价：频控 + 用户额度 + 站点额度选引擎，
   只有权限不同（要 manager），没有「免费重识别」这回事。
 
@@ -180,7 +180,7 @@ class StubAdapter:
 class AlwaysOkAdapter(StubAdapter):
     """回退目标：不受 ``StubAdapter.error`` 影响，永远成功。
 
-    用来区分「第一个引擎坏了」与「所有引擎都坏了」——共用同一个桩的话，
+    用来区分「第一个引擎故障」与「所有引擎都故障」——共用同一个桩的话，
     ``StubAdapter.error`` 会让回退也一起失败。
     """
 
@@ -217,10 +217,10 @@ def _reset_stub():
 
 @pytest.fixture(autouse=True)
 def background(monkeypatch) -> Recorder:
-    """网关入队路径的后台任务桩：只记参，不跑真实识别。
+    """网关入队路径的后台任务桩：只记录参数，不执行真实识别。
 
     ``attachments_router`` 自己 import 了一份 ``process_ocr``，所以这里只影响
-    ``/api/ai/ocr``；手动重识别的用例仍然跑真实的 ``process_ocr``。
+    ``/api/ai/ocr``；手动重识别的用例仍然执行真实的 ``process_ocr``。
     """
     recorder = Recorder()
     monkeypatch.setattr("routers.ai.ocr.process_ocr", recorder)
@@ -319,7 +319,7 @@ def test_enqueue_without_engine_is_503(files_repo, engines, quotas, audit_repo):
     assert quotas["site"].calls == []
     assert files_repo.statuses == []
     # 但「这次被拒了」要留一行审计：否则「有人一直在点识别但永远没有引擎」在
-    # 后台看不出来。units=0（一分没扣）、status=rejected（我们自己的闸门）。
+    # 后台看不出来。units=0（未扣任何额度）、status=rejected（我们自己的校验）。
     assert [(row["status"], row["error_code"], row["units"]) for row in audit_repo.rows] == [
         ("rejected", "AI_OCR_NO_ENGINE", 0)
     ]
@@ -352,9 +352,9 @@ def test_enqueue_picks_first_engine_by_priority(
 def test_enqueue_charges_the_user_af_pool_with_the_ocr_cost(
     monkeypatch, files_repo, engines, quotas, audit_repo
 ):
-    """OCR 扣用户侧统一 AF 池，金额来自 ``AI_OCR_AF_COST``（不是写死的 1）。
+    """OCR 扣用户侧统一 AF 池，金额来自 ``AI_OCR_AF_COST``（不是固定为 1）。
 
-    站点级 ``ocr_<engine>`` 仍按引擎单独记（同一用例里一起钉住）：两条额度链路
+    站点级 ``ocr_<engine>`` 仍按引擎单独记（同一用例里一起验证）：两条额度链路
     的出资方不同，合并用户侧不该把站点侧也并进去。
     """
     monkeypatch.setattr(ai_config, "AI_OCR_AF_COST", 3)
@@ -475,19 +475,19 @@ def test_enqueue_hides_engine_kind_from_response_but_keeps_task_aligned(
     response = _post_ocr()
 
     assert response.status_code == 202
-    # 入队选中的引擎与后台任务收到的引擎必须一致，否则扣 A 跑 B。
+    # 入队选中的引擎与后台任务收到的引擎必须一致，否则扣 A 执行 B。
     assert seen == [(ATTACHMENT, "tencent", "primary")]
 
 
 # ---------------------------------------------------------------------------
-# 入队：体积闸门
+# 入队：体积校验
 # ---------------------------------------------------------------------------
 
 
 def test_enqueue_rejects_oversized_image(
     files_repo, engines, quotas, audit_repo, monkeypatch
 ):
-    """大图不该进 base64：上游请求体与内存都会被撑爆。"""
+    """大图不该进 base64：上游请求体与内存都会急剧增大。"""
     engines([_engine_row("primary", "tencent")])
     monkeypatch.setattr(ai_config, "max_ocr_image_bytes", lambda: 1024)
     files_repo.row["size_bytes"] = 2048
@@ -561,7 +561,7 @@ def test_enqueue_provider_is_admin_only(files_repo, engines, quotas, audit_repo)
 
     assert response.status_code == 403
     assert response.json()["detail"] == "AI_FORBIDDEN"
-    # 门禁在计价之前：被拒的请求一份额度都不碰。
+    # 权限校验在计价之前：被拒的请求一份额度都不碰。
     assert quotas["peek"].calls == []
     assert quotas["site"].calls == []
     # 但拒绝本身要留一行流水（capability 必须是 ocr，不能记到 chat 面上）。
@@ -640,7 +640,7 @@ def test_volunteer_ocr_rejects_token_of_another_user(
 def test_volunteer_ocr_rejects_a_login_session_token(
     monkeypatch, files_repo, engines, quotas, audit_repo
 ):
-    """短时令牌必须是 purpose=verify：登录态 access token 不能顶替密码复核。"""
+    """短时令牌必须是 purpose=verify：登录态 access token 不能替代密码复核。"""
     engines([_engine_row("primary", "tencent")])
 
     async def login_token(*_args, **_kwargs):
@@ -766,7 +766,7 @@ def test_volunteer_ocr_provider_is_rejected_for_students(
 def test_volunteer_ocr_provider_kind_is_validated(
     monkeypatch, files_repo, engines, quotas, audit_repo
 ):
-    """provider 不再被静默丢掉：拼错的 kind 现在是 400。"""
+    """provider 不再被静默忽略：拼错的 kind 现在是 400。"""
     engines([_engine_row("primary", "tencent")])
     monkeypatch.setattr(object_id, "_authenticate", _verified_for(USER))
 
@@ -809,7 +809,7 @@ def test_process_ocr_success_writes_result(files_repo, engines, adapters):
     assert row["text"] == "Hello"
     # 多行时取平均：0.8 与 0.6 -> 0.7。
     assert row["confidence"] == pytest.approx(0.7)
-    # 厂商 raw 原样保留，行数据另挂在保留键里（前端校对框要用坐标）。
+    # 厂商 raw 原样保留，行数据另存放在保留键里（前端校对框要用坐标）。
     assert row["raw"]["RequestId"] == "r-1"
     assert row["raw"][attachment_ocr.LINES_KEY] == [
         {"text": "Hello", "confidence": 0.8, "box": None},
@@ -832,7 +832,7 @@ def test_process_ocr_failure_lands_failed_and_swallows(
 
     assert files_repo.statuses[-1] == (ATTACHMENT, "failed", True)
     assert files_repo.ocr_rows == []
-    # 后台任务不把异常抛回调用方（FastAPI 的后台异常只会打成噪音日志）。
+    # 后台任务不把异常抛回调用方（FastAPI 的后台异常只会记录为噪音日志）。
     assert "requires secret field" in caplog.text
 
 
@@ -863,7 +863,7 @@ def test_process_ocr_decrypts_secret_before_calling_adapter(
 def test_process_ocr_falls_back_when_engine_was_disabled(
     files_repo, engines, adapters, quotas, audit_repo
 ):
-    """入队后引擎被禁用：不锁死，按 priority 换下一个候选跑完。"""
+    """入队后引擎被禁用：不固定原引擎，按 priority 切换到下一个候选执行。"""
     engines([_engine_row("backup", "aliyun")])
     adapters["aliyun"] = StubAdapter
 
@@ -944,7 +944,7 @@ def test_process_ocr_stops_after_three_attempts(
 def test_process_ocr_oversized_content_fails_without_burning_a_fallback(
     files_repo, engines, adapters, quotas, monkeypatch
 ):
-    """真实字节超限是和引擎无关的失败：不回退，白花下一个引擎的额度。"""
+    """真实字节超限是和引擎无关的失败：不回退，浪费下一个引擎的额度。"""
     engines(
         [
             _engine_row("primary", "tencent", priority=10),
@@ -987,7 +987,7 @@ def test_attachment_manual_ocr_uses_engine_pool(
     # attachments 端沿用既有契约：HTTP 200 + body 里的 code 202（表示已入队）。
     assert response.status_code == 200
     assert response.json()["code"] == 202
-    # 引擎由入队时选定并按 priority 取第一个，后台任务必须跟着它跑。
+    # 引擎由入队时选定并按 priority 取第一个，后台任务必须跟随它执行。
     assert response.json()["data"]["engine"] == "primary"
     assert files_repo.ocr_rows and files_repo.ocr_rows[0]["engine"] == "primary"
     # 用户额度与站点额度各扣一次，没有「manager 免费」这回事。

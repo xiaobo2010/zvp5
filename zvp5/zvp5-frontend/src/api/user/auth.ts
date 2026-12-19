@@ -85,7 +85,7 @@ export async function resetToInitial(user: string, token: string) {
 /**
  * 登录请求可选项。
  *
- * `suppressErrorToast` 只压制 axios 拦截器的通用兜底 toast：登录页要用
+ * `suppressErrorToast` 只压制 axios 拦截器的通用错误 toast：登录页要用
  * ZAuthAlert 自己呈现失败原因，否则同一次失败会先弹动画对话框、又冒出一条
  * 右上角提示。改密流程的二次校验（short-token.ts）不传它，保持原有提示。
  */
@@ -129,7 +129,7 @@ export { UserLogin as useLongTermAuth }
  * 退出登录：服务端轮换 session_id，让这张 token 立刻作废。
  *
  * 刻意绕开 axios 实例：登出路由失败（token 已过期/网络抖动）不该弹错误提示、
- * 也不该再走一遍 401 的「登录已过期」清理链——本地清理是调用方的事。
+ * 也不该再执行一次 401 的「登录已过期」清理流程——本地清理是调用方的事。
  */
 export async function logout(): Promise<void> {
   const token = localStorage.getItem('token')

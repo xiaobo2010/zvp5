@@ -5,14 +5,14 @@
 * OpenAI 兼容系（Groq / OpenAI / 硅基流动等）认 ``reasoning_effort``，值域就是
   这三档，原样发；
 * 智谱（BigModel v4）只有开关语义 ``thinking={"type": "enabled"|"disabled"}``，
-  没有档位。所以 ``low`` 翻成「关」（这是它最接近「少想一点」的表达），
-  ``medium`` / ``high`` 翻成「开」——把没有的档位硬编成一个数字只会让人以为
+  没有档位。所以 ``low`` 映射为「关」（这是它最接近「少想一点」的表达），
+  ``medium`` / ``high`` 映射为「开」——把没有的档位硬编成一个数字只会让人以为
   调了有用。
 
 ``enabled`` / ``disabled`` 这类上游原值直通，这样 OCR 引擎里既有的
 ``config["thinking"] = "disabled"`` 配置不用改语义。
 
-空串 / ``None`` 一律**不加字段**：那表示「上游默认」，而给不支持该字段的模型塞
+空串 / ``None`` 一律**不加字段**：那表示「上游默认」，而给不支持该字段的模型添加
 一个字段是 400 而不是「用默认值」。
 """
 
@@ -22,7 +22,7 @@ from typing import Any, Mapping
 
 LEVELS = ("low", "medium", "high")
 
-#: 智谱的档位 → 开关。没列出的档位按「开」处理（能思考总比悄悄关掉安全）。
+#: 智谱的档位 → 开关值。未列出的档位按「开启」处理（允许思考比静默关闭更安全）。
 ZHIPU_TYPES = {"low": "disabled", "medium": "enabled", "high": "enabled"}
 
 #: 判定「是不是智谱」的线索：名字由管理员起，域名才是上游事实。
@@ -58,7 +58,7 @@ def fields(value: object, entry: Mapping[str, Any] | None) -> dict[str, Any]:
         return {}
     if is_zhipu(entry):
         # ``enabled`` / ``disabled`` 是上游原值（OCR 的 config 一直这么写），直通；
-        # 档位表里没有的其它值按「开」处理（能思考总比悄悄关掉安全）。
+        # 档位表中没有的其它值按「开启」处理（允许思考比静默关闭更安全）。
         kind = ZHIPU_TYPES.get(level)
         if kind is None:
             kind = level if level in ("enabled", "disabled") else "enabled"

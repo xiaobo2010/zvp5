@@ -5,11 +5,11 @@ import type { OcrResult, OcrStatus } from '@/../types'
 /**
  * OCR 结果轮询。
  *
- * 网关受理（POST /ai/ocr）只把活丢进后台队列，结果要靠轮询
+ * 网关受理（POST /ai/ocr）只把任务加入后台队列，结果要靠轮询
  * GET /attachments/{oid}/ocr 取。轮询的三个硬要求：
  *
  * 1. 状态机只在 done 与 failed 停下，pending 与 processing 继续查；
- * 2. 连续失败若干次后终止，不让一个坏附件把定时器一直挂着；
+ * 2. 连续失败若干次后终止，避免单个异常附件让定时器长期运行；
  * 3. 组件卸载时必须停表，否则卸载后还在发请求。
  */
 
@@ -120,7 +120,7 @@ export function useAiOcrPolling(options: AiOcrPollingOptions = {}) {
     }
   }
 
-  /** 开始跟踪一个附件的识别进度；已在跟踪（含 poll 在飞）时忽略。 */
+  /** 开始跟踪一个附件的识别进度；已在跟踪（含 poll 在途）时忽略。 */
   function start(oid: string) {
     if (!oid || activeTokens.has(oid)) {
       return

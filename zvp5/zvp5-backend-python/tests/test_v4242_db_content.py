@@ -1,24 +1,24 @@
 """Stage 2 数据库内容管理端点（``/api/system/db/content``）的离线用例。
 
 全部 hermetic：替身会话 ``FakeSession`` 用内存表驱动，**不建任何真实连接**（本机
-没有 ADB 访问权限，任何连库尝试都会挂住）。替身按语句形态分发，并把每次
+没有 ADB 访问权限，任何连库尝试都会阻塞）。替身按语句形态分发，并把每次
 ``execute`` 记进 ``calls``，所以「双人码/confirm 失败时一行 SQL 都没执行」可以
 直接断言。
 
 覆盖：
 
-1. 标识符闸：注入形态、超长名、不存在表/列 → 400/404。
-2. 只读闸：非 SELECT/WITH 开头、多语句、``WITH ... DELETE``、字面量里的关键字。
+1. 标识符校验：注入形态、超长名、不存在表/列 → 400/404。
+2. 只读校验：非 SELECT/WITH 开头、多语句、``WITH ... DELETE``、字面量里的关键字。
 3. 分页：``limit+1`` 判 ``has_more``，**不**出现 ``COUNT(*)``；只走 ``fetchmany``。
 4. 序列化：LOB → ``{"$lob",...}``、TIMESTAMP → ISO8601、NUMBER → number。
 5. 行 CRUD：按主键定位；无主键表 400、key 缺列 400、values 列名不在表内 400。
 6. DDL：自保护表 403、破坏性语句 confirm 校验、单语句、已提交语义。
-7. 鉴权：管理员闸、双人码失败零 SQL、审计不含列值。
+7. 鉴权：管理员校验、双人码失败零 SQL、审计不含列值。
 8. 真实驱动形状：用户 SQL 原样交给驱动（``text()`` 不解析冒号）；朴素
    DATE/TIMESTAMP 的 ISO8601 字符串在绑定前转成 ``datetime``（避免 ORA-01861）；
    TSTZ 拒绝写入、LTZ 只接受 naive 会话本地时间。
 
-跑法：``.venv/bin/python -m pytest tests/test_v4242_db_content.py -q``
+运行方式：``.venv/bin/python -m pytest tests/test_v4242_db_content.py -q``
 """
 
 from __future__ import annotations
@@ -504,7 +504,7 @@ def writable_harness(monkeypatch, writable_db):
 
 
 # ---------------------------------------------------------------------------
-# 1. 标识符闸
+# 1. 标识符校验
 # ---------------------------------------------------------------------------
 
 
@@ -555,7 +555,7 @@ def test_unknown_table_path_is_404(harness):
 
 
 # ---------------------------------------------------------------------------
-# 2. 只读闸
+# 2. 只读校验
 # ---------------------------------------------------------------------------
 
 
@@ -909,7 +909,7 @@ def test_insert_row_coerces_iso_timestamp_for_temporal_column(writable_db):
     params = session.calls[-1][1]
     assert isinstance(params["v2"], datetime)
     assert params["v2"] == datetime(2026, 10, 1, 12, 0, 0)
-    # 非时间列即便长得像时间也保持字符串。
+    # 非时间列即使内容像时间也保持字符串。
     assert params["v1"] == "赵六"
 
 
@@ -952,7 +952,7 @@ def test_temporal_column_accepts_date_only_and_tz_suffix(writable_db):
 
 
 def test_timestamp_with_time_zone_rejects_writes_instead_of_dropping_zone(writable_db):
-    """TSTZ 的偏移无法通过网格往返；拒绝写入而不是悄悄改时间点。"""
+    """TSTZ 的偏移无法通过网格往返；拒绝写入而不是静默修改时间点。"""
     for value in (
         "2026-10-01T12:00:00+08:00",
         "2026-10-01T12:00:00",  # 无偏移同样无法确定原时区
@@ -1102,7 +1102,7 @@ def test_row_write_on_protected_table_is_403(fake_db):
 
 
 # ---------------------------------------------------------------------------
-# 6. DDL 闸
+# 6. DDL 校验
 # ---------------------------------------------------------------------------
 
 

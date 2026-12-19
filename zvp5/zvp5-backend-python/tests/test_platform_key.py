@@ -43,7 +43,7 @@ def test_credential_directory_beats_legacy_file(tmp_path, monkeypatch):
 
 
 def test_legacy_credential_id_is_no_longer_read(tmp_path, monkeypatch):
-    """回落层已删除：只认 zvp5_ai_key，旧 id 即使存在也当没挂凭据。"""
+    """回落层已删除：只认 zvp5_ai_key，旧 id 即使存在也视为未提供凭据。"""
     _clear_env(monkeypatch)
     (tmp_path / "zvms_ai_key").write_text("legacy\n", encoding="utf-8")
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
@@ -53,7 +53,7 @@ def test_legacy_credential_id_is_no_longer_read(tmp_path, monkeypatch):
 
 
 def test_missing_credential_file_does_not_fall_back(tmp_path, monkeypatch):
-    """挂载配置错了就启动失败；退回旧文件会把事故藏起来。"""
+    """挂载配置错了就启动失败；退回旧文件会掩盖事故。"""
     _clear_env(monkeypatch)
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
 

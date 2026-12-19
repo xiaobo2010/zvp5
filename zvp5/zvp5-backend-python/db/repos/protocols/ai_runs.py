@@ -27,7 +27,7 @@ class ActiveRunConflict(Exception):
     already been rolled back, so **no orphan user message survives**. The router
     maps it to ``409 AI_RUN_CONFLICT``.
 
-    与 :class:`DuplicateApiKey` 同形（应用层异常、协议里声明）：数据库那道闸是
+    与 :class:`DuplicateApiKey` 同形（应用层异常、协议里声明）：数据库那道约束是
     唯一的裁决者，仓储层只负责把 ORA-00001 翻译成调用方能懂的名字。
     """
 
@@ -90,7 +90,7 @@ class AIConversationsRepo(Protocol):
         """One page of the owner's conversations, newest ``updated_at`` first.
 
         ``cursor`` 是上一页最后一行解出来的 ``(updated_at, oid)``（游标编解码在
-        HTTP 层，本层只认结构）：键集分页而不是 OFFSET，翻页时新消息不会把行
+        HTTP 层，本层仅检查结构）：键集分页而不是 OFFSET，翻页时新消息不会把行
         从上一页挤到下一页。返回 ``(rows, next_cursor)``，``next_cursor=None``
         表示没有更多。
 
@@ -117,7 +117,7 @@ class AIConversationsRepo(Protocol):
         ``mode`` 不在可改字段里：它决定执行模型（同步 SSE vs 后台任务），改它
         等于把一段会话的历史变成另一种语义。``None`` = 不改；**清空模型**（回到
         服务端默认）用 ``clear_model=True``——否则「不改」与「改成 NULL」在
-        ``model=None`` 上撞车，PATCH 想清空模型的人只会得到一次静默 no-op。
+        ``model=None`` 上冲突，PATCH 想清空模型的人只会得到一次静默 no-op。
         """
         ...
 
@@ -188,7 +188,7 @@ class AIConversationsRepo(Protocol):
 
         只删会话行：消息与 run 必须由调用方**先**批删（``messages`` → ``runs`` →
         ``conversation``），Oracle 没有 ``ON DELETE CASCADE``，而一条 ``DELETE``
-        级联掉十几万行 CLOB 会长时间持锁并撑爆 undo。
+        级联删除十几万行 CLOB 会长时间持锁并超出 undo 容量。
         """
         ...
 
@@ -228,13 +228,13 @@ class AIMessagesRepo(Protocol):
         事务**里把 ``usage`` 累加到会话行与 ``message_count``。
 
         ``seq`` 不接受调用方指定：会话行锁内的 ``MAX(seq)+1`` 是唯一的序号来源，
-        客户端算出来的号在重试时会撞 ``uq_ai_messages_conv_seq``。
+        客户端算出来的号在重试时会触发 ``uq_ai_messages_conv_seq``。
 
         每个 ``rows`` 元素是 ``{"oid", "role", "content"?, "tool_calls"?,
         "tool_call_id"?, "tool_name"?, "round_no"?, "finish_reason"?,
         "request_id"?, "prompt_tokens"?, ..., "cache_write_tokens"?}``：
         ``seq`` / ``created_at`` / ``conversation_oid`` 由本方法填写，传了也会被
-        覆盖——它们必须来自锁内的事实，不是调用方的猜测。
+        覆盖——它们必须来自锁内的事实，不是调用方的推断。
         """
         ...
 
@@ -264,7 +264,7 @@ class AIMessagesRepo(Protocol):
 
         返回本批删除数：调用方循环到「不足一批」为止（沿用
         :mod:`tasks.retention` 的 ``_drain`` 范式）。``ROWNUM`` 而不是 ``IN``
-        大列表：后者会撞上 Oracle 的 1000 项上限，也会让一条语句锁太多行。
+        大列表：后者会触发 Oracle 的 1000 项上限，也会让一条语句锁太多行。
         """
         ...
 
@@ -312,8 +312,8 @@ class AIRunsRepo(Protocol):
         会话计数。**这是 run 进入 ``running`` 前唯一的持久化**（评审 P1-4 幂等
         边界），所以崩溃的 running 不会重跑扣费，queued 重跑也零重复。
 
-        ``client_msg_id`` 撞 ``uq_ai_runs_client_msg`` → 回滚本次插入并返回**已
-        存在**的 run（``created=False``）：不重复写消息、不重复计费。撞活跃唯一
+        ``client_msg_id`` 触发 ``uq_ai_runs_client_msg`` → 回滚本次插入并返回**已
+        存在**的 run（``created=False``）：不重复写消息、不重复计费。触发活跃唯一
         索引（同会话/同用户已有 queued|running）→ 抛 :class:`ActiveRunConflict`，
         同样不留孤儿消息。
         """
@@ -336,8 +336,8 @@ class AIRunsRepo(Protocol):
     async def heartbeat(self, run_id: str, *, at: datetime | None = None) -> bool:
         """Refresh ``heartbeat_at`` while the run is still ``running``.
 
-        只写这一列、且只对 running 行生效：终态行上的心跳是噪声，而「心跳还在
-        跳但 run 已经 interrupted」会让 watchdog 与执行方各说各话。
+        只写这一列、且只对 running 行生效：终态行上的心跳没有意义，而「心跳仍在
+        更新但 run 已经 interrupted」会让 watchdog 与执行方状态不一致。
         """
         ...
 
@@ -359,7 +359,7 @@ class AIRunsRepo(Protocol):
         """CAS ``running → <terminal>``; ``False`` = it was already terminal.
 
         调用方拿到 ``False`` 必须**丢弃本轮**（不再写消息、不再扣额度）：这正是
-        「watchdog 已判僵尸、执行方还在写」的收敛点（评审 P0-2）。
+        「watchdog 已判定失联、执行方还在写」的收敛点（评审 P0-2）。
         """
         ...
 
@@ -372,14 +372,14 @@ class AIRunsRepo(Protocol):
         ...
 
     async def mark_cancelled_if_queued(self, run_id: str) -> bool:
-        """CAS ``queued → cancelled`` (还没开跑就不必等 worker)。"""
+        """CAS ``queued → cancelled`` (尚未开始执行就不必等 worker)。"""
         ...
 
     async def cancel_queued_requested(self, *, at: datetime | None = None) -> int:
         """Converge every ``queued`` run that already has ``cancel_requested=1``.
 
         返回被写进 ``cancelled`` 的行数。这不是正常的取消路径（那条由
-        :meth:`mark_cancelled_if_queued` 一次 CAS 完成），而是它的**故障兜底**：
+        :meth:`mark_cancelled_if_queued` 一次 CAS 完成），而是它的**故障恢复处理**：
         置标志与写终态之间进程退出/抛错时，这行既不会被 :meth:`claim_next` 领取
         （它跳过已取消的行），也不会被 watchdog 看见（只看 ``running``），于是
         永久占住活跃唯一索引。启动收敛与 watchdog 各调一次。
@@ -389,8 +389,8 @@ class AIRunsRepo(Protocol):
     async def list_active(self, owner_oid: str) -> list[Row]:
         """Every ``queued|running`` run of this owner, oldest first.
 
-        重连横幅（``GET /runs?active=1``）用它恢复在飞任务；同一次查询的
-        ``len()`` 也是「该用户活跃 run 数」——``AI_RUN_MAX_PER_USER`` 的闸门在
+        重连横幅（``GET /runs?active=1``）用它恢复运行中的任务；同一次查询的
+        ``len()`` 也是「该用户活跃 run 数」——``AI_RUN_MAX_PER_USER`` 的校验在
         :meth:`insert_queued` 的事务里判，不在这里。
         """
         ...
@@ -412,8 +412,8 @@ class AIRunsRepo(Protocol):
     ) -> int:
         """Startup convergence: every ``running`` row becomes ``interrupted``.
 
-        单 worker 下「进程刚启动」等价于「没有任何合法在跑的任务」，残留的
-        running 只能是上次崩溃留下的。``queued`` **不**动：pump 起来后会领取。
+        单 worker 下「进程刚启动」等价于「没有任何合法运行中的任务」，残留的
+        running 只能是上次崩溃遗留的。``queued`` **不**动：pump 启动后会领取。
         """
         ...
 
@@ -515,7 +515,7 @@ class AiScheduledTasksRepo(Protocol):
         """Snapshot due tasks, then CAS each one; losers are not returned.
 
         ``claim`` 的期望值是快照里的 ``last_run_at``：并发的两个 tick 只有一个能
-        命中，而崩溃后的下一次 tick 用新快照自然重试，不会把任务卡死。
+        匹配，而崩溃后的下一次 tick 用新快照自然重试，不会使任务永久卡住。
         """
         ...
 
@@ -556,5 +556,5 @@ class AiScheduledTasksRepo(Protocol):
         ...
 
     async def attach_run_task(self, run_id: str, task_oid: str) -> bool:
-        """归因一次已入队的 run（``insert_queued`` 不认 ``task_oid``）。"""
+        """归因一次已入队的 run（``insert_queued`` 不接受 ``task_oid``）。"""
         ...

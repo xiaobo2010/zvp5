@@ -115,7 +115,7 @@ export async function temporaryToken(userid: string, reason?: string): Promise<s
   return pendingToken
 }
 
-/** 401/403 表示这张凭证被后端否了（过期/换账号），清缓存后可重弹一次密码。 */
+/** 401/403 表示该凭证被后端拒绝（过期/换账号），清缓存后可重弹一次密码。 */
 function isVerificationRejected(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
     return false

@@ -45,7 +45,7 @@ const gateText = computed(() => t('activity.form.volunteerOrder.noPermission'))
 const open = ref(false)
 const loading = ref(false)
 const error = ref('')
-// 解锁被取消/失败：显示可重试的提示，而不是把入口藏起来
+// 解锁被取消/失败：显示可重试的提示，而不是隐藏入口
 const unlockRequired = ref(false)
 const oids = ref<string[]>([])
 // 默认关闭：自动识别会消耗 OCR 额度，必须由用户自己勾选。

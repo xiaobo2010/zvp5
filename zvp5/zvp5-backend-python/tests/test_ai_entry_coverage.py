@@ -1,20 +1,20 @@
-"""AI 上游调用点的覆盖性守卫：新增入口漏接安全认证必须**变红**。
+"""AI 上游调用点的覆盖性检查：新增入口漏接安全认证时测试必须**失败**。
 
 为什么要有这份测试：``safety_guard`` 只在「有人记得调用它」时才生效，而
 ``providers.chat_completion`` 是一条随时会被新功能再引用一次的低层函数。靠人
-review 记住「新入口要过闸」不可靠——漏掉的那一刻不会有任何报错，只会在生产里
+review 记住「新入口要通过校验」不可靠——漏掉的那一刻不会有任何报错，只会在生产里
 表现为「某个入口可以绕开认证」。
 
 做法是**静态扫描**：把 ``routers/`` 与 ``services/`` 下所有调用
 ``chat_completion`` / ``chat_completion_stream`` 的文件（含
 ``from ... import chat_completion as cc`` 这类别名）找出来，要求每一个都出现在
-:data:`GATED_CALL_SITES`（已接入闸门）或 :data:`EXEMPT_CALL_SITES`（有正当理由
-不需要闸门）里。新增文件没登记 → 本测试失败，并在断言信息里列出调用点。
+:data:`GATED_CALL_SITES`（已接入校验）或 :data:`EXEMPT_CALL_SITES`（有正当理由
+不需要校验）里。新增文件没登记 → 本测试失败，并在断言信息里列出调用点。
 
 这份扫描只看「有没有调用」，不判断逻辑对错；调用点内部是否真的调用了
 ``screen`` 由各入口自己的用例负责。
 
-同一个文件里还有第二条同类守卫（见「功能开关（V043 ROLE_FEATURES）覆盖性」）：
+同一个文件里还有第二条同类检查（见「功能开关（V043 ROLE_FEATURES）覆盖性」）：
 ``routers/`` 下每个 import 了 AI 接缝（providers / run_queue / executor /
 scheduled_runner / textgen / OCR）的模块，必须调用 ``ensure_feature`` /
 ``has_feature``，或在 ``FEATURE_GATE_EXEMPT`` 写明理由。会话主入口曾经只过角色
@@ -77,7 +77,7 @@ GATED_CALL_SITES: dict[str, str] = {
     ),
 }
 
-#: 有正当理由**不**接闸门的调用点（理由必填，供 review 与审计追溯）。
+#: 有正当理由**不**接校验的调用点（理由必填，供 review 与审计追溯）。
 #:
 #: OCR（``POST /api/ai/ocr``、``POST /api/ai/volunteer-ocr``）**不在**这份清单里：
 #: 它们的输入是图片，走 ``services/ai/ocr*.py`` 的 OCR 协议，从不调用
@@ -253,7 +253,7 @@ def test_every_entry_has_a_reason() -> None:
 
 
 def test_required_entries_are_present() -> None:
-    """这几个入口是产品契约的一部分：删掉登记等于静默放弃闸门。"""
+    """这几个入口是产品契约的一部分：删掉登记等于静默放弃校验。"""
     gated = set(GATED_CALL_SITES)
     assert {
         "routers/ai/completion.py",
@@ -265,7 +265,7 @@ def test_required_entries_are_present() -> None:
 
 
 def test_scan_finds_the_real_entry_points() -> None:
-    """扫描本身要有产出：零命中说明规则写坏了，等于永远绿。"""
+    """扫描本身要有产出：零命中说明规则写错时，测试会永远通过。"""
     paths = {site.path for site in scan_call_sites(BACKEND_ROOT)}
     assert {
         "routers/ai/completion.py",
@@ -382,7 +382,7 @@ def test_ignores_unrelated_functions_with_the_same_name(tmp_path: Path) -> None:
 # 功能开关（V043 ROLE_FEATURES）覆盖性：只接安全认证不够，还得接开关
 # ---------------------------------------------------------------------------
 #
-# 为什么再加一条：``safety_guard`` 守的是「说了什么」，``ROLE_FEATURES`` 守的是
+# 为什么再加一条：``safety_guard`` 检查的是「说了什么」，``ROLE_FEATURES`` 检查的是
 # 「这个角色能不能用」。会话主入口（``ai_conversations_router``）曾经只过角色
 # 白名单：管理员在「角色策略」页关掉 ``ai.agent``，用户照样能建会话、提 run。
 # 漏接的那一刻同样没有任何报错，所以这里把「谁能把请求送到模型」也做成静态清单。
@@ -417,8 +417,8 @@ AI_SEAM_PARENTS: dict[str, frozenset[str]] = {
 #: 有正当理由**不**接开关的 AI 入口（理由必填）。
 #:
 #: 两类：SSH 命令起草（严格 admin + 即时查库复核，策略层 admin 恒 True），以及
-#: 上游调用的实现层（门禁在调用方）、admin 配置面/运维视图（关掉开关会形成
-#: 「修不了也看不见」的死锁）。每条的理由必须写清「更强的闸门在哪」。
+#: 上游调用的实现层（校验在调用方）、admin 配置面/运维视图（关掉开关会形成
+#: 「修不了也看不见」的死锁）。每条的理由必须写清「更强的校验在哪」。
 FEATURE_GATE_EXEMPT: dict[str, str] = {
     "routers/system_ssh_router.py": (
         "SSH 命令起草：_require_system_admin 要求严格 admin + 即时查库复核；"
@@ -487,7 +487,7 @@ def _feature_gate_calls(tree: ast.AST) -> set[str]:
     """本模块真的调用了哪些开关 API（``ensure_feature`` / ``has_feature`` / ...）。
 
     只看调用、不看 import：``from util.permission.features import ensure_feature``
-    之后一次都没用，等于没接闸门。
+    之后一次都没用，等于没接校验。
     """
     direct: dict[str, str] = {}
     modules: set[str] = set()
@@ -555,7 +555,7 @@ def test_every_ai_router_entry_calls_a_feature_gate() -> None:
 
 
 def test_ai_router_entries_are_actually_found() -> None:
-    """扫描要有产出：零命中说明规则写坏了，等于永远绿。"""
+    """扫描要有产出：零命中说明规则写错时，测试会永远通过。"""
     paths = {entry.path for entry in scan_ai_entries(BACKEND_ROOT)}
     # health.py 已不再 import 任何 AI 接缝：本地 OCR 预热下线后，它只是一个纯
     # admin 只读视图（凭据目录 / 频控 / 冷却状态），不把请求送到模型。
@@ -572,7 +572,7 @@ def test_ai_router_entries_are_actually_found() -> None:
 
 
 def test_conversation_entries_are_gated() -> None:
-    """会话主入口是这条守卫存在的原因：它们必须一直在扫描结果里且带闸门。"""
+    """会话主入口是这条检查存在的原因：它们必须一直在扫描结果里且带校验。"""
     entries = {entry.path: entry for entry in scan_ai_entries(BACKEND_ROOT)}
 
     for path in ("routers/ai_conversations_router.py",):
@@ -606,7 +606,7 @@ def test_new_ai_entry_without_a_gate_fails_the_feature_guard(tmp_path: Path) -> 
 
 
 def test_ai_entry_with_a_gate_or_an_exemption_passes(tmp_path: Path) -> None:
-    """正例：接上闸门，或写进豁免清单，都不再报错。"""
+    """正例：接上校验，或写进豁免清单，都不再报错。"""
     gated = _temp_tree(
         tmp_path / "gated",
         {

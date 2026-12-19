@@ -29,9 +29,9 @@ realtime.register_server(sio)
 
 @sio.event
 async def connect(sid, environ, auth=None):
-    # 兜底：正常路径上 MaintenanceSocketGuard 已在握手阶段拒掉新连接（并且
+    # 后备校验：正常路径上 MaintenanceSocketGuard 已在握手阶段拒绝新连接（并且
     # GET /api/system/maintenance 已放行），这里再查一次**绕过缓存**的最新状态，
-    # 万一有入口绕过那层中间件也不会漏进连接。admin 在维护期间照常连接。
+    # 万一有入口绕过该中间件也不会漏进连接。admin 在维护期间照常连接。
     token = realtime.connect_token(environ, auth)
     if await bindings.get(
         "maintenance_enabled_fresh", maintenance_enabled_fresh

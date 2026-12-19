@@ -66,7 +66,6 @@ html:root {
   --el-color-error-light-7: color-mix(in srgb, var(--yg-color-danger) 30%, var(--yg-bg-surface));
   --el-color-error-light-8: color-mix(in srgb, var(--yg-color-danger) 20%, var(--yg-bg-surface));
   --el-color-error-light-9: color-mix(in srgb, var(--yg-color-danger) 10%, var(--yg-bg-surface));
-  --el-color-error-dark-2: var(--yg-color-danger-active);
 
   /* —— 信息：中性灰。yg 体系里的「信息蓝」由 --yg-color-info 单独提供，
         交由 .yg-tag--sky / .yg-alert--info 等显式类使用；EP 的 info 保持中性，
@@ -84,12 +83,10 @@ html:root {
 
   /* —— 背景 —— */
   --el-bg-color: var(--yg-bg-surface);
-  --el-bg-color-page: var(--yg-bg-page);
   --el-bg-color-overlay: var(--yg-bg-surface-raised);
   --el-fill-color: var(--yg-bg-surface-sunken);
   --el-fill-color-light: var(--yg-bg-surface-sunken);
   --el-fill-color-lighter: var(--yg-bg-surface-sunken);
-  --el-fill-color-extra-light: var(--yg-bg-surface-sunken);
   --el-fill-color-blank: var(--yg-bg-surface);
   --el-fill-color-dark: var(--yg-border-default);
   --el-fill-color-darker: var(--yg-border-strong);
@@ -109,7 +106,6 @@ html:root {
   --el-border-color-light: var(--yg-border-default);
   --el-border-color-lighter: var(--yg-border-subtle);
   --el-border-color-extra-light: var(--yg-border-subtle);
-  --el-border-color-dark: var(--yg-border-strong);
   --el-border-color-darker: var(--yg-border-strong);
 
   /* —— 圆角：只用 G2 档位（准则 2.4） —— */
@@ -120,28 +116,20 @@ html:root {
   --el-card-border-radius: var(--yg-radius-lg);
   --el-dialog-border-radius: var(--yg-radius-xl);
   --el-messagebox-border-radius: var(--yg-radius-xl);
-  --el-notification-border-radius: var(--yg-radius-xl);
-  --el-message-border-radius: var(--yg-radius-md);
   --el-popper-border-radius: var(--yg-radius-lg);
   --el-tag-border-radius: var(--yg-radius-xs);
-  --el-button-border-radius: var(--yg-radius-md);
-  --el-alert-border-radius: var(--yg-radius-md);
-  --el-scrollbar-radius: var(--yg-radius-pill);
 
   /* —— 字体 —— */
-  --el-font-family: var(--yg-font-sans);
   --el-font-size-extra-small: var(--yg-font-size-xs);
   --el-font-size-small: var(--yg-font-size-sm);
   --el-font-size-base: var(--yg-font-size-md);
   --el-font-size-medium: var(--yg-font-size-lg);
   --el-font-size-large: var(--yg-font-size-lg);
-  --el-form-item-label-font-size: var(--yg-font-size-sm);
 
   /* —— 控件高度 —— */
   --el-component-size: var(--yg-control-height-md);
   --el-component-size-small: var(--yg-control-height-sm);
   --el-component-size-large: var(--yg-control-height-lg);
-  --el-component-size-extra-large: var(--yg-control-height-lg);
 
   /* —— 层次：阴影是唯一的层次来源（准则 2.5） —— */
   --el-box-shadow: var(--yg-shadow-lg);
@@ -157,12 +145,8 @@ html:root {
   --el-card-bg-color: var(--yg-bg-surface);
   --el-card-border-color: var(--yg-border-subtle);
   --el-dialog-bg-color: var(--yg-bg-surface-raised);
-  --el-messagebox-bg-color: var(--yg-bg-surface-raised);
   --el-drawer-bg-color: var(--yg-bg-surface-raised);
   --el-message-bg-color: var(--yg-bg-surface-raised);
-  --el-notification-bg-color: var(--yg-bg-surface-raised);
-  --el-popper-bg-color: var(--yg-bg-surface-raised);
-  --el-popper-box-shadow: var(--yg-shadow-md);
 
   /* —— 表格 —— */
   --el-table-border-color: var(--yg-border-subtle);
@@ -185,7 +169,6 @@ html:root {
      :focus-visible 的双层焦点环（--yg-focus-ring）同源。 */
   --el-button-outline-color: var(--yg-focus-ring-color);
   --el-input-focus-border-color: var(--yg-focus-ring-color);
-  --el-select-input-focus-border-color: var(--yg-focus-ring-color);
 }
 
 /* ==========================================================================
@@ -209,10 +192,8 @@ html.dark {
   --el-disabled-text-color: var(--yg-text-disabled-control);
   --el-button-outline-color: var(--yg-focus-ring-color);
   --el-input-focus-border-color: var(--yg-focus-ring-color);
-  --el-select-input-focus-border-color: var(--yg-focus-ring-color);
   --el-color-info: var(--yg-text-tertiary);
   --el-bg-color: var(--yg-bg-surface);
-  --el-bg-color-page: var(--yg-bg-page);
   --el-bg-color-overlay: var(--yg-bg-surface-raised);
   --el-fill-color-blank: var(--yg-bg-surface);
   --el-text-color-primary: var(--yg-text-primary);
@@ -227,7 +208,6 @@ html.dark {
   --el-fill-color: var(--yg-bg-surface-sunken);
   --el-fill-color-light: var(--yg-bg-surface-sunken);
   --el-fill-color-lighter: var(--yg-bg-surface-sunken);
-  --el-fill-color-extra-light: var(--yg-bg-surface-sunken);
   --el-box-shadow: var(--yg-shadow-lg);
   --el-box-shadow-light: var(--yg-shadow-md);
   --el-box-shadow-lighter: var(--yg-shadow-sm);

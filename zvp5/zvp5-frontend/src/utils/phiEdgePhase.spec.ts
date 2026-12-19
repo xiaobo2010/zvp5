@@ -64,7 +64,7 @@ class FakeMutationObserver {
     return []
   }
 
-  /** 测试辅助：模拟一次 DOM 变更后的防抖盖章 */
+  /** 测试辅助：模拟一次 DOM 变更后的防抖触发 */
   trigger(): void {
     this.callback([], this as unknown as MutationObserver)
   }

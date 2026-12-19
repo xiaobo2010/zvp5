@@ -256,7 +256,7 @@ describe('ZNotificationReminder 顶部消息框', () => {
     await flushPromises()
 
     expect(markRead).toHaveBeenCalledWith('notice-1')
-    // 横幅先播完退场动画（300ms + 余量）才从 DOM 摘除。
+    // 横幅先播完退场动画（300ms + 余量）才从 DOM 移除。
     await vi.advanceTimersByTimeAsync(400)
     expect(wrapper.find('.zn-banner').exists()).toBe(false)
 

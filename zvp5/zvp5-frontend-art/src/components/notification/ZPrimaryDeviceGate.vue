@@ -12,8 +12,8 @@ import { primaryDeviceErrorMessage, primaryDeviceGateMode } from './primaryDevic
 /**
  * 存量用户的主设备强制门。
  *
- * 后端对未绑定用户登录是 fail-open 放行（锁死等于全站不可用），强制绑定只能由
- * 前端补上：登录后读一次设备状态，未绑定就弹一个不可关闭的窗，本机是学海设备
+ * 后端对未绑定用户登录是 fail-open 放行（强制拦截等于全站不可用），强制绑定只能由
+ * 前端补上：登录后读一次设备状态，未绑定就弹出不可关闭的弹窗，本机是学海设备
  * 就直接绑定，否则只能退出登录换设备。
  *
  * 账号切换按 oid 隔离并丢弃旧响应，同机换人不会把上一个账号的状态带过来。
@@ -75,7 +75,7 @@ async function evaluate() {
     }
     status.value = data
   } catch {
-    // 读取失败不弹门：说明不了用户没绑定，fail-open 与后端登录口径一致。
+    // 读取失败时不弹出强制弹窗：无法据此判断用户是否绑定，fail-open 与后端登录口径一致。
     if (requestGeneration === generation) {
       status.value = null
     }

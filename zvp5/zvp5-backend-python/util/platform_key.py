@@ -49,7 +49,7 @@ def credential_path() -> Path | None:
     """``$CREDENTIALS_DIRECTORY`` 下的凭据副本；目录不存在时返回 ``None``。
 
     目录在、文件不在时仍返回路径——保持「挂载配置错了就启动失败」的契约，
-    不把配置错误伪装成没挂凭据。
+    不把配置错误误报为未挂载凭据。
     """
     root = os.environ.get("CREDENTIALS_DIRECTORY")
     return Path(root) / CREDENTIAL_ID if root else None
@@ -73,8 +73,8 @@ def is_credential_path(path: str | Path) -> bool:
 def resolve_path() -> Path | None:
     """返回当前应读取的密钥路径；None 表示三个来源都不存在。
 
-    ``CREDENTIALS_DIRECTORY`` 一旦存在就只认它（即使文件缺失）——这是 systemd
-    部署的契约，静默退到旧文件会把「凭据没挂上」伪装成正常启动。
+    ``CREDENTIALS_DIRECTORY`` 一旦存在就仅使用它（即使文件缺失）——这是 systemd
+    部署的契约，静默退到旧文件会把「凭据未挂载」误报为正常启动。
     """
     explicit = env.getenv(_PATH_ENV)
     if explicit:

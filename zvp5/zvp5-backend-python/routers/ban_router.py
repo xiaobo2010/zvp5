@@ -6,7 +6,7 @@
 admin only）。
 
 为什么规则要有管理端点：规则的阈值/时间窗/处罚梯度全部在 ``BAN_RULES`` 里，
-改一次就影响整条判定闸门。把它们暴露成「只改 tunables」的接口
+改一次就影响整条判定规则。把它们暴露成「只改 tunables」的接口
 （``code`` / ``trigger`` / ``builtin`` 不可改），既能让管理员按学校实际情况
 调参，又不会在运行时把求值入口引用的 ``trigger`` 改坏。
 
@@ -44,8 +44,8 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # 检查项注册表
 #
-# 这是**平台**的能力清单，不是学校的配置：每一项对应一段求值代码（登录闸 /
-# 上报闸）。管理员新增规则时只能从这张表里选 trigger，所以「封禁口径」的
+# 这是**平台**的能力清单，不是学校的配置：每一项对应一段求值代码（登录校验 /
+# 上报校验）。管理员新增规则时只能从这张表里选 trigger，所以「封禁口径」的
 # 扩张必须经过一次代码发布，而不是点几下管理界面。
 #
 # ``config`` 给的是新建规则的默认参数（阈值 / 窗口），前端据此填表单初值。
@@ -443,7 +443,7 @@ async def delete_ban_rule(
 ):
     """删除规则。
 
-    内置规则只能停用不能删除：它们对应平台的一条求值链路（设备闸/上报闸），
+    内置规则只能停用不能删除：它们对应平台的一条求值链路（设备校验/上报校验），
     删掉后那条链路会「静默不封」，管理员在界面上看不出区别，只会以为策略还在。
     """
     _require_admin(user)
@@ -528,8 +528,8 @@ async def update_ban_rule(
         raise HTTPException(status_code=404, detail="规则不存在")
 
     if fields:
-        # 改的是判定闸门的阈值与处罚梯度，必须留痕：没有这条日志，事后
-        # 「为什么突然开始封人」只能靠猜。字段用改动前后的值成对表达。
+        # 修改的是判定规则的阈值与处罚梯度，必须留痕：没有这条日志，事后
+        # 「为什么突然开始封禁」只能通过推断得出。字段用改动前后的值成对表达。
         after = _rule_view(updated)
         config_before, config_after = before["config"], after["config"]
         # 名称只在真的改过时出现：绝大多数改动是调阈值，日志要能一眼扫过。
@@ -567,8 +567,8 @@ async def list_banned_users(
 
     ``/records`` 是只增的封禁历史，一屏「封禁管理」要看的是「现在谁进不来」：
     人工解封后流水仍留着，照流水显示会把已解封的人继续挂在列表上。到期封禁
-    的闸门列也不会自动归零，所以默认再排除 ``ban_until`` 已过期的存量行；
-    ``include_expired=1`` 保留全量视角，供管理员排查脏数据。
+    的封禁状态列也不会自动归零，所以默认再排除 ``ban_until`` 已过期的存量行；
+    ``include_expired=1`` 保留全量视角，供管理员排查异常数据。
     """
     _require_admin(user, "ban.read")
     rows, total = await backends.get_users_repo().list_banned_page(
@@ -582,7 +582,7 @@ async def list_banned_users(
             "user_id": row.get("id"),
             "class_name": row.get("class_name"),
             # 历史原因里可能残留证据 JSON，出口统一 humanize（保留 None 语义：
-            # 没有原因就是没有，别用空串冒充一条原因）。
+            # 没有原因就是没有，不要用空串代替原因）。
             "reason": humanize_ban_reason(row.get("ban_reason")) or None,
             # ban_until 为 NULL 且 banned=1 就是永久封禁。
             "permanent": row.get("ban_until") is None,

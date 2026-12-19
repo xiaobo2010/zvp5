@@ -1,12 +1,12 @@
 """``/api/v1/ban/violations`` 的离线契约（上报端点 + 管理员证据列表）。
 
-钉住三件事：
+固定三件事：
 
 * ``POST`` 对**任意登录用户**开放，入参截断、未知信号不 422（由服务层忽略）；
 * ``GET`` 只给 admin，行形状与 ``/records`` 同一命名约定（``user_id`` = 学号）；
 * 分页参数越界是 422，而不是静默夹到边界。
 
-全部离线：违规仓储与 ``violation_guard.record`` 都打桩，不连 Oracle。
+全部离线：违规仓储与 ``violation_guard.record`` 都使用测试桩，不连 Oracle。
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def test_report_truncates_long_detail(api) -> None:
 
 
 def test_unknown_signal_is_not_rejected_by_the_router(api) -> None:
-    """信号名拼错不该丢整批：路由原样透传，服务层忽略未知值。"""
+    """信号名拼错不应丢弃整批：路由原样透传，服务层忽略未知值。"""
     http, calls, _log = api
     response = http.post(
         f"{PREFIX}/violations",
