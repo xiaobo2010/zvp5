@@ -9,7 +9,7 @@
  * 管理员不在导航里出现这个入口：他们有 /manage/notifications 的编辑 + 发送页，
  * 两处放同一个「通知」入口容易混淆。直接访问本路由仍然可以正常工作。
  */
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { Bell, Refresh, Warning } from '@element-plus/icons-vue'
@@ -25,9 +25,7 @@ import {
   syncNotifications
 } from '@/components/notification/notificationStore'
 import type { NotificationRecord } from '@/api/notifications'
-
-// 正文渲染按需加载：markdown-it + dompurify 不进本页的首包。
-const ZMarkdown = defineAsyncComponent(() => import('@/components/markdown/ZMarkdown.vue'))
+import ZNotificationContent from '@/components/notification/ZNotificationContent.vue'
 
 const { t } = useI18n()
 const user = useUserStore()
@@ -181,7 +179,7 @@ onMounted(async () => {
 
             <div v-if="openId === notice.id" class="notif-item__body">
               <div class="notif-item__content">
-                <ZMarkdown :source="notice.content" />
+                <ZNotificationContent :source="notice.content" />
               </div>
               <div class="notif-item__actions">
                 <button

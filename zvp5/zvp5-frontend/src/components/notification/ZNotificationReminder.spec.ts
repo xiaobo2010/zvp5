@@ -305,6 +305,32 @@ describe('ZNotificationReminder 顶部消息框', () => {
     wrapper.unmount()
   })
 
+  it('切换到下一条通知后不保留上一条的标题', async () => {
+    vi.mocked(listActive).mockResolvedValue({
+      version: 7,
+      notifications: [
+        notice({ id: 'notice-1', title: '第一条通知', content: '第一条正文' }),
+        notice({ id: 'notice-2', title: '第二条通知', content: '第二条正文' })
+      ]
+    })
+    vi.mocked(markRead).mockResolvedValue({ oid: 'notice-1', version: 2 })
+    const wrapper = mountTracked()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(wrapper.text()).toContain('第一条通知')
+    expect(wrapper.text()).not.toContain('第二条通知')
+
+    await wrapper.find('.zn-banner__btn--primary').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('第二条通知')
+    expect(wrapper.text()).not.toContain('第一条通知')
+
+    wrapper.unmount()
+  })
+
   it('顶部横幅提供「查看全部通知」入口', async () => {
     vi.mocked(listActive).mockResolvedValue({
       version: 7,

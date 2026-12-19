@@ -9,6 +9,10 @@ export const zhCN = {
   retry: '重试',
   suppress: '不再显示',
   viewAll: '查看全部通知',
+  videoLabel: '站内通知视频',
+  videoLoading: '正在加载视频…',
+  videoError: '视频加载失败。',
+  videoRetry: '重新加载',
   page: {
     title: '站内通知',
     lead: '这里列出平台发出的全部通知。已读状态跟着账号走，换设备登录同样有效。',

@@ -480,19 +480,21 @@ async def upload_attachment(
         original_name,
         purpose,
     )
-    thumb_oid = await repo.create(
-        user["id"],
-        "thumb",
-        oid,
-        processed.thumb_mime,
-        processed.thumb_size,
-        processed.thumb_width,
-        processed.thumb_height,
-        processed.thumb_sha256,
-        processed.thumb,
-        original_name,
-        purpose,
-    )
+    thumb_oid = None
+    if processed.thumb is not None:
+        thumb_oid = await repo.create(
+            user["id"],
+            "thumb",
+            oid,
+            processed.thumb_mime,
+            processed.thumb_size,
+            processed.thumb_width,
+            processed.thumb_height,
+            processed.thumb_sha256,
+            processed.thumb,
+            original_name,
+            purpose,
+        )
     if entity_type and entity_oid:
         await repo.set_entity(oid, str(entity_type), str(entity_oid))
     await repo.add_event(oid, user["id"], "upload", None, "stored", "")
@@ -593,6 +595,38 @@ async def list_attachments(
 # ---------------------------------------------------------------------------
 
 
+def _parse_byte_range(header: str, total: int) -> tuple[int, int] | None:
+    """解析单段 ``bytes=start-end`` Range；不合法返回 ``None``（映射 416）。"""
+    if total <= 0:
+        return None
+    value = header.strip()
+    if not value.lower().startswith("bytes="):
+        return None
+    spec = value[6:].strip()
+    if not spec or "," in spec:
+        return None
+    start_text, sep, end_text = spec.partition("-")
+    if not sep:
+        return None
+    try:
+        if start_text == "":
+            suffix = int(end_text)
+            if suffix <= 0:
+                return None
+            start = max(0, total - suffix)
+            end = total - 1
+        else:
+            start = int(start_text)
+            if start < 0 or start >= total:
+                return None
+            end = total - 1 if end_text == "" else min(int(end_text), total - 1)
+            if end < start:
+                return None
+    except ValueError:
+        return None
+    return start, end
+
+
 @router.get("/{oid}")
 async def get_attachment_bytes(
     oid: str,
@@ -611,11 +645,29 @@ async def get_attachment_bytes(
         raise HTTPException(status_code=404, detail="Attachment not found")
 
     await _log_byte_access(request, user, oid)
-    return Response(
-        content=content,
-        media_type=row.get("mime") or "application/octet-stream",
-        headers=_byte_headers(oid, row),
-    )
+    headers = _byte_headers(oid, row)
+    headers["Accept-Ranges"] = "bytes"
+    media_type = row.get("mime") or "application/octet-stream"
+    range_header = request.headers.get("range")
+    if range_header:
+        parsed = _parse_byte_range(range_header, len(content))
+        if parsed is None:
+            raise HTTPException(
+                status_code=416,
+                detail="Requested Range Not Satisfiable",
+                headers={"Content-Range": f"bytes */{len(content)}"},
+            )
+        start, end = parsed
+        part = content[start : end + 1]
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(content)}"
+        headers["Content-Length"] = str(len(part))
+        return Response(
+            content=part,
+            status_code=206,
+            media_type=media_type,
+            headers=headers,
+        )
+    return Response(content=content, media_type=media_type, headers=headers)
 
 
 @router.get("/{oid}/thumb")
@@ -842,7 +894,11 @@ async def create_attachment_link(
     row = await repo.get_meta(oid)
     if row is None:
         raise HTTPException(status_code=404, detail="Attachment not found")
-    _require_owner_or_manager(user, row)
+    if str(row.get("purpose") or "") == "notification":
+        if not await _can_read(user, row, user.get("class_id")):
+            raise HTTPException(status_code=403, detail="Permission denied")
+    else:
+        _require_owner_or_manager(user, row)
 
     # 学海设备的直链只活到解锁窗口结束：否则一次解锁换来的 URL 能拿着用一小时。
     if _is_xuehai_device(request):

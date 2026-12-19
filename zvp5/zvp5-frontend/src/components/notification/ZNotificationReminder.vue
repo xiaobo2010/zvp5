@@ -17,7 +17,6 @@
  */
 import {
   computed,
-  defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -38,10 +37,7 @@ import {
   syncNotifications
 } from './notificationStore'
 import type { NotificationRecord } from '@/api/notifications'
-
-// 通知正文的 markdown 渲染(markdown-it + dompurify)不在首屏路径上：
-// 横幅出现时才加载，避免这两个库随 App 壳进入入口 chunk。
-const ZMarkdown = defineAsyncComponent(() => import('@/components/markdown/ZMarkdown.vue'))
+import ZNotificationContent from './ZNotificationContent.vue'
 
 /** 登录后先给页面 10s 稳定期再取通知列表，避免刚进入就打断主流程。 */
 const INITIAL_DELAY_MS = 10_000
@@ -390,7 +386,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="zn-banner__swap">
-          <Transition name="zn-swap">
+          <Transition name="zn-swap" mode="out-in">
             <article :key="view.id" class="zn-banner__sheet">
               <h2 class="zn-banner__title">{{ view.title }}</h2>
               <p class="zn-banner__meta">
@@ -401,7 +397,7 @@ onBeforeUnmount(() => {
                 <span class="zn-banner__meta-item">{{ formatDateTime(view.created_at) }}</span>
               </p>
               <div class="zn-banner__content">
-                <ZMarkdown :source="view.content" />
+                <ZNotificationContent :source="view.content" />
               </div>
             </article>
           </Transition>
@@ -643,6 +639,7 @@ onBeforeUnmount(() => {
 
 /* ---- 正文：独立滚动区，长 markdown 压不扁操作 ---- */
 .zn-banner__swap {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   padding: var(--yg-space-4) var(--yg-space-5);

@@ -92,8 +92,10 @@ declare module 'vue' {
     ZMarkdownAiDialog: typeof import('./src/components/markdown/ZMarkdownAiDialog.vue')['default']
     ZMarkdownEditor: typeof import('./src/components/markdown/ZMarkdownEditor.vue')['default']
     ZNotificationAdmin: typeof import('./src/components/manage/ZNotificationAdmin.vue')['default']
+    ZNotificationContent: typeof import('./src/components/notification/ZNotificationContent.vue')['default']
     ZNotificationHistoryDialog: typeof import('./src/components/manage/ZNotificationHistoryDialog.vue')['default']
     ZNotificationReminder: typeof import('./src/components/notification/ZNotificationReminder.vue')['default']
+    ZNotificationVideo: typeof import('./src/components/notification/ZNotificationVideo.vue')['default']
     ZPagination: typeof import('./src/components/utils/ZPagination.vue')['default']
     ZPrimaryDeviceGate: typeof import('./src/components/notification/ZPrimaryDeviceGate.vue')['default']
     ZSceneRunDialog: typeof import('./src/components/server/ZSceneRunDialog.vue')['default']
@@ -110,6 +112,7 @@ declare module 'vue' {
     ZUserPosition: typeof import('./src/components/tags/ZUserPosition.vue')['default']
     ZUserQuotaDialog: typeof import('./src/components/manage/ZUserQuotaDialog.vue')['default']
     ZUserTimeJudge: typeof import('./src/components/activity/ZUserTimeJudge.vue')['default']
+    ZVideoPlayer: typeof import('./src/components/ZVideoPlayer.vue')['default']
     Zvp5IntroVideo: typeof import('./src/components/Zvp5IntroVideo.vue')['default']
   }
 }
@@ -196,8 +199,10 @@ declare global {
   const ZMarkdownAiDialog: typeof import('./src/components/markdown/ZMarkdownAiDialog.vue')['default']
   const ZMarkdownEditor: typeof import('./src/components/markdown/ZMarkdownEditor.vue')['default']
   const ZNotificationAdmin: typeof import('./src/components/manage/ZNotificationAdmin.vue')['default']
+  const ZNotificationContent: typeof import('./src/components/notification/ZNotificationContent.vue')['default']
   const ZNotificationHistoryDialog: typeof import('./src/components/manage/ZNotificationHistoryDialog.vue')['default']
   const ZNotificationReminder: typeof import('./src/components/notification/ZNotificationReminder.vue')['default']
+  const ZNotificationVideo: typeof import('./src/components/notification/ZNotificationVideo.vue')['default']
   const ZPagination: typeof import('./src/components/utils/ZPagination.vue')['default']
   const ZPrimaryDeviceGate: typeof import('./src/components/notification/ZPrimaryDeviceGate.vue')['default']
   const ZSceneRunDialog: typeof import('./src/components/server/ZSceneRunDialog.vue')['default']
@@ -214,5 +219,6 @@ declare global {
   const ZUserPosition: typeof import('./src/components/tags/ZUserPosition.vue')['default']
   const ZUserQuotaDialog: typeof import('./src/components/manage/ZUserQuotaDialog.vue')['default']
   const ZUserTimeJudge: typeof import('./src/components/activity/ZUserTimeJudge.vue')['default']
+  const ZVideoPlayer: typeof import('./src/components/ZVideoPlayer.vue')['default']
   const Zvp5IntroVideo: typeof import('./src/components/Zvp5IntroVideo.vue')['default']
 }

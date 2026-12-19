@@ -17,7 +17,7 @@ import {
   Brain
 } from '@icon-park/vue-next'
 import { useI18n } from 'vue-i18n'
-import ZMarkdown from './ZMarkdown.vue'
+import ZNotificationContent from '@/components/notification/ZNotificationContent.vue'
 import ZMarkdownAiDialog from './ZMarkdownAiDialog.vue'
 
 const props = defineProps<{
@@ -337,7 +337,7 @@ const actions = [
           class="markdown-editor__pane markdown-editor__preview"
           :class="{ 'is-active': mode === 'preview' }"
         >
-          <ZMarkdown :source="currentValue" class="h-full w-full" />
+          <ZNotificationContent :source="currentValue" class="h-full w-full" />
         </div>
       </div>
     </div>

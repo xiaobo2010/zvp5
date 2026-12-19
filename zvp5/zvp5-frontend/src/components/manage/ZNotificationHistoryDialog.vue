@@ -9,7 +9,7 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { ElTag } from 'element-plus/es/components/tag/index.mjs'
 import dayjs from '@/plugins/dayjs'
-import { ZMarkdown } from '@/components/markdown'
+import ZNotificationContent from '@/components/notification/ZNotificationContent.vue'
 import { diffLines, diffViewRows, hasChanges, type DiffViewRow } from '@/utils/textDiff'
 import {
   httpStatusOf,
@@ -327,7 +327,7 @@ watch(
               </template>
             </div>
           </template>
-          <ZMarkdown v-else :source="selected.content" />
+          <ZNotificationContent v-else :key="selected.version" :source="selected.content" />
         </section>
       </div>
     </div>

@@ -22,7 +22,7 @@ import {
   primaryDeviceCardState,
   primaryDeviceErrorMessage
 } from '@/components/notification/primaryDeviceLogic'
-import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
+import ZNotificationContent from '@/components/notification/ZNotificationContent.vue'
 import ZUserAvatar from '@/components/user/ZUserAvatar.vue'
 import { formatDateTime } from '@/utils/dateTime'
 import { normalizeRenderMode, readRenderMode, setRenderMode } from '@/utils/renderMode'
@@ -548,7 +548,7 @@ onMounted(async () => {
               </svg>
             </button>
             <div v-if="openNoticeId === notice.id" class="profile-notice-body">
-              <ZMarkdown :source="notice.content" />
+              <ZNotificationContent :source="notice.content" />
             </div>
           </li>
         </ul>

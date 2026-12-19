@@ -828,6 +828,7 @@ onMounted(() => {
             :style="submitting ? 'pointer-events: none; opacity: 0.6;' : ''"
           >
             <ZMarkdownEditor
+              :key="`${mode}-${editingId || 'new'}`"
               v-model="form.content"
               :maxlength="CONTENT_MAX"
               :show-count="false"

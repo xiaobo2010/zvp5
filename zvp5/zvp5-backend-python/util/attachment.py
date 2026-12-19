@@ -42,7 +42,9 @@ JPEG_QUALITY = 85
 
 # ``agent`` = 管理员 ZVAgent 对话里上传的图片。它不绑定业务实体，也不进入义工
 # 附件列表；读取权限见 :func:`can_read_attachment`（默认对学生会隐藏）。
-ALLOWED_PURPOSES = {"volunteer_order", "agent"}  # v1 whitelist (design §3.1 / P3-1)
+# ``notification`` = 站内通知里嵌入的媒体（如宣传片），所有登录用户可读，
+# 通过带有效期的签名直链播放。
+ALLOWED_PURPOSES = {"volunteer_order", "agent", "notification"}  # v1 whitelist (design §3.1 / P3-1)
 
 # Decompression-bomb hard ceiling: real pixel limit enforced by Pillow.
 Image.MAX_IMAGE_PIXELS = 64_000_000
@@ -70,7 +72,20 @@ _image_semaphore = asyncio.Semaphore(image_concurrency())
 
 _ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP"}
 _MIME_BY_FORMAT = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
-_EXT_BY_MIME = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+_EXT_BY_MIME = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+}
+
+# MP4/MOV 容器都用 ISO BMFF 的 ``ftyp`` 头；只接受常见视频 brand，
+# 把 HEIC/AVIF 这类同容器图片挡在视频分支之外。
+_MP4_VIDEO_BRANDS = frozenset({
+    b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6",
+    b"mp41", b"mp42", b"avc1", b"M4V ", b"dash", b"msdh", b"msix",
+})
 
 # ---------------------------------------------------------------------------
 # Typed errors (router maps these to 413/415/422/429)
@@ -230,19 +245,19 @@ async def read_capped(upload, max_bytes: int = MAX_BYTES) -> bytes:
 
 
 @dataclass
-class ProcessedImage:
+class ProcessedMedia:
     content: bytes
     mime: str
-    width: int
-    height: int
+    width: int | None
+    height: int | None
     size: int
     sha256: str
-    thumb: bytes
-    thumb_mime: str
-    thumb_width: int
-    thumb_height: int
-    thumb_size: int
-    thumb_sha256: str
+    thumb: bytes | None = None
+    thumb_mime: str | None = None
+    thumb_width: int | None = None
+    thumb_height: int | None = None
+    thumb_size: int | None = None
+    thumb_sha256: str | None = None
 
 
 def _resize_longest_side(image: Image.Image, longest: int) -> Image.Image:
@@ -259,7 +274,7 @@ def _jpeg_bytes(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
-def _process_image_sync(raw: bytes) -> ProcessedImage:
+def _process_image_sync(raw: bytes) -> ProcessedMedia:
     """Blocking Pillow work; always invoked through a worker thread."""
     if not raw:
         raise InvalidImage("Empty file")
@@ -299,7 +314,7 @@ def _process_image_sync(raw: bytes) -> ProcessedImage:
         except Image.DecompressionBombError:
             raise PayloadTooLarge("Image dimensions exceed the safe limit")
 
-    return ProcessedImage(
+    return ProcessedMedia(
         content=content,
         mime="image/jpeg",
         width=width,
@@ -315,8 +330,34 @@ def _process_image_sync(raw: bytes) -> ProcessedImage:
     )
 
 
-async def process_upload(raw: bytes) -> ProcessedImage:
+def sniff_video_mime(raw: bytes) -> str | None:
+    """按魔数识别受支持的视频容器；图片字节返回 ``None`` 交给 Pillow。"""
+    if len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in _MP4_VIDEO_BRANDS:
+        return "video/mp4"
+    if len(raw) >= 4 and raw[:4] == b"\x1a\x45\xdf\xa3" and b"webm" in raw[:64].lower():
+        return "video/webm"
+    return None
+
+
+def _process_video(raw: bytes, mime: str) -> ProcessedMedia:
+    """视频原样入库（不做重编码，也不生成缩略图）。"""
+    if not raw:
+        raise UnsupportedMedia("Empty video file")
+    return ProcessedMedia(
+        content=raw,
+        mime=mime,
+        width=None,
+        height=None,
+        size=len(raw),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+
+
+async def process_upload(raw: bytes) -> ProcessedMedia:
     """Run the normalization pipeline off-loop behind the concurrency cap."""
+    video_mime = sniff_video_mime(raw)
+    if video_mime:
+        return _process_video(raw, video_mime)
     async with _image_semaphore:
         return await anyio.to_thread.run_sync(_process_image_sync, raw)
 
@@ -416,9 +457,13 @@ async def can_read_attachment(user: dict, row: dict, class_id: str | None) -> bo
         return True
 
     per = user.get("per") or []
+    purpose = str(row.get("purpose") or "")
+    # 通知内嵌媒体是发给全站的公告素材，任何已登录用户都可读（播放仍走签名直链）。
+    if purpose == "notification":
+        return True
     # ``agent`` 用途的图片默认只对管理员可见：学生会（department）即使有管理附件
     # 的权限也看不到别人对话里上传的图片。管理员始终可见（便于共同排障）。
-    if str(row.get("purpose") or "") == "agent":
+    if purpose == "agent":
         return "admin" in per
     if "admin" in per or "department" in per:
         return True
