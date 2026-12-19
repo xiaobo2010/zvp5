@@ -69,6 +69,10 @@ export function validateOptionalContentApiBase(value: string | undefined): strin
     : undefined
 }
 
+export function validateOptionalSshWsBase(value: string | undefined): string | undefined {
+  return (value || '').trim() ? validateAbsoluteApiBase(value, 'VITE_SSH_WS_BASE') : undefined
+}
+
 function validateHttpsOrRootBase(value: string | undefined, envName: string): string {
   const raw = (value || '').trim()
   if (!raw || raw === '/') return '/'

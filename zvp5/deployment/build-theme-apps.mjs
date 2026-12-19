@@ -15,6 +15,7 @@
  *   VITE_API_BASE          必需，正式 API 基址，会写进子应用 index.html 的 meta
  *   VITE_API_RACE_BASE     可选，未设置或不是绝对 HTTPS URL 时不透传（同源由主题自行推导）
  *   VITE_API_CONTENT_BASE  可选，未设置或不是绝对 HTTPS URL 时不透传（同源由主题自行推导）
+ *   VITE_SSH_WS_BASE       可选，Web SSH 独立 WebSocket 基址，绝对 HTTPS URL 时透传
  *
  * 用法：
  *   node zvp5/deployment/build-theme-apps.mjs              # 完整构建

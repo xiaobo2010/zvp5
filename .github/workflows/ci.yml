@@ -252,6 +252,7 @@ jobs:
     env:
       VITE_API_BASE: ${{ vars.PROD_API_BASE }}
       VITE_API_RACE_BASE: ${{ vars.PROD_API_RACE_BASE }}
+      VITE_SSH_WS_BASE: ${{ vars.PROD_SSH_WS_BASE }}
       VITE_STATIC_BASE: ${{ vars.PROD_STATIC_BASE }}
       VITE_PAGE_BASE: ${{ vars.PROD_FRONTEND_HEALTH_URL }}
       PROD_FRONTEND_HEALTH_URL: ${{ vars.PROD_FRONTEND_HEALTH_URL }}
@@ -317,6 +318,7 @@ jobs:
           set -euo pipefail
           : "${VITE_API_BASE:?VITE_API_BASE is required}"
           : "${VITE_API_RACE_BASE:?VITE_API_RACE_BASE is required}"
+          : "${VITE_SSH_WS_BASE:?VITE_SSH_WS_BASE is required}"
           : "${VITE_STATIC_BASE:?VITE_STATIC_BASE is required}"
           : "${VITE_PAGE_BASE:?VITE_PAGE_BASE is required}"
           : "${PROD_FRONTEND_HEALTH_URL:?PROD_FRONTEND_HEALTH_URL is required}"
@@ -335,6 +337,11 @@ jobs:
               race.protocol !== "https:" || !race.hostname || race.username || race.password ||
               race.search || race.hash || race.pathname.replace(/\/+$/, "") !== "/api"
             ) throw new Error("VITE_API_RACE_BASE must be an HTTPS URL ending in /api")
+            const sshWs = new URL(process.env.VITE_SSH_WS_BASE || "")
+            if (
+              sshWs.protocol !== "https:" || !sshWs.hostname || sshWs.username || sshWs.password ||
+              sshWs.search || sshWs.hash || sshWs.pathname.replace(/\/+$/, "") !== "/api"
+            ) throw new Error("VITE_SSH_WS_BASE must be an HTTPS URL ending in /api")
             const staticBase = process.env.VITE_STATIC_BASE || ""
             if (staticBase !== "/") {
               const url = new URL(staticBase)
@@ -383,6 +390,7 @@ jobs:
           set -euo pipefail
           pnpm run build
           grep -R -F "$VITE_API_RACE_BASE" dist/assets >/dev/null
+          grep -R -F "$VITE_SSH_WS_BASE" dist/assets >/dev/null
           node "$GITHUB_WORKSPACE/.github/scripts/verify-static-base.cjs" dist "$VITE_STATIC_BASE" "$VITE_PAGE_BASE"
           race_origin="$(node -e 'process.stdout.write(new URL(process.argv[1]).origin)' "$VITE_API_RACE_BASE")"
           grep -F "$race_origin" dist/index.html >/dev/null

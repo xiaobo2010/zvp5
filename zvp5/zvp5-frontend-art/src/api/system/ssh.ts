@@ -100,8 +100,9 @@ export function buildSshWsUrlFor(
   return url.toString()
 }
 
-// SSH 由 API 服务器的网关后端发起,WS 必须打 API host;
-// 页面/content host 只负责文件管理。
+// SSH 由 API 服务器的网关后端发起;WS 默认打 API host,
+// VITE_SSH_WS_BASE 可指向独立直连 WS 域;页面/content host 只负责文件管理。
 export function buildSshWsUrl(ticket: string): string {
-  return buildSshWsUrlFor(baseURL || '/api', ticket)
+  const sshWsBase = (import.meta.env.VITE_SSH_WS_BASE || '').trim()
+  return buildSshWsUrlFor(sshWsBase || baseURL || '/api', ticket)
 }

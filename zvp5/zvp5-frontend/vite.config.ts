@@ -21,6 +21,7 @@ import { crossOriginPwaAssets } from './scripts/vite-plugin-cross-origin-pwa-ass
 import {
   validateOptionalContentApiBase,
   validateOptionalProductionRaceApiBase,
+  validateOptionalSshWsBase,
   validatePageBase,
   validateProductionApiBase,
   validateStaticBase
@@ -145,6 +146,11 @@ function optionalContentApiBase(mode: string): string | undefined {
   return validateOptionalContentApiBase(
     process.env.VITE_API_CONTENT_BASE || fileEnv.VITE_API_CONTENT_BASE
   )
+}
+
+function optionalSshWsBase(mode: string): string | undefined {
+  const fileEnv = loadEnv(mode, process.cwd(), 'VITE_')
+  return validateOptionalSshWsBase(process.env.VITE_SSH_WS_BASE || fileEnv.VITE_SSH_WS_BASE)
 }
 
 const startupEnv = loadEnv(
@@ -449,6 +455,7 @@ export default defineConfig(({ command, mode }) => {
     requireProductionApiBase(mode)
     optionalProductionRaceApiBase(mode)
     optionalContentApiBase(mode)
+    optionalSshWsBase(mode)
   }
   return viteBaseConfig
 })

@@ -75,6 +75,7 @@ Environment Variables:
 |---|---|
 | `PROD_API_BASE` | Canonical same-origin `/api`, or an absolute HTTPS API base ending in `/api` for a split-origin rollback |
 | `PROD_API_RACE_BASE` | Race API base ending in `/api`; required by the current production build |
+| `PROD_SSH_WS_BASE` | Dedicated Web SSH WebSocket API base ending in `/api`; required by the production build (for example `https://zvpws.xiaobopisces.top/api`) |
 | `PROD_STATIC_BASE` | High-bandwidth static asset origin ending in `/`; required, no fallback — an unset variable fails the preflight instead of silently building against a stale origin |
 | `PROD_FRONTEND_HEALTH_URL` | Public frontend root URL |
 

@@ -3,6 +3,7 @@ import {
   resolveContentApiBase,
   validateOptionalContentApiBase,
   validateOptionalProductionRaceApiBase,
+  validateOptionalSshWsBase,
   validatePageBase,
   validateProductionApiBase,
   validateStaticBase
@@ -69,6 +70,26 @@ it('accepts an absolute content API base', () => {
 it('rejects a content API base without the /api path', () => {
   expect(() => validateOptionalContentApiBase('https://content.example.test')).toThrow(
     'VITE_API_CONTENT_BASE must be an absolute HTTPS URL ending in /api'
+  )
+})
+
+it('treats a missing optional SSH websocket base as disabled', () => {
+  expect(validateOptionalSshWsBase('')).toBeUndefined()
+  expect(validateOptionalSshWsBase(undefined)).toBeUndefined()
+})
+
+it('accepts an absolute SSH websocket base', () => {
+  expect(validateOptionalSshWsBase('https://ws.example.test/api')).toBe(
+    'https://ws.example.test/api'
+  )
+})
+
+it('rejects an invalid SSH websocket base', () => {
+  expect(() => validateOptionalSshWsBase('https://ws.example.test')).toThrow(
+    'VITE_SSH_WS_BASE must be an absolute HTTPS URL ending in /api'
+  )
+  expect(() => validateOptionalSshWsBase('http://ws.example.test/api')).toThrow(
+    'VITE_SSH_WS_BASE must be an absolute HTTPS URL ending in /api'
   )
 })
 
