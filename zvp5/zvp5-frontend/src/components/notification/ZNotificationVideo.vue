@@ -6,10 +6,15 @@ import { getXuehaiId } from '@/plugins/ua'
 
 const props = withDefaults(
   defineProps<{
-    oid: string
+    oid?: string
+    src?: string
+    poster?: string
     title?: string
   }>(),
   {
+    oid: '',
+    src: '',
+    poster: undefined,
     title: ''
   }
 )
@@ -22,6 +27,19 @@ let requestSeq = 0
 
 async function load() {
   const seq = ++requestSeq
+  if (props.src) {
+    loading.value = false
+    failed.value = false
+    url.value = ''
+    return
+  }
+  const oid = props.oid
+  if (!oid) {
+    loading.value = false
+    failed.value = false
+    url.value = ''
+    return
+  }
   loading.value = true
   failed.value = false
   url.value = ''
@@ -33,7 +51,7 @@ async function load() {
       await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
     }
     const { signLink } = await import('@/api/attachment/manage')
-    const link = await signLink(props.oid)
+    const link = await signLink(oid)
     if (seq !== requestSeq) {
       return
     }
@@ -50,7 +68,7 @@ async function load() {
 }
 
 watch(
-  () => props.oid,
+  [() => props.oid, () => props.src],
   () => {
     void load()
   },
@@ -64,7 +82,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="z-notification-video">
-    <div v-if="loading" class="z-notification-video__state" role="status">
+    <ZVideoPlayer
+      v-if="props.src"
+      :src="props.src"
+      :poster="props.poster"
+      :title="props.title"
+      @retry="load"
+    />
+    <div v-else-if="loading" class="z-notification-video__state" role="status">
       {{ t('notificationCenter.videoLoading') }}
     </div>
     <ZVideoPlayer

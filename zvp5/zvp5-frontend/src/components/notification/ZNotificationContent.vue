@@ -16,7 +16,13 @@ const parts = computed(() => splitVideoEmbeds(props.source))
   <div class="z-notification-content">
     <template v-for="(part, index) in parts" :key="index">
       <ZMarkdown v-if="part.type === 'markdown'" :source="part.source" immediate />
-      <ZNotificationVideo v-else :oid="part.oid" :title="part.alt" />
+      <ZNotificationVideo
+        v-else
+        :oid="part.oid"
+        :src="part.src"
+        :poster="part.poster"
+        :title="part.alt"
+      />
     </template>
   </div>
 </template>

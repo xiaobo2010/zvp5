@@ -20,12 +20,23 @@ function safeUrl(value: string): string {
   return ''
 }
 
+const DIRECT_VIDEO_RE =
+  /!\[([^\]]*)\]\(\s*(?:zvp5-intro\.mp4|\.\/zvp5-intro\.mp4|\/media\/zvp5-intro\.mp4|media\/zvp5-intro\.mp4|\.\/media\/zvp5-intro\.mp4)\s*\)/gi
+
 function inline(value: string): string {
   let text = escapeHtml(value)
   const code: string[] = []
   text = text.replace(/`([^`]+)`/g, (_match, content: string) => {
     code.push(`<code>${content}</code>`)
     return `\u0000CODE${code.length - 1}\u0000`
+  })
+
+  const videos: string[] = []
+  text = text.replace(DIRECT_VIDEO_RE, (_match, alt: string) => {
+    videos.push(
+      `<video controls playsinline preload="metadata" src="/media/zvp5-intro.mp4" poster="/media/zvp5-intro-poster.jpg" aria-label="${alt}" class="markdown-video"></video>`
+    )
+    return `\u0000VIDEO${videos.length - 1}\u0000`
   })
 
   text = text
@@ -41,6 +52,7 @@ function inline(value: string): string {
     return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
   })
 
+  text = text.replace(/\u0000VIDEO(\d+)\u0000/g, (_match, index: string) => videos[Number(index)] ?? '')
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, index: string) => code[Number(index)] ?? '')
   return text
 }

@@ -39,6 +39,35 @@ md.renderer.rules.td_open = (tokens, idx) => {
   return `<td${align ? ` align="${align}"` : ''}>`
 }
 
+const DIRECT_INTRO_VIDEO_TARGETS = new Set([
+  'zvp5-intro.mp4',
+  './zvp5-intro.mp4',
+  '/media/zvp5-intro.mp4',
+  'media/zvp5-intro.mp4',
+  './media/zvp5-intro.mp4'
+])
+
+function isDirectIntroVideo(src: string | number): boolean {
+  if (typeof src !== 'string') return false
+  return DIRECT_INTRO_VIDEO_TARGETS.has(src.trim().toLowerCase())
+}
+
+const defaultImageRenderer = md.renderer.rules.image
+
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  if (token && isDirectIntroVideo(token.attrGet('src') ?? '')) {
+    // DOMPurify 回写 innerHTML 时不会转义属性里的 `<`/`>`，先去掉再转义，避免 alt 被误读为标签。
+    const alt = self.renderInlineAsText(token.children ?? [], options, env).replace(/[<>]/g, '')
+    const label = md.utils.escapeHtml(alt)
+    return `<video controls playsinline preload="metadata" src="/media/zvp5-intro.mp4" poster="/media/zvp5-intro-poster.jpg" aria-label="${label}"></video>`
+  }
+  if (defaultImageRenderer) {
+    return defaultImageRenderer(tokens, idx, options, env, self)
+  }
+  return self.renderToken(tokens, idx, options)
+}
+
 const ALLOWED_TAGS = [
   'p',
   'br',
@@ -63,6 +92,7 @@ const ALLOWED_TAGS = [
   'a',
   'hr',
   'img',
+  'video',
   // 表格：AI 回复里的对比表很常见，缺了这些标签整张表会被削平成一串段落
   'table',
   'thead',
@@ -73,7 +103,20 @@ const ALLOWED_TAGS = [
   'td'
 ]
 
-const ALLOWED_ATTR = ['href', 'title', 'target', 'rel', 'src', 'alt', 'align']
+const ALLOWED_ATTR = [
+  'href',
+  'title',
+  'target',
+  'rel',
+  'src',
+  'alt',
+  'align',
+  'controls',
+  'playsinline',
+  'preload',
+  'poster',
+  'aria-label'
+]
 
 const purifyConfig: Config = {
   ALLOWED_TAGS,
