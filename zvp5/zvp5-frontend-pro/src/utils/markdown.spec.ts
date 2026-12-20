@@ -32,3 +32,56 @@ describe('Pro markdown 链接安全', () => {
     expect(renderMarkdown('<img src=x onerror=alert(1)>')).not.toContain('<img')
   })
 })
+
+describe('Pro markdown 直接视频引用', () => {
+  it('白名单宣传片渲染为 video', () => {
+    const html = renderMarkdown('![ZVP5 宣传片](/media/zvp5-intro.mp4)')
+
+    expect(html).toContain('<video')
+    expect(html).toContain('class="markdown-video"')
+    expect(html).toContain('controls')
+    expect(html).toContain('playsinline')
+    expect(html).toContain('preload="metadata"')
+    expect(html).toContain('src="/media/zvp5-intro.mp4"')
+    expect(html).toContain('poster="/media/zvp5-intro-poster.jpg"')
+    expect(html).toContain('aria-label="ZVP5 宣传片"')
+  })
+
+  it('接受纯文件名、media/、大小写与 ./', () => {
+    const targets = [
+      'zvp5-intro.mp4',
+      'media/zvp5-intro.mp4',
+      './zvp5-intro.mp4',
+      './media/zvp5-intro.mp4',
+      '/MEDIA/ZVP5-INTRO.MP4'
+    ]
+    for (const target of targets) {
+      const html = renderMarkdown(`![宣传片](${target})`)
+      expect(html).toContain('<video')
+      expect(html).toContain('src="/media/zvp5-intro.mp4"')
+    }
+  })
+
+  it('拒绝外部视频、路径穿越与其它文件名', () => {
+    const targets = [
+      'https://evil.com/zvp5-intro.mp4',
+      '//evil.com/zvp5-intro.mp4',
+      '../media/zvp5-intro.mp4',
+      './/media/zvp5-intro.mp4',
+      '/media/other.mp4',
+      'zvp5-intro.mp4?x=1'
+    ]
+    for (const target of targets) {
+      const html = renderMarkdown(`![x](${target})`)
+      expect(html).not.toContain('<video')
+    }
+  })
+
+  it('alt 被安全转义且不产生额外标签', () => {
+    const html = renderMarkdown('![<script>alert(1)</script>](zvp5-intro.mp4)')
+
+    expect(html).toContain('<video')
+    expect(html).not.toContain('<script')
+    expect(html).toContain('&lt;script&gt;')
+  })
+})

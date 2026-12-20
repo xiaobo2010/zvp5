@@ -226,6 +226,16 @@ function onClick(event: MouseEvent) {
   max-width: 100%;
 }
 
+.z-markdown :deep(video) {
+  display: block;
+  width: 100%;
+  max-width: 720px;
+  max-height: 70vh;
+  margin: 0 0 0.5em;
+  border-radius: var(--yg-radius-md);
+  background: var(--yg-gray-950);
+}
+
 /* 截断提示：跟在正文末尾，弱化但看得见。 */
 .z-markdown :deep(.z-markdown__truncated) {
   display: inline-block;

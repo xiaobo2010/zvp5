@@ -300,6 +300,8 @@ export const viteBaseConfig = {
           'theme-switcher.js',
           'theme-switcher.css',
           'themes.json',
+          // 宣传片等 public/media 资源体积较大，按需在线拉取，不进首装预缓存。
+          'media/**',
           '**/*-legacy-*.js',
           '**/monaco-*.js',
           '**/monaco-*.css',

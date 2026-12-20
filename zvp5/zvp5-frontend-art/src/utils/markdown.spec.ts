@@ -69,3 +69,74 @@ describe('markdown 渲染', () => {
     expect(renderMarkdownInline(undefined)).toBe('')
   })
 })
+
+describe('markdown 直接视频引用', () => {
+  it('白名单宣传片渲染为 video 并保留安全属性', () => {
+    const html = renderMarkdown('![ZVP5 宣传片](/media/zvp5-intro.mp4)')
+
+    expect(html).toContain('<video')
+    expect(html).toContain('controls')
+    expect(html).toContain('playsinline')
+    expect(html).toContain('preload="metadata"')
+    expect(html).toContain('src="/media/zvp5-intro.mp4"')
+    expect(html).toContain('poster="/media/zvp5-intro-poster.jpg"')
+    expect(html).toContain('aria-label="ZVP5 宣传片"')
+  })
+
+  it('接受纯文件名、media/、大小写与 ./', () => {
+    const targets = [
+      'zvp5-intro.mp4',
+      'media/zvp5-intro.mp4',
+      './zvp5-intro.mp4',
+      './media/zvp5-intro.mp4',
+      '/MEDIA/ZVP5-INTRO.MP4'
+    ]
+    for (const target of targets) {
+      const html = renderMarkdown(`![宣传片](${target})`)
+      expect(html).toContain('<video')
+      expect(html).toContain('src="/media/zvp5-intro.mp4"')
+    }
+  })
+
+  it('行内渲染同样支持直接视频', () => {
+    const html = renderMarkdownInline('前 ![宣传片](zvp5-intro.mp4) 后')
+
+    expect(html).toContain('<video')
+    expect(html).toContain('src="/media/zvp5-intro.mp4"')
+    expect(html).toContain('aria-label="宣传片"')
+  })
+
+  it('拒绝外部视频、路径穿越与其它文件名', () => {
+    const targets = [
+      'https://evil.com/zvp5-intro.mp4',
+      '//evil.com/zvp5-intro.mp4',
+      '../media/zvp5-intro.mp4',
+      './/media/zvp5-intro.mp4',
+      '/media/other.mp4',
+      'zvp5-intro.mp4?x=1'
+    ]
+    for (const target of targets) {
+      const html = renderMarkdown(`![x](${target})`)
+      expect(html).not.toContain('<video')
+    }
+  })
+
+  it('alt 内容安全处理且不产生额外标签', () => {
+    const html = renderMarkdown('![<script>alert(1)</script>](zvp5-intro.mp4)')
+
+    expect(html).toContain('<video')
+    expect(html).not.toContain('<script')
+    expect(html).toContain('aria-label="scriptalert(1)/script"')
+
+    const quoted = renderMarkdown('![a" onerror="alert(1)](zvp5-intro.mp4)')
+    expect(quoted).not.toContain(' onerror="')
+    expect(quoted).toContain('&quot;')
+  })
+
+  it('其它图片保持原样', () => {
+    const html = renderMarkdown('![图](https://example.com/a.png)')
+
+    expect(html).toContain('<img')
+    expect(html).not.toContain('<video')
+  })
+})

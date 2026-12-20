@@ -498,7 +498,7 @@ export const zhCN = {
       titlePlaceholder: '例如：关于本周义工活动调整的通知',
       contentLabel: '正文',
       contentPlaceholder: '输入通知正文，支持 Markdown 格式。',
-      contentHint: '支持 Markdown；正文最长 4000 字且按 UTF-8 编码不超过 4000 字节（中文约 3 字节/字）。嵌入视频请用 ![描述](attachment://附件oid)。',
+      contentHint: '支持 Markdown；正文最长 4000 字且按 UTF-8 编码不超过 4000 字节（中文约 3 字节/字）。嵌入视频请用 ![描述](attachment://附件oid)，或直接引用宣传片 ![描述](/media/zvp5-intro.mp4)。',
       charCount: '{current} / {max} 字',
       byteCount: '{bytes} / {max} 字节',
       createHint: '发送人由服务器按当前登录账号记录，提交前会再次确认。',
