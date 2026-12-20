@@ -334,6 +334,7 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
       v-if="drawerOpen"
       class="site-nav__overlay"
       aria-hidden="true"
+      @click="closeDrawer"
     />
   </Transition>
 
@@ -474,6 +475,8 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
 <style scoped>
 /* Glass handle on left edge */
 .site-nav__handle {
+  /* 独立命名，切页时随 Pro 外壳静态保留，避免被 pro-page 整屏快照盖住。 */
+  view-transition-name: pro-nav-handle;
   --handle-time: 200ms;
   position: fixed;
   left: 0;
@@ -569,6 +572,8 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
 
 /* Drawer overlay */
 .site-nav__overlay {
+  /* 独立命名，切页时保持静态层级，避免被 pro-page 整屏快照盖住。 */
+  view-transition-name: pro-nav-overlay;
   position: fixed;
   inset: 0;
   z-index: 998;
@@ -577,6 +582,8 @@ async function handleNavClick(event: MouseEvent, path: string, navigate: (event:
 
 /* Hidden left drawer */
 .site-nav__drawer {
+  /* 独立命名，切页时保持静态层级，避免被 pro-page 整屏快照盖住。 */
+  view-transition-name: pro-nav-drawer;
   position: fixed;
   left: 0;
   top: 0;

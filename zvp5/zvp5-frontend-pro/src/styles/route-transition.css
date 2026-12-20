@@ -12,13 +12,44 @@
   mix-blend-mode: normal;
 }
 
+/* View Transition 伪元素树位于顶层；若不给命名组显式层级，默认绘制顺序下
+   pro-page 的整屏快照会在切页期间暂时盖住固定定位的导航层。这里固定层叠：
+   root 静态底层 (0)、页面 (1)、遮罩 (2)、抽屉 (3)、把手 (4)。
+   导航三组同时禁用旧/新快照动画，使其保持静态而不随页面左滑淡入淡出。 */
 ::view-transition-group(root) {
+  z-index: 0;
   animation: none;
 }
 
 ::view-transition-group(pro-page) {
+  z-index: 1;
   animation: none;
   overflow: clip;
+}
+
+::view-transition-group(pro-nav-overlay) {
+  z-index: 2;
+  animation: none;
+}
+
+::view-transition-group(pro-nav-drawer) {
+  z-index: 3;
+  animation: none;
+}
+
+::view-transition-group(pro-nav-handle) {
+  z-index: 4;
+  animation: none;
+}
+
+::view-transition-old(pro-nav-overlay),
+::view-transition-new(pro-nav-overlay),
+::view-transition-old(pro-nav-drawer),
+::view-transition-new(pro-nav-drawer),
+::view-transition-old(pro-nav-handle),
+::view-transition-new(pro-nav-handle) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 ::view-transition-old(pro-page),
