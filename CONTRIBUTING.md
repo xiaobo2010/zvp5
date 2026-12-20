@@ -122,5 +122,5 @@ OCI 区域、权威 NS 等基础设施标识被写回文档。
 
 ## 九、许可
 
-代码以 MIT 发布（见 [`LICENSE`](LICENSE)）。本仓库派生自上游 `zvms` 项目，
-来源与署名见 [`NOTICE`](NOTICE)。
+代码以 MITNC-1.0 发布（见 [`LICENSE`](LICENSE)）。本仓库派生自上游 `zvms` 项目，
+其中上游派生部分沿用 MIT，来源与署名见 [`NOTICE`](NOTICE)。

@@ -89,7 +89,7 @@ def register_index(app: FastAPI) -> None:
                 "message": "Welcome to ZVMS API",
                 "version": await current_version(),
                 "author": "ZZDev",
-                "license": "MIT",
+                "license": "MITNC-1.0",
                 "source": "https://github.com/xiaobo2010/zvp5.git",
                 "apis": {
                     "user": "/api/v1/users",

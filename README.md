@@ -5,7 +5,7 @@
 >
 > 前端 Vue 3 + PWA，后端 FastAPI + Oracle Autonomous Database，部署用 systemd + nginx，无容器依赖。
 
-[![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-mkdocs-blue.svg)](https://xiaobo2010.github.io/zvp-docs/)
 [![code](https://img.shields.io/badge/docs-zvp5--docs-informational.svg)](zvp5/docs/README.md)
 
@@ -28,7 +28,7 @@
 - **管理员**管理用户、班级与权限组，处理违规与封禁，查看全站审计日志；
 - **系统运维**在管理台里看数据库健康度、文件、终端与配置。
 
-平台由镇海中学在真实使用中迭代而成，本仓库是它的**完整实现**（MIT 开源）。
+平台由镇海中学在真实使用中迭代而成，本仓库是它的**完整实现**（MITNC-1.0 许可，源码可用）。
 本平台的上一代为ZVMS4，由于开发人员毕业已停止迭代。
 
 ### 功能面
@@ -212,9 +212,11 @@ PR 流程，以及**脱敏红线**（本仓库公开，任何 PR 都不得引入
 
 ## 许可
 
-本仓库以 **MIT** 发布，见 [`LICENSE`](LICENSE)。派生自上游
-[`zvms/zvms4-backend-python`](https://github.com/zvms/zvms4-backend-python) 与
-[`zvms/zvms4-frontend`](https://github.com/zvms/zvms4-frontend)（前端 MIT,
-Copyright (c) 2023 zvms），来源与署名见 [`NOTICE`](NOTICE)。
+本仓库原创代码以 **MITNC-1.0**（MIT + NO CLAUDE）发布，见 [`LICENSE`](LICENSE)。
+该许可在 MIT 条款之上排除 Anthropic 及其关联方、爬虫与训练/评测流水线，属 source-available，并非 OSI 开源。
 
-> `reference/` 下的历史归档随本仓库一并以 MIT 分发，但不参与构建、不被应用导入。
+派生自上游 [`zvms/zvms4-backend-python`](https://github.com/zvms/zvms4-backend-python) 与
+[`zvms/zvms4-frontend`](https://github.com/zvms/zvms4-frontend)（前端 MIT,
+Copyright (c) 2023 zvms）的代码仍沿用上游 MIT 许可，来源与署名见 [`NOTICE`](NOTICE)。
+
+> `reference/` 下的历史归档随本仓库一并以 MITNC-1.0 分发，但不参与构建、不被应用导入。
