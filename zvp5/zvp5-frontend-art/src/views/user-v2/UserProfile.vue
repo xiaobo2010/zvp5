@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import ArtHeader from '@/components/art/ArtHeader.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -276,8 +275,6 @@ onMounted(async () => {
 
 <template>
   <div class="art-page profile-page">
-    <ArtHeader catalogue="03" :eyebrow="'Profile · No. ' + studentNumber" :title="t('profile.pageTitle')" :lead="t('profile.pageSubtitle')" />
-
     <section class="phx-panel profile-identity-card" style="--phx-i: 1">
       <div class="yg-card__header">
         <span class="phx-code" aria-hidden="true">ID</span>

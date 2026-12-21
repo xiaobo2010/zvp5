@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import ArtHeader from '@/components/art/ArtHeader.vue'
 /**
  * 站内通知收件箱。
  *
@@ -82,8 +81,6 @@ onMounted(async () => {
 
 <template>
   <div class="art-page notif-page">
-    <ArtHeader catalogue="06" :eyebrow="'Notice · ' + unreadTotal" :title="t('notificationCenter.page.title')" :lead="t('notificationCenter.page.lead')" />
-
     <section class="notif-panel" style="--phx-i: 1">
       <div class="notif-panel__head">
         <span class="notif-panel__code" aria-hidden="true">MSG</span>

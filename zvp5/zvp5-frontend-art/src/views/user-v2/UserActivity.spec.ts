@@ -4,6 +4,7 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { zhCN as activity } from '@/i18n/locales/activity'
+import { zhCN as common } from '@/i18n/locales/common'
 import UserActivity from './UserActivity.vue'
 
 const { searchActivityTitles } = vi.hoisted(() => ({ searchActivityTitles: vi.fn() }))
@@ -17,7 +18,6 @@ const user = reactive({
 vi.mock('@/stores/user', () => ({ useUserStore: () => user }))
 vi.mock('@/stores/header', () => ({ useHeaderStore: () => ({ setHeader: vi.fn() }) }))
 vi.mock('@/components', () => ({ ZActivityList: { template: '<div />' } }))
-vi.mock('@/components/art/ArtHeader.vue', () => ({ default: { template: '<header />' } }))
 vi.mock('@/components/activity/ActivityMemberSearch.vue', () => ({
   default: {
     props: ['scope', 'keyword', 'account'],
@@ -45,7 +45,7 @@ async function mountPage(path: string) {
   const i18n = createI18n({
     legacy: false,
     locale: 'zh-CN',
-    messages: { 'zh-CN': { activity, nav: { activity: '义工列表' } } }
+    messages: { 'zh-CN': { activity, common, nav: { activity: '义工列表' } } }
   })
   return { router, wrapper: mount(UserActivity, { global: { plugins: [router, i18n] } }) }
 }
@@ -60,9 +60,8 @@ afterEach(() => {
 
 it('waits for Chinese input to finish and reruns the same query when switching tabs', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  searchActivityTitles.mockResolvedValue({
-    activities: [{ id: 'reading', name: '阅读义工' }],
-    more: false
+  searchActivityTitles.mockImplementation(async function* () {
+    yield [{ id: 'reading', name: '阅读义工' }]
   })
   const { router, wrapper } = await mountPage('/activities?page=5')
   const input = wrapper.get('input')
@@ -110,14 +109,15 @@ it('discards requests from the old account and keeps legacy member searches usab
     'art-recent-activities:manager',
     JSON.stringify([{ id: 'old', name: '旧账号活动', visitedAt: 1 }])
   )
-  type TitleResult = { activities: { id: string; name: string }[]; more: boolean }
+  type TitleResult = { id: string; name: string }[]
   let resolvePending!: (result: TitleResult) => void
   const pending = new Promise<TitleResult>((resolve) => {
     resolvePending = resolve
   })
-  searchActivityTitles.mockReturnValueOnce(pending).mockResolvedValue({
-    activities: [{ id: 'new', name: '新账号活动' }],
-    more: false
+  searchActivityTitles.mockImplementationOnce(async function* () {
+    yield await pending
+  }).mockImplementation(async function* () {
+    yield [{ id: 'new', name: '新账号活动' }]
   })
   const { wrapper } = await mountPage('/activities?member=2026')
   expect(searchActivityTitles).toHaveBeenCalledWith(
@@ -134,8 +134,26 @@ it('discards requests from the old account and keeps legacy member searches usab
   expect(wrapper.find('[data-members]').exists()).toBe(false)
   expect(wrapper.findAll('.phx-tab').map((tab) => tab.text())).toEqual(['我的'])
 
-  resolvePending({ activities: [{ id: 'old', name: '旧账号活动' }], more: false })
+  resolvePending([{ id: 'old', name: '旧账号活动' }])
   await flushPromises()
   expect(wrapper.text()).not.toContain('旧账号活动')
+  wrapper.unmount()
+})
+
+it('pages through matching titles and resets when the query changes', async () => {
+  searchActivityTitles.mockImplementation(async function* () {
+    yield Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: '义工 ' + i }))
+    yield [{ id: 'last', name: '义工末项' }]
+  })
+  const { router, wrapper } = await mountPage('/activities/mine?search=义工')
+  await flushPromises()
+  expect(wrapper.findAll('.recent-entry')).toHaveLength(6)
+  await wrapper.findAll('.search-pager button')[1]!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.recent-entry').text()).toContain('义工末项')
+  await router.replace('/activities/mine?search=工')
+  await flushPromises()
+  expect(wrapper.findAll('.recent-entry')).toHaveLength(6)
+  expect(wrapper.get('.search-pager').text()).toContain('第 1 页')
   wrapper.unmount()
 })

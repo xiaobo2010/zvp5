@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import ZActivityMode from '@/components/tags/ZActivityMode.vue'
@@ -7,8 +7,9 @@ import api from '@/api'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import { useUserStore } from '@/stores/user'
 import { hasRegisterRole } from '@/views/activity/registerAccess'
+import SearchPager from './SearchPager.vue'
+import { useSearchPages } from './useSearchPages'
 import {
-  registrationLimit,
   searchMemberRegistrations,
   type ActivitySearchScope,
   type MemberRegistration
@@ -17,11 +18,8 @@ import {
 const props = defineProps<{ account: string; keyword: string; scope: ActivitySearchScope }>()
 const user = useUserStore()
 const { t } = useI18n()
-const rows = ref<MemberRegistration[]>([])
-const morePeople = ref(false)
-const results = computed(() => rows.value.slice(0, registrationLimit))
-const busy = ref(false)
-const error = ref('')
+const { rows, results, page, hasNext, busy, error, goTo, reset } =
+  useSearchPages<MemberRegistration>(12)
 const retry = ref(0)
 const editing = ref('')
 const duration = ref('')
@@ -40,33 +38,23 @@ function canManageRecords() {
 
 watch(
   [() => props.keyword, () => props.scope, () => props.account, retry],
-  async ([keyword, scope], _, onCleanup) => {
+  ([keyword, scope], _, onCleanup) => {
     const current = new AbortController()
     request = current
     onCleanup(() => current.abort())
-    rows.value = []
-    morePeople.value = false
-    error.value = ''
-    editing.value = ''
-    rowError.value = undefined
-    busy.value = false
-    if (!canManageRecords()) return
-
-    busy.value = true
-    try {
-      const response = await searchMemberRegistrations(scope, keyword, current.signal)
-      if (current.signal.aborted) return
-      rows.value = response.rows
-      morePeople.value = response.morePeople
-    } catch (reason) {
-      if (!current.signal.aborted)
-        error.value = resolveErrorMessage(reason, 'activity.search.failed')
-    } finally {
-      if (!current.signal.aborted) busy.value = false
-    }
+    cancelEdit()
+    reset(
+      canManageRecords() ? searchMemberRegistrations(scope, keyword, current.signal) : undefined,
+      current.signal
+    )
   },
   { immediate: true }
 )
+
+function changePage(target: number) {
+  cancelEdit()
+  void goTo(target)
+}
 
 function startEdit(member: MemberRegistration['member']) {
   editing.value = member._id
@@ -92,8 +80,10 @@ async function changeDuration({ activity, member }: MemberRegistration) {
     await api.activity.duration.modify(member._id, activity.id, value, member.mode, {
       silent: true
     })
-    const row = rows.value.find((row) => row.member._id === member._id)
-    if (row && user._id === props.account) row.member = { ...row.member, duration: value }
+    if (current.signal.aborted) return
+    rows.value = rows.value.map((row) =>
+      row.member._id === member._id ? { ...row, member: { ...row.member, duration: value } } : row
+    )
     if (editing.value === member._id) cancelEdit()
   } catch (reason) {
     if (!current.signal.aborted)
@@ -122,8 +112,19 @@ async function remove({ activity, member }: MemberRegistration) {
     )
     if (current.signal.aborted || !canManageRecords()) return
     await api.activity.member.remove(id, activity.id, props.account)
-    rows.value = rows.value.filter(({ member }) => member._id !== id)
-    if (editing.value === id) cancelEdit()
+    if (current.signal.aborted) return
+    cancelEdit()
+    // Removing a record shifts the API offsets of subsequent pages.
+    if (hasNext.value) {
+      reset(
+        searchMemberRegistrations(props.scope, props.keyword, current.signal),
+        current.signal,
+        page.value
+      )
+    } else {
+      rows.value = rows.value.filter(({ member }) => member._id !== id)
+      if (!results.value.length && page.value > 1) await goTo(page.value - 1)
+    }
   } catch (reason) {
     if (!current.signal.aborted && reason !== 'cancel' && reason !== 'close') {
       rowError.value = { id, message: resolveErrorMessage(reason) }
@@ -137,15 +138,15 @@ async function remove({ activity, member }: MemberRegistration) {
 <template>
   <section class="yg-card member-search" aria-labelledby="member-results-heading">
     <h2 id="member-results-heading">{{ t('activity.search.members') }}</h2>
-    <p v-if="busy" role="status">{{ t('activity.search.loading') }}</p>
+    <p v-if="busy && !results.length" role="status">{{ t('activity.search.loading') }}</p>
     <div v-else-if="error" role="alert">
       {{ error }}
       <button type="button" class="yg-btn yg-btn--ghost" @click="retry++">
         {{ t('activity.view.retry') }}
       </button>
     </div>
-    <p v-else-if="!results.length && !morePeople">{{ t('activity.search.noMembers') }}</p>
-    <div v-if="results.length" class="search-table">
+    <p v-else-if="!results.length">{{ t('activity.search.noMembers') }}</p>
+    <div v-else class="search-table">
       <table>
         <thead>
           <tr>
@@ -179,7 +180,7 @@ async function remove({ activity, member }: MemberRegistration) {
                 max="30"
                 step="any"
                 :aria-label="t('activity.search.durationLabel')"
-                :disabled="Boolean(saving)"
+                :disabled="busy || Boolean(saving)"
                 @keydown.enter.prevent="changeDuration({ activity, member, person })"
               />
               <span v-else class="record-number">
@@ -193,7 +194,7 @@ async function remove({ activity, member }: MemberRegistration) {
                   <button
                     type="button"
                     class="yg-btn yg-btn--primary"
-                    :disabled="Boolean(saving)"
+                    :disabled="busy || Boolean(saving)"
                     @click="changeDuration({ activity, member, person })"
                   >
                     {{ t('activity.search.save') }}
@@ -201,7 +202,7 @@ async function remove({ activity, member }: MemberRegistration) {
                   <button
                     type="button"
                     class="yg-btn yg-btn--ghost"
-                    :disabled="Boolean(saving)"
+                    :disabled="busy || Boolean(saving)"
                     @click="cancelEdit"
                   >
                     {{ t('activity.member.dialog.actions.cancel') }}
@@ -211,7 +212,7 @@ async function remove({ activity, member }: MemberRegistration) {
                   v-else
                   type="button"
                   class="yg-btn yg-btn--ghost"
-                  :disabled="Boolean(saving)"
+                  :disabled="busy || Boolean(saving)"
                   @click="startEdit(member)"
                 >
                   {{ t('activity.search.editDuration') }}
@@ -219,7 +220,7 @@ async function remove({ activity, member }: MemberRegistration) {
                 <button
                   type="button"
                   class="yg-btn yg-btn--ghost remove-button"
-                  :disabled="Boolean(saving)"
+                  :disabled="busy || Boolean(saving)"
                   @click="remove({ activity, member, person })"
                 >
                   {{ t('activity.member.dialog.actions.remove') }}
@@ -233,19 +234,22 @@ async function remove({ activity, member }: MemberRegistration) {
         </tbody>
       </table>
     </div>
-    <p v-if="rows.length > registrationLimit || morePeople" role="status">
-      {{
-        rows.length > registrationLimit
-          ? t('activity.search.refine', { count: registrationLimit })
-          : t('activity.search.refinePeople')
-      }}
-    </p>
+    <p v-if="busy && results.length" role="status">{{ t('activity.search.loading') }}</p>
+    <SearchPager
+      v-if="!error"
+      :page="page"
+      :has-next="hasNext"
+      :disabled="busy || Boolean(saving)"
+      :label="t('activity.search.members')"
+      @change="changePage"
+    />
   </section>
 </template>
 
 <style scoped>
 .member-search {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.8rem;
   padding: 1rem 1.15rem;
 }

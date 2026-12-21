@@ -1,6 +1,6 @@
 # Artwork sources
 
-The homepage gallery includes the following safe-for-school, public-domain or CC0 works, downloaded from Wikimedia Commons and resized/recompressed for the web. The UI deliberately shows no title or attribution; this file is the repository record.
+These six works have been removed from the homepage gallery. Their source and licensing records are retained here.
 
 | Local asset | Work | Artist / Origin | Date | Source | License |
 | --- | --- | --- | --- | --- | --- |

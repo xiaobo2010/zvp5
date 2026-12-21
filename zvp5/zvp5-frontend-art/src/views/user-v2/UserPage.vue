@@ -2,10 +2,8 @@
 import ZActivityMember from '@/components/activity/ZActivityMember.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user.ts'
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ElPageHeader } from 'element-plus/es/components/page-header/index.mjs'
-import { ElSegmented } from 'element-plus/es/components/segmented/index.mjs'
 import { ElLoading } from 'element-plus/es/components/loading/index.mjs'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
@@ -47,13 +45,6 @@ interface UserWithBan extends User {
   ban_permanent?: boolean
   ban_until?: string | null
   primary_xuehai_id?: string | null
-}
-
-interface SegmentedTab {
-  label: string
-  value: string
-  icon: Component
-  display?: boolean
 }
 
 const route = useRoute()
@@ -458,31 +449,13 @@ const curPage = route.params.action?.toString()
 
 const current = ref(curPage && curPage !== '' ? curPage : 'info')
 
-const tabs = ref<SegmentedTab[]>(
+const tabs = computed(() =>
   [
-    {
-      label: 'Info',
-      value: 'info',
-      icon: Info
-    },
-    {
-      label: 'Activity',
-      value: 'activity',
-      icon: ViewList
-    },
-    {
-      label: 'Modify',
-      value: 'modify',
-      icon: Edit,
-      display: userStore.position.includes('admin')
-    },
-    {
-      label: 'Logs',
-      value: 'logs',
-      icon: Log,
-      display: userStore.position.includes('admin')
-    }
-  ].filter((x) => x.display ?? true)
+    { value: 'info', icon: Info },
+    { value: 'activity', icon: ViewList },
+    { value: 'modify', icon: Edit, admin: true },
+    { value: 'logs', icon: Log, admin: true }
+  ].filter((tab) => !tab.admin || isAdmin.value)
 )
 
 watch(current, () => {
@@ -500,76 +473,29 @@ watch(
 
 <template>
   <div class="px-6 py-4 yg-v2-flow yg-user-page phx phx-user">
-    <ElPageHeader v-if="id" :icon="ArrowLeft" @back="router.back()" class="phx-page-head">
-      <template #content>
-        <p class="phx-head__eyebrow">User · ZVMS</p>
-        <div class="phx-head__title-row">
-          <h1 class="phx-head__title">{{ user?.name }}</h1>
-          <ElTag v-if="user?.banned" type="danger" class="phx-ban-tag">
-            {{ banTagText }}
-          </ElTag>
-        </div>
-        <p class="phx-head__lead">{{ t('manage.personalPanel.description') }}</p>
-        <span class="phx-head__index" aria-hidden="true">05</span>
-      </template>
-      <template #extra>
-        <ElSegmented v-model="current" :options="tabs" class="phx-seg">
-          <template #default="props">
-            <div class="phx-tab-inner">
-              <ElIcon :size="16" class="phx-tab-icon">
-                <Component :is="(props.item as SegmentedTab).icon" />
-              </ElIcon>
-              <span class="phx-tab-label">
-                {{
-                  t(('manage.personalPanel.tabs.' + (props.item as SegmentedTab).value) as string)
-                }}
-              </span>
-            </div>
-          </template>
-        </ElSegmented>
-        <div class="phx-actions">
-          <span v-if="isAdmin && user" class="phx-action">
-            <ElButton text bg :loading="analysisLoading" @click="openVolunteerAnalysis">
-              {{ t('user.volunteerAnalysis.action') }}
-            </ElButton>
-          </span>
-          <span v-if="canIssueTempPassword && user" class="phx-action">
-            <ElButton text bg :loading="tempPasswordIssuing" @click="issueTempPasswordForUser">
-              {{ t('manage.personalPanel.tempPassword.action') }}
-            </ElButton>
-          </span>
-          <span v-if="isAdmin && user" class="phx-action">
-            <ElButton type="danger" text bg @click="clearPrimaryDevice">
-              {{ t('manage.personalPanel.clearDevice.action') }}
-            </ElButton>
-          </span>
-          <ElTooltip
-            v-if="userStore.position.includes('admin') && user"
-            :content="t('manage.personalPanel.banSelfForbidden')"
-            :disabled="!banSelfBlocked"
-            placement="bottom"
-          >
-            <span class="phx-action">
-              <ElButton type="danger" text bg :disabled="banSelfBlocked" @click="toggleBanned">
-                {{ user.banned ? t('manage.personalPanel.unban') : t('manage.personalPanel.ban') }}
-              </ElButton>
-            </span>
-          </ElTooltip>
-          <ElTooltip
-            v-if="userStore.position.includes('admin') && user"
-            :content="t('manage.personalPanel.deleteSelfForbidden')"
-            :disabled="!isSelf"
-            placement="bottom"
-          >
-            <span class="phx-action">
-              <ElButton type="danger" text bg :disabled="isSelf" @click="deleteUser">
-                {{ t('manage.groupDetails.userList.columns.remove') }}
-              </ElButton>
-            </span>
-          </ElTooltip>
-        </div>
-      </template>
-    </ElPageHeader>
+    <div v-if="id" class="user-tools">
+      <ElButton text :icon="ArrowLeft" @click="router.back()">
+        {{ t('manage.manage.back') }}
+      </ElButton>
+      <h1>{{ user?.name }}</h1>
+      <ElTag v-if="user?.banned" type="danger" class="phx-ban-tag">
+        {{ banTagText }}
+      </ElTag>
+      <nav class="phx-tabs" :aria-label="user?.name">
+        <button
+          v-for="tab in tabs"
+          :key="tab.value"
+          type="button"
+          class="phx-tab"
+          :class="{ 'is-active': current === tab.value }"
+          :aria-current="current === tab.value ? 'page' : undefined"
+          @click="current = tab.value"
+        >
+          <ElIcon aria-hidden="true"><component :is="tab.icon" /></ElIcon>
+          {{ t('manage.personalPanel.tabs.' + tab.value) }}
+        </button>
+      </nav>
+    </div>
     <ElAlert
       v-if="user?.banned"
       type="error"
@@ -588,6 +514,47 @@ watch(
         {{ t('manage.personalPanel.primaryDevice', { id: primaryDevice }) }}
       </p>
       <ZActivityMember :id="id" mode="card" :person="user ?? undefined" />
+      <div v-if="isAdmin || canIssueTempPassword" class="phx-actions">
+        <span v-if="isAdmin" class="phx-action">
+          <ElButton text bg :loading="analysisLoading" @click="openVolunteerAnalysis">
+            {{ t('user.volunteerAnalysis.action') }}
+          </ElButton>
+        </span>
+        <span v-if="canIssueTempPassword" class="phx-action">
+          <ElButton text bg :loading="tempPasswordIssuing" @click="issueTempPasswordForUser">
+            {{ t('manage.personalPanel.tempPassword.action') }}
+          </ElButton>
+        </span>
+        <span v-if="isAdmin" class="phx-action">
+          <ElButton type="danger" text bg @click="clearPrimaryDevice">
+            {{ t('manage.personalPanel.clearDevice.action') }}
+          </ElButton>
+        </span>
+        <ElTooltip
+          v-if="isAdmin"
+          :content="t('manage.personalPanel.banSelfForbidden')"
+          :disabled="!banSelfBlocked"
+          placement="bottom"
+        >
+          <span class="phx-action">
+            <ElButton type="danger" text bg :disabled="banSelfBlocked" @click="toggleBanned">
+              {{ user.banned ? t('manage.personalPanel.unban') : t('manage.personalPanel.ban') }}
+            </ElButton>
+          </span>
+        </ElTooltip>
+        <ElTooltip
+          v-if="isAdmin"
+          :content="t('manage.personalPanel.deleteSelfForbidden')"
+          :disabled="!isSelf"
+          placement="bottom"
+        >
+          <span class="phx-action">
+            <ElButton type="danger" text bg :disabled="isSelf" @click="deleteUser">
+              {{ t('manage.groupDetails.userList.columns.remove') }}
+            </ElButton>
+          </span>
+        </ElTooltip>
+      </div>
     </div>
     <div v-else-if="user && current === 'activity'" class="phx-activity-pane">
       <ZActivityList class="phx-activity" :perspective="id" role="mine" :key="id" />
@@ -696,3 +663,43 @@ watch(
     />
   </div>
 </template>
+
+<style scoped>
+.user-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--yg-space-3);
+}
+.user-tools h1 {
+  margin: 0;
+  font-size: 1.125rem;
+  overflow-wrap: anywhere;
+}
+.user-tools .phx-tabs {
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.user-tools .phx-tab {
+  grid-template-columns: auto auto;
+  white-space: nowrap;
+}
+.phx-actions {
+  padding: var(--yg-space-4);
+  margin-top: var(--yg-space-4);
+  border-top: 1px solid var(--yg-art-line);
+}
+@media (max-width: 640px) {
+  .user-tools .phx-tabs {
+    flex-basis: 100%;
+    border-radius: var(--yg-radius-lg);
+    flex-wrap: wrap;
+  }
+  .user-tools .phx-tab {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: var(--yg-space-2);
+  }
+}
+</style>

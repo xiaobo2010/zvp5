@@ -23,6 +23,12 @@ const person = { _id: 'student', name: '张晓', id: '02026' }
 const record = { _id: 'registration', duration: 2, mode: 'on-campus' }
 const signal = () => new AbortController().signal
 
+async function collect<T>(batches: AsyncGenerator<T[]>) {
+  const rows: T[] = []
+  for await (const batch of batches) rows.push(...batch)
+  return rows
+}
+
 beforeEach(() => vi.resetAllMocks())
 
 it('matches 2026 against local recent titles and only queries members of recent activities', async () => {
@@ -37,12 +43,12 @@ it('matches 2026 against local recent titles and only queries members of recent 
   mocks.members.mockResolvedValueOnce({ members: [], total: 0 })
 
   const [titles, members] = await Promise.all([
-    searchActivityTitles(scope, '2026', signal()),
-    searchMemberRegistrations(scope, '2026', signal())
+    collect(searchActivityTitles(scope, '2026', signal())),
+    collect(searchMemberRegistrations(scope, '2026', signal()))
   ])
 
-  expect(titles.activities.map(({ id }) => id)).toEqual(['recent-2'])
-  expect(members.rows[0]).toMatchObject({ activity: { id: 'recent-1' }, person: { id: '02026' } })
+  expect(titles.map(({ id }) => id)).toEqual(['recent-2'])
+  expect(members[0]).toMatchObject({ activity: { id: 'recent-1' }, person: { id: '02026' } })
   expect(mocks.members.mock.calls.map(([id, , , query]) => [id, query])).toEqual([
     ['recent-1', '2026'],
     ['recent-2', '2026']
@@ -81,34 +87,54 @@ it.each(['mine', 'class'] as const)(
       total: 101
     })
 
-    const result = await searchMemberRegistrations(scope, '张晓', signal())
-    expect(result.rows.map(({ activity }) => activity.id)).toEqual(['in-scope'])
+    const result = await collect(searchMemberRegistrations(scope, '张晓', signal()))
+    expect(result.map(({ activity }) => activity.id)).toEqual(['in-scope'])
   }
 )
 
-it('caps a broad campus search with no directory paging and preserves numeric title matches', async () => {
+it('reaches later campus title, directory and registration pages without duplicates', async () => {
   const scope = { tab: 'campus' as const }
-  const controller = new AbortController()
-  mocks.campus.mockResolvedValue({
-    activities: Array.from({ length: 7 }, (_, index) => ({
-      _id: String(index),
-      name: '活动 2026'
-    })),
-    total: 100
+  const first = Array.from({ length: 100 }, (_, index) => ({
+    _id: String(index),
+    name: '活动 2026',
+    mine: { ...record, _id: 'row-' + index }
+  }))
+  const last = { _id: 'last', name: '活动 2026', mine: record }
+  mocks.campus.mockResolvedValueOnce({ activities: first, total: 101 })
+    .mockResolvedValueOnce({ activities: [last], total: 101 })
+  mocks.people.mockResolvedValueOnce({
+    users: Array.from({ length: 16 }, (_, i) => ({ ...person, _id: String(i) })),
+    size: 17
+  }).mockResolvedValueOnce({ users: [person], size: 17 })
+  mocks.perUser.mockImplementation(async (id: string, page: number) => {
+    if (id !== person._id) return { activities: [], total: 0 }
+    return { activities: page === 1 ? first : [first[0], last], total: 102 }
   })
-  mocks.people.mockResolvedValue({ users: [person], size: 1000 })
-  mocks.perUser.mockResolvedValue({ activities: [], total: 0 })
 
-  const [titles, members] = await Promise.all([
-    searchActivityTitles(scope, '2026', controller.signal),
-    searchMemberRegistrations(scope, '2026', controller.signal)
-  ])
+  const titles = await collect(searchActivityTitles(scope, '2026', signal()))
+  const members = await collect(searchMemberRegistrations(scope, '2026', signal()))
+  expect(titles).toHaveLength(101)
+  expect(titles[100]?.id).toBe('last')
+  expect(members).toHaveLength(101)
+  expect(members[100]?.activity.id).toBe('last')
+  expect(mocks.people).toHaveBeenCalledTimes(2)
+})
 
-  expect(titles).toMatchObject({ more: true })
-  expect(titles.activities).toHaveLength(6)
-  expect(members).toEqual({ rows: [], morePeople: true })
-  expect(mocks.people).toHaveBeenCalledExactlyOnceWith(1, 16, '2026', '', controller.signal)
-  expect(mocks.campus).toHaveBeenCalledExactlyOnceWith(1, 7, '2026', '', '', controller.signal)
+it('fetches the next member page of the same activity only when needed', async () => {
+  const scope = {
+    tab: 'recent' as const,
+    activities: [{ id: 'one', name: '义工', visitedAt: 1 }]
+  }
+  mocks.members.mockResolvedValueOnce({
+    members: Array.from({ length: 100 }, (_, index) => ({ ...record, _id: String(index), user: person })),
+    total: 101
+  }).mockResolvedValueOnce({ members: [{ ...record, user: person }], total: 101 })
+
+  const matches = searchMemberRegistrations(scope, '张', signal())
+  expect((await matches.next()).value).toHaveLength(100)
+  expect(mocks.members).toHaveBeenCalledTimes(1)
+  expect(await collect(matches)).toMatchObject([{ member: record }])
+  expect(mocks.members).toHaveBeenLastCalledWith('one', 2, 100, '张', expect.anything())
 })
 
 it('ignores non-title matches and deduplicates activity titles across registrations', async () => {
@@ -120,10 +146,6 @@ it('ignores non-title matches and deduplicates activity titles across registrati
     ],
     total: 3
   })
-  expect(await searchActivityTitles({ tab: 'mine', account: 'account' }, '2026', signal())).toEqual(
-    {
-      activities: [{ id: '2', name: '2026 学年义工', session: 'first' }],
-      more: false
-    }
-  )
+  const titles = await collect(searchActivityTitles({ tab: 'mine', account: 'account' }, '2026', signal()))
+  expect(titles).toEqual([{ id: '2', name: '2026 学年义工', session: 'first' }])
 })

@@ -14,10 +14,11 @@ describe('Art home assets and reveal', () => {
     expect(getArtPiece('account-7')).toEqual(getArtPiece('account-7'))
   })
 
-  it('keeps a metadata-free pool of nineteen image assets', () => {
-    expect(ART_PIECES).toHaveLength(19)
-    expect(new Set(ART_PIECES.map((piece) => piece.id)).size).toBe(19)
-    expect(new Set(ART_PIECES.map((piece) => piece.src)).size).toBe(19)
+  it('keeps a nonempty, metadata-free pool of available images in filename order', () => {
+    const ids = ART_PIECES.map((piece) => piece.id)
+    expect(ids.length).toBeGreaterThan(0)
+    expect(ids).toEqual([...new Set(ids)].sort())
+    expect(new Set(ART_PIECES.map((piece) => piece.src)).size).toBe(ids.length)
     for (const piece of ART_PIECES) {
       expect(Object.keys(piece).sort()).toEqual(['id', 'src'])
     }

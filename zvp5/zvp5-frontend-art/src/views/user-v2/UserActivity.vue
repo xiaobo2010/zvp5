@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import ArtHeader from '@/components/art/ArtHeader.vue'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
 import { ElInput } from 'element-plus/es/components/input/index.mjs'
 import { Search } from '@element-plus/icons-vue'
@@ -17,9 +16,11 @@ import dayjs from '@/plugins/dayjs'
 import {
   normalizeActivityQuery,
   searchActivityTitles,
+  type ActivityHit,
   type ActivitySearchScope
 } from '@/components/activity/searchActivities'
-import { resolveErrorMessage } from '@/utils/errorMessage'
+import SearchPager from '@/components/activity/SearchPager.vue'
+import { useSearchPages } from '@/components/activity/useSearchPages'
 
 const ActivityMemberSearch = defineAsyncComponent(() =>
   import('@/components/activity/ActivityMemberSearch.vue').then((module) => module.default)
@@ -101,29 +102,26 @@ const selectedTab = computed(() => t(`activity.view.panels.${tab.value}.short`))
 const placeholder = computed(() =>
   t(canManage.value ? 'activity.search.managerPlaceholder' : 'activity.search.activityPlaceholder')
 )
-const titleResults = ref<Awaited<ReturnType<typeof searchActivityTitles>>>()
-const titleLoading = ref(false)
-const titleError = ref('')
+const {
+  results: titleResults,
+  page: titlePage,
+  hasNext: hasNextTitle,
+  busy: titleLoading,
+  error: titleError,
+  goTo: goToTitle,
+  reset: resetTitles
+} = useSearchPages<ActivityHit>(6)
 const retryTitle = ref(0)
 
 watch(
   [keyword, scope, () => user._id, retryTitle],
-  async ([query, currentScope], _, onCleanup) => {
-    titleResults.value = undefined
-    titleError.value = ''
-    titleLoading.value = Boolean(query)
-    if (!query) return
+  ([query, currentScope], _, onCleanup) => {
     const request = new AbortController()
     onCleanup(() => request.abort())
-    try {
-      const result = await searchActivityTitles(currentScope, query, request.signal)
-      if (!request.signal.aborted) titleResults.value = result
-    } catch (error) {
-      if (!request.signal.aborted)
-        titleError.value = resolveErrorMessage(error, 'activity.search.failed')
-    } finally {
-      if (!request.signal.aborted) titleLoading.value = false
-    }
+    resetTitles(
+      query ? searchActivityTitles(currentScope, query, request.signal) : undefined,
+      request.signal
+    )
   },
   { immediate: true }
 )
@@ -173,8 +171,6 @@ onBeforeUnmount(debouncedSearch.cancel)
 
 <template>
   <div class="art-page">
-    <ArtHeader catalogue="02" eyebrow="Activity" :title="t('nav.activity')" />
-
     <div class="activity-toolbar">
       <nav class="phx-tabs" :aria-label="t('activity.search.scopeLabel')">
         <button
@@ -220,17 +216,17 @@ onBeforeUnmount(debouncedSearch.cancel)
     <div v-if="keyword" class="activity-results">
       <section class="yg-card recent-activities" aria-labelledby="activity-results-heading">
         <h2 id="activity-results-heading">{{ t('activity.search.activities') }}</h2>
-        <p v-if="titleLoading" role="status">{{ t('activity.search.loading') }}</p>
+        <p v-if="titleLoading && !titleResults.length" role="status">{{ t('activity.search.loading') }}</p>
         <p v-else-if="titleError" role="alert">
           {{ titleError }}
           <button type="button" class="yg-btn yg-btn--ghost" @click="retryTitle++">
             {{ t('activity.view.retry') }}
           </button>
         </p>
-        <p v-else-if="!titleResults?.activities.length">{{ t('activity.search.noActivities') }}</p>
+        <p v-else-if="!titleResults.length">{{ t('activity.search.noActivities') }}</p>
         <template v-else>
           <ul>
-            <li v-for="activity in titleResults.activities" :key="activity.id">
+            <li v-for="activity in titleResults" :key="activity.id">
               <RouterLink
                 class="recent-entry"
                 :to="{
@@ -250,9 +246,14 @@ onBeforeUnmount(debouncedSearch.cancel)
               </RouterLink>
             </li>
           </ul>
-          <p v-if="titleResults.more" role="status">
-            {{ t('activity.search.refine', { count: titleResults.activities.length }) }}
-          </p>
+          <p v-if="titleLoading" role="status">{{ t('activity.search.loading') }}</p>
+          <SearchPager
+            :disabled="titleLoading"
+            :page="titlePage"
+            :has-next="hasNextTitle"
+            :label="t('activity.search.activities')"
+            @change="goToTitle"
+          />
         </template>
       </section>
       <ActivityMemberSearch
@@ -323,6 +324,7 @@ onBeforeUnmount(debouncedSearch.cancel)
 }
 .activity-results {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 .recent-activities h2 {

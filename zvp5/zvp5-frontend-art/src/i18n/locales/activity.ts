@@ -481,8 +481,6 @@ export const zhCN = {
     loading: '正在搜索…',
     noActivities: '当前范围内没有匹配的活动名称。',
     noMembers: '当前范围内没有匹配的成员登记。',
-    refine: '结果较多，已显示前 {count} 条。请输入更完整的关键词。',
-    refinePeople: '匹配的人员较多，请输入更完整的姓名或学号。',
     failed: '搜索失败，请重试。',
     hours: '{value} 小时',
     durationLabel: '时长（小时）',

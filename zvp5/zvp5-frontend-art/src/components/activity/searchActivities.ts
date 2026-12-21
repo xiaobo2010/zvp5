@@ -8,7 +8,7 @@ export type ActivitySearchScope =
   | { tab: 'class'; classId: string }
   | { tab: 'campus' }
 
-interface ActivityHit {
+export interface ActivityHit {
   id: string
   name: string
   visitedAt?: number
@@ -26,10 +26,7 @@ export interface MemberRegistration {
   member: Pick<ActivityMember, '_id' | 'duration' | 'mode'>
 }
 
-const titleLimit = 6
-export const registrationLimit = 12
-const peopleLimit = 16
-const registrationPageSize = registrationLimit + 1
+const peoplePageSize = 16
 const scopePageSize = 100
 const parallelReads = 4
 
@@ -91,145 +88,141 @@ async function* activityPages(
   }
 }
 
-export async function searchActivityTitles(
+export async function* searchActivityTitles(
   scope: ActivitySearchScope,
   keyword: string,
   signal: AbortSignal
 ) {
   const query = keyword.toLowerCase()
-  const found: ActivityHit[] = []
-  if (scope.tab === 'recent') {
-    found.push(...scope.activities.filter(({ name }) => matchRank(name, query) < 3))
-  } else {
-    // Mine and class can match descriptions. The per-user endpoint can also
-    // return an unfiltered list when nothing matches. Only show title hits.
-    const size = scope.tab === 'campus' ? titleLimit + 1 : scopePageSize
-    for await (const page of activityPages(scope, keyword, size, signal)) {
-      found.push(...page.filter(({ name }) => matchRank(name, query) < 3))
-      if (found.length > titleLimit) break
-    }
+  // Mine and class can match descriptions. Keep only actual title matches.
+  for await (const page of scopedActivityPages(scope, keyword, signal)) {
+    yield page
+      .filter(({ name }) => matchRank(name, query) < 3)
+      .sort((a, b) => matchRank(a.name, query) - matchRank(b.name, query))
   }
-  found.sort((a, b) => matchRank(a.name, query) - matchRank(b.name, query))
-  return { activities: found.slice(0, titleLimit), more: found.length > titleLimit }
 }
 
 async function* scopedActivityPages(
-  scope: Exclude<ActivitySearchScope, { tab: 'campus' }>,
+  scope: ActivitySearchScope,
+  keyword: string,
   signal: AbortSignal
-) {
+): AsyncGenerator<readonly ActivityHit[]> {
   if (scope.tab === 'recent') {
     yield scope.activities
   } else {
-    yield* activityPages(scope, '', scopePageSize, signal)
+    yield* activityPages(scope, keyword, scopePageSize, signal)
   }
 }
 
-async function searchScopedRegistrations(
+// Read at most four sources at a time. Each source has its own page count.
+// Pause between batches so a common surname doesn't fetch the whole directory up front.
+async function* registrationBatches<T>(
+  sources: readonly T[],
+  signal: AbortSignal,
+  read: (source: T, page: number) => Promise<{ rows: MemberRegistration[]; more: boolean }>
+) {
+  for (let offset = 0; offset < sources.length; offset += parallelReads) {
+    let pending = sources.slice(offset, offset + parallelReads)
+    for (let page = 1; pending.length; page++) {
+      signal.throwIfAborted()
+      const results = await Promise.all(pending.map((source) => read(source, page)))
+      yield results.flatMap(({ rows }) => rows)
+      pending = pending.filter((_, index) => results[index]!.more)
+    }
+  }
+}
+
+async function* searchScopedRegistrations(
   scope: Exclude<ActivitySearchScope, { tab: 'campus' }>,
   keyword: string,
   signal: AbortSignal
 ) {
-  const rows: MemberRegistration[] = []
-  for await (const activities of scopedActivityPages(scope, signal)) {
-    for (let offset = 0; offset < activities.length; offset += parallelReads) {
-      signal.throwIfAborted()
-      const matches = await Promise.all(
-        activities.slice(offset, offset + parallelReads).map(async ({ id, name }) => {
-          const { members } = await api.activity.member.reads_v3(
-            id,
-            1,
-            registrationPageSize,
-            keyword,
-            { signal }
-          )
-          return members.map((member) => ({
-            activity: { id, name },
-            person: member.user ?? { name: member.member_name, id: '' },
-            member
-          }))
-        })
+  for await (const activities of scopedActivityPages(scope, '', signal)) {
+    yield* registrationBatches(activities, signal, async ({ id, name }, page) => {
+      const { members, total } = await api.activity.member.reads_v3(
+        id,
+        page,
+        scopePageSize,
+        keyword,
+        { signal }
       )
-      rows.push(...matches.flat())
-      if (rows.length > registrationLimit) return rows
-    }
+      return {
+        rows: members.map((member) => ({
+          activity: { id, name },
+          person: member.user ?? { name: member.member_name, id: '' },
+          member
+        })),
+        more: members.length > 0 && page * scopePageSize < total
+      }
+    })
   }
-  return rows
 }
 
-async function searchPeopleRegistrations(
-  people: readonly (Participant & { _id: string })[],
-  signal: AbortSignal,
-  activityIds?: ReadonlySet<string>
-) {
-  const rows: MemberRegistration[] = []
-  for (let offset = 0; offset < people.length; offset += parallelReads) {
-    signal.throwIfAborted()
-    const matches = await Promise.all(
-      people.slice(offset, offset + parallelReads).map(async (person) => {
-        const records: MemberRegistration[] = []
-        const size = activityIds ? scopePageSize : registrationPageSize
-        for (let page = 1; ; page++) {
-          signal.throwIfAborted()
-          const { activities, total } = await api.user.activity.read(
-            person._id,
-            page,
-            size,
-            '',
-            '_id',
-            false,
-            signal
-          )
-          for (const { _id, name, mine } of activities) {
-            if (mine && (!activityIds || activityIds.has(_id))) {
-              records.push({
-                activity: { id: _id, name },
-                person,
-                member: mine
-              })
-            }
-          }
-          if (records.length > registrationLimit || page * size >= total || !activities.length)
-            return records
-        }
-      })
-    )
-    rows.push(...matches.flat())
-    if (rows.length > registrationLimit) break
-  }
-  return rows
-}
-
-export async function searchMemberRegistrations(
+async function* registrationPages(
   scope: ActivitySearchScope,
   keyword: string,
   signal: AbortSignal
 ) {
-  if (scope.tab === 'class' && !scope.classId) return { rows: [], morePeople: false }
-  const query = keyword.toLowerCase()
-  let rows: MemberRegistration[]
-  let morePeople = false
+  if (scope.tab === 'class' && !scope.classId) return
   if (scope.tab === 'recent') {
-    rows = await searchScopedRegistrations(scope, keyword, signal)
-  } else {
-    const { users, size } = await api.user.read_v2(1, peopleLimit, keyword, '', signal)
-    const people = [...users].sort((a, b) => personRank(a, query) - personRank(b, query))
-    if (scope.tab === 'campus') {
-      rows = await searchPeopleRegistrations(people, signal)
-      morePeople = size > people.length
-    } else if (size > people.length) {
-      // A broad directory match must not hide registrations within this tab.
-      rows = await searchScopedRegistrations(scope, keyword, signal)
-    } else if (people.length) {
-      const activityIds = new Set<string>()
-      for await (const page of scopedActivityPages(scope, signal)) {
+    yield* searchScopedRegistrations(scope, keyword, signal)
+    return
+  }
+
+  const query = keyword.toLowerCase()
+  for (let directoryPage = 1; ; directoryPage++) {
+    signal.throwIfAborted()
+    const { users, size } = await api.user.read_v2(directoryPage, peoplePageSize, keyword, '', signal)
+    if (!users.length) return
+    let activityIds: Set<string> | undefined
+    if (scope.tab !== 'campus') {
+      // For a broad name search, page through the members of each in-scope activity.
+      if (size > users.length) {
+        yield* searchScopedRegistrations(scope, keyword, signal)
+        return
+      }
+      activityIds = new Set()
+      for await (const page of scopedActivityPages(scope, '', signal)) {
         for (const activity of page) activityIds.add(activity.id)
       }
-      rows = activityIds.size ? await searchPeopleRegistrations(people, signal, activityIds) : []
-    } else {
-      rows = []
+      if (!activityIds.size) return
     }
+    const people = [...users].sort((a, b) => personRank(a, query) - personRank(b, query))
+    yield* registrationBatches(people, signal, async (person, page) => {
+      const { activities, total } = await api.user.activity.read(
+        person._id,
+        page,
+        scopePageSize,
+        '',
+        '_id',
+        false,
+        signal
+      )
+      const rows: MemberRegistration[] = []
+      for (const { _id, name, mine } of activities) {
+        if (mine && (!activityIds || activityIds.has(_id))) {
+          rows.push({ activity: { id: _id, name }, person, member: mine })
+        }
+      }
+      return { rows, more: activities.length > 0 && page * scopePageSize < total }
+    })
+    if (directoryPage * peoplePageSize >= size) return
   }
-  const unique = [...new Map(rows.map((row) => [row.member._id, row])).values()]
-  unique.sort((a, b) => personRank(a.person, query) - personRank(b.person, query))
-  return { rows: unique, morePeople }
+}
+
+export async function* searchMemberRegistrations(
+  scope: ActivitySearchScope,
+  keyword: string,
+  signal: AbortSignal
+) {
+  const query = keyword.toLowerCase()
+  const seen = new Set<string>()
+  for await (const rows of registrationPages(scope, keyword, signal)) {
+    const unique = rows.filter(({ member }) => {
+      if (seen.has(member._id)) return false
+      seen.add(member._id)
+      return true
+    })
+    yield unique.sort((a, b) => personRank(a.person, query) - personRank(b.person, query))
+  }
 }

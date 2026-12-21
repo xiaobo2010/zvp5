@@ -5,6 +5,8 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import ActivityMemberSearch from './ActivityMemberSearch.vue'
 import { zhCN as activityMessages } from '@/i18n/locales/activity'
 
+import { zhCN as common } from '@/i18n/locales/common'
+
 const mocks = vi.hoisted(() => ({
   users: vi.fn(),
   records: vi.fn(),
@@ -82,7 +84,7 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
         createI18n({
           legacy: false,
           locale: 'zh-CN',
-          messages: { 'zh-CN': { activity: activityMessages } }
+          messages: { 'zh-CN': { activity: activityMessages, common } }
         })
       ],
       stubs: { ZActivityMode: true }
@@ -101,8 +103,17 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
   expect(wrapper.text()).toContain('0001')
   expect(wrapper.text()).toContain('0002')
   expect(wrapper.findAll('tbody tr')).toHaveLength(12)
-  expect(wrapper.text()).toContain('已显示前 12 条')
-  expect(wrapper.text()).not.toContain('下一页')
+  const pager = () => wrapper.findAll('.search-pager button')
+  expect(pager()[0]!.attributes('disabled')).toBeDefined()
+  await pager()[1]!.trigger('click')
+  await flushPromises()
+  expect(wrapper.findAll('tbody tr')).toHaveLength(4)
+  expect(wrapper.text()).toContain('活动乙 6')
+  expect(pager()[1]!.attributes('disabled')).toBeDefined()
+  await pager()[0]!.trigger('click')
+  await flushPromises()
+  expect(wrapper.findAll('tbody tr')).toHaveLength(12)
+  expect(mocks.records).toHaveBeenCalledTimes(2)
   expect(mocks.records.mock.calls.every(([, page]) => page === 1)).toBe(true)
 
   const lastRow = wrapper.findAll('tbody tr').find((row) => row.text().includes('活动乙'))!
@@ -117,6 +128,13 @@ it('shows each matching student record, keeps leading zeros, and edits or remove
     silent: true
   })
   expect(lastRow.text()).toContain('3.5 小时')
+  mocks.records.mockResolvedValueOnce({
+    activities: Array.from({ length: 8 }, (_, i) => record('活动甲 ' + i, 'student-1')),
+    total: 8
+  }).mockResolvedValueOnce({
+    activities: Array.from({ length: 7 }, (_, i) => record('活动乙 ' + i, 'student-2')),
+    total: 7
+  })
   await lastRow
     .findAll('button')
     .find((button) => button.text() === '移除')

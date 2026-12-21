@@ -1,49 +1,19 @@
-import art01 from '@/assets/art-home/art-01.jpg'
-import art02 from '@/assets/art-home/art-02.jpg'
-import art03 from '@/assets/art-home/art-03.jpg'
-import art04 from '@/assets/art-home/art-04.jpg'
-import art05 from '@/assets/art-home/art-05.jpg'
-import art06 from '@/assets/art-home/art-06.jpg'
-import art07 from '@/assets/art-home/art-07.jpg'
-import art08 from '@/assets/art-home/art-08.jpg'
-import art09 from '@/assets/art-home/art-09.jpg'
-import art10 from '@/assets/art-home/art-10.jpg'
-import art11 from '@/assets/art-home/art-11.jpg'
-import art12 from '@/assets/art-home/art-12.jpg'
-import art13 from '@/assets/art-home/art-13.jpg'
-import art15 from '@/assets/art-home/art-15.jpg'
-import art16 from '@/assets/art-home/art-16.jpg'
-import art18 from '@/assets/art-home/art-18.jpg'
-import art19 from '@/assets/art-home/art-19.jpg'
-import art21 from '@/assets/art-home/art-21.jpg'
-import art23 from '@/assets/art-home/art-23.jpg'
-
 export interface ArtPiece {
   id: string
   src: string
 }
 
-export const ART_PIECES: ArtPiece[] = [
-  { id: 'art-01', src: art01 },
-  { id: 'art-02', src: art02 },
-  { id: 'art-03', src: art03 },
-  { id: 'art-04', src: art04 },
-  { id: 'art-05', src: art05 },
-  { id: 'art-06', src: art06 },
-  { id: 'art-07', src: art07 },
-  { id: 'art-08', src: art08 },
-  { id: 'art-09', src: art09 },
-  { id: 'art-10', src: art10 },
-  { id: 'art-11', src: art11 },
-  { id: 'art-12', src: art12 },
-  { id: 'art-13', src: art13 },
-  { id: 'art-15', src: art15 },
-  { id: 'art-16', src: art16 },
-  { id: 'art-18', src: art18 },
-  { id: 'art-19', src: art19 },
-  { id: 'art-21', src: art21 },
-  { id: 'art-23', src: art23 }
-]
+const images = import.meta.glob<string>('../assets/art-home/art-*.jpg', {
+  eager: true,
+  import: 'default'
+})
+
+export const ART_PIECES: ArtPiece[] = Object.keys(images)
+  .sort()
+  .map((path) => ({
+    id: path.slice(path.lastIndexOf('/') + 1, -4),
+    src: images[path]!
+  }))
 
 export function stableHash(text: string): number {
   let hash = 2166136261
