@@ -20,7 +20,7 @@ describe('resetUserPassword', () => {
         JSON.stringify({
           status: 'ok',
           code: 200,
-          data: { initial_password: 'AbCdEf123456' }
+          data: { initial_password: 'fixture-pw' }
         }),
         { status: 200 }
       )
@@ -29,7 +29,7 @@ describe('resetUserPassword', () => {
 
     const result = await resetUserPassword(OID, 'verify-proof')
 
-    expect(result).toEqual({ initial_password: 'AbCdEf123456' })
+    expect(result).toEqual({ initial_password: 'fixture-pw' })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toContain(`/v1/users/${OID}/password`)
     expect(init.method).toBe('DELETE')
