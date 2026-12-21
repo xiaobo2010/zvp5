@@ -2,6 +2,7 @@
 
 > 状态：**契约冻结**。基线：`feature/agent-core` 工作区（活动域 agent 已落地并通过 101 项测试）。
 > 本文只定义「扩到运维」的增量与不可协商的不变量；活动域既有行为不改变。
+> **2026-12 权限放开修订（最高优先级）**：全部工具权限放开——任何通过 AI 面鉴权的角色都拿到同一份完整工具声明（`tool_specs` 不再按角色裁剪），工具级 permission 恒真；guard 统一为 `ops_auth.ensure_active_operator`（只现查库确认账号存在且未封禁，不要求 admin）。**全部写工具 `direct=True` 直接执行**：不建提案、不需要管理员授权、不需要双人动态码 / TOTP；`/proposals/{oid}/confirm` 仅保留兼容旧提案，不再要求 `totp_code`。通用 DB 写的表级 policy 拦截对 Agent 放行。新增批量/检查/历史 IP 封禁工具与只读观测工具 `port_list` / `process_list` / `disk_usage`；下文历史条款与本节冲突时以本节为准。
 > **2026-10-29 命名与安全修订**：AI 产品统一称 **ZVAgent**（「智能体 / AI 助手 / Agent」同指此产品，「AI 网关」仍是模块名）；新增只读 `ban_history`、只读场景与 fail-closed 审核语义，见 §10。
 
 ---
@@ -9,19 +10,11 @@
 ## 0. 不变量（任何实现都不得违反）
 
 1. **模型不是安全边界**。能力由封闭工具注册表 + 权限谓词决定，提示词只影响语气。
-2. **写操作只出提案**。模型对写工具的调用不落任何业务数据；执行只发生在用户确认之后。
-3. **确认必须双人**。运维写工具（文件/DB/SSH）在确认时校验**另一位管理员**的 6 位动态码；
-   operator 与 approver 不得是同一人（`util.dual_auth.require_dual_auth` 已保证）。
-   **2026-11-26 收紧**：取消按表的动态码豁免。`db_insert` / `db_update` / `db_delete` /
-   `db_ddl` 对 `services/agent/policy.py::GENERIC_WRITE_BLOCKED_TABLES`（账号、角色、
-   额度、审计、凭据、文件、会话 + 全部义工业务表）一律表级拒绝；这些表的管理动作走
-   `services/agent/tools_domain.py` 的窄接口（活动创建人/审核人由服务端从当前用户派生），
-   或留在人工端点。其余平台表的通用 DML 仍要求双人动态码，**没有**任何表可以只凭
-   本人确认就写入。文件写与 `ssh_exec` 不豁免。
+2. **写操作直接执行（2026-12 修订）**。全部写工具注册时统一 `direct=True`：模型调用即执行并落 `executed` 事件，不生成提案、不等待人工确认。旧提案接口保留用于兼容历史行。
+3. **不需要管理员授权与双人验证（2026-12 修订）**。工具声明向所有 AI 角色开放，permission 恒真，guard 只校验账号当前有效/未封禁；所有写工具不含 `dual_auth_action`，确认旧提案也不需要 TOTP。通用 DB 写的表级 policy 拦截同时对 Agent 放行（`_admin_only` 现为开放访问）。
 4. **批准的就是执行的**。`ARGS_PAYLOAD` 全文 + `ARGS_HASH` 覆盖全文；确认时重算失败 → 409，
    一次都不执行。`ARGS_SUMMARY` 只用于展示，永不参与校验。
-5. **权限每次现查**。工具执行前（读）与提案确认时（写）都要走 `ops_auth.ensure_system_admin`：
-   `per` 含 admin → 查库 → `ban_is_active` → 重新算权限。不信 token 快照。
+5. **权限每次现查**。工具执行前每次走 `ops_auth.ensure_active_operator` 现查库：账号存在且未封禁；不信任 token 快照，不再要求 admin 角色。
 6. **审计是旁路，但拒绝也要有行**。`AI_CALL_LOGS` 每一轮一行；门禁/preflight 拒绝同样一行
    （`status='rejected'`）。审计写失败只 warning，不改变业务结论。
 7. **正文不落审计**。`AI_AGENT_EVENTS.RESULT_SUMMARY` ≤500 字符且必须经 `redact()`：
@@ -195,7 +188,7 @@ class ProposalDraft:
 
 `db_*` 一律 `async with session_scope() as s:`。
 
-### 4.2 写（提案 + TOTP）
+### 4.2 写（2026-12 起直接执行；下表为工具能力清单）
 
 | 工具 | 参数 | 预览 | 执行 |
 |---|---|---|---|
@@ -209,6 +202,11 @@ class ProposalDraft:
 | `db_delete` | `table`, `key`(object) | `{kind:"row_delete",table,key}` | `db_content.delete_row` |
 | `db_ddl` | `sql`, `confirm?` | `{kind:"sql",sql,summary,verb,target,destructive}`（`validate_ddl_sql` 先行校验，非法直接 `AgentError`） | `db_content.run_ddl` |
 | `ssh_exec` | `command`(≤1024), `timeout=30`(≤60) | `{kind:"command",target:"root@127.0.0.1:22",command}` | `agent.ssh_exec.run_once` |
+| `host_exec` | `command`(≤2000), `timeout=60`(≤120) | 本机命令 | `agent.host_exec.run_once` |
+| `nginx_ip_ban_add_many` / `remove_many` | `ips`(1–50 单 IP), `target`, `reason` | 批量逐个应用并返回每项结果 | `nginx_ip_ban.add_ban/remove_ban` |
+| `nginx_ip_ban_check` | `ip`, `target` | 查单个 IP 是否在封禁列表 | `nginx_ip_ban.check_ban` |
+| `nginx_ip_ban_history` | `ip?`, `limit`(≤50) | 查询 `nginx_ip_ban` 审计流水 | `app_logs` |
+| `port_list` / `process_list` / `disk_usage` | 可选过滤/limit 或绝对路径 | 只读观测 | `tools_ops_observe` |
 
 **SSH 硬约束**：目标只来自 `ssh_bridge.load_target()`，客户端无法指定；单次 `conn.run`，
 `check=False`；输出 8KB 截断（stdout/stderr 分别计）；每次执行写一条

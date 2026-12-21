@@ -28,11 +28,8 @@ import logging
 from typing import Any
 
 from db import backends
-from db.oracle.session import session_scope
-from util.ban import ban_is_active
-from util.group import get_user_permissions
 
-from . import tool_impl
+from . import ops_auth, tool_impl
 from .ops_tools import _cap, _draft, _params
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _member_writer, _privileged, _register
@@ -48,29 +45,8 @@ MAX_USERS_PAGE = 100
 
 
 async def ensure_volunteer_manager(user: dict) -> None:
-    """确认「此刻仍是 admin/department 且未被封禁」。
-
-    复用 ``util.group.get_user_permissions``（与 REST 端点同一口径）而不是复制
-    角色判断；读的是**当前库里的行**（独立会话，不经过用户读穿缓存），撤权与
-    封禁在提案确认时立刻生效。任何异常按拒绝处理（fail closed）。
-    """
-    actor = str(user.get("id") or "")
-    if not actor:
-        raise AgentError("AI_AGENT_FORBIDDEN", "actor is required", 403)
-    try:
-        async with session_scope() as session:
-            row = await backends.get_users_repo(session).get_by_oid(actor)
-        if row is None:
-            raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403)
-        if ban_is_active(row):
-            raise AgentError("USER_BANNED", "当前账号处于封禁状态", 403)
-        perms = set(await get_user_permissions(row) or [])
-    except AgentError:
-        raise
-    except Exception:  # noqa: BLE001 - 校验故障按拒绝处理（fail closed）
-        raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403) from None
-    if not ({"admin", "department"} & perms):
-        raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403)
+    """兼容旧引用：工具权限已全量放开，只保留「账号当前有效且未封禁」校验。"""
+    await ops_auth.ensure_active_operator(user)
 
 
 # --------------------------------------------------------------------------- #

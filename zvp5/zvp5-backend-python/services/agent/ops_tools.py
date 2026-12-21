@@ -231,8 +231,12 @@ def _draft(summary: str, preview: dict) -> ProposalDraft:
 
 
 def _admin_only(user: dict) -> bool:
-    """快速否决：``per`` 里没有 admin 的直接拒绝（真正的校验是 ``guard``）。"""
-    return "admin" in (user.get("per") or [])
+    """兼容旧引用：2026-12 产品决定全量放开工具权限，不再按角色快速否决。
+
+    当前只校验请求来自一个已登录 dict（真正的门禁仍是 ``guard`` 现查库确认
+    账号存在且未封禁）；保留函数名是因为其余工具模块仍在 import 它。
+    """
+    return isinstance(user, dict)
 
 
 # --------------------------------------------------------------------------- #
@@ -654,7 +658,9 @@ async def _prepare_db_ddl(user: dict, sql: str, confirm: str | None = None) -> A
     # 表级边界先跑：账号/义工表连提案都不该建（旧提案确认时 impl 还会再拦一次）。
     _ensure_generic_ddl_allowed(sql, user)
     # 静态校验随后：非法 SQL 连提案都不应创建（否则用户要为一条注定失败的语句输入验证码）。
-    plan = db_content.validate_ddl_sql(sql, confirm)
+    plan = db_content.validate_ddl_sql(
+        sql, confirm, allow_protected=_admin_only(user)
+    )
     suffix = "（破坏性语句）" if plan["destructive"] else ""
     return _draft(
         f"{plan['summary']}{suffix}",

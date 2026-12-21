@@ -34,7 +34,7 @@ from sqlalchemy.sql.elements import BindParameter
 from db import backends
 from db.repos.oracle import app_logs as app_logs_module
 from services import log_events
-from services.agent import nginx_ip_ban, ops_auth, ops_tools, proposal, tools, tools_nginx
+from services.agent import nginx_ip_ban, ops_auth, tools, tools_nginx
 from services.agent.tool_impl import AgentError
 from util import dual_auth
 
@@ -242,60 +242,95 @@ def _clean_dual_auth_state():
 # --------------------------------------------------------------------------- #
 
 
-def test_nginx_tools_registered_with_strict_security_shape() -> None:
+def test_nginx_tools_registered_with_open_permission_shape() -> None:
     list_tool = tools.TOOLS["nginx_ip_ban_list"]
     assert list_tool.kind == tools.READ
     assert list_tool.prepare is None
     assert list_tool.dual_auth_action is None
     assert list_tool.direct is False
-    assert list_tool.guard is ops_auth.ensure_system_admin
-    assert list_tool.permission is ops_tools._admin_only
+    assert list_tool.guard is ops_auth.ensure_active_operator
+    assert tools.run_allowed(list_tool, DEPARTMENT) is True
 
-    for write_name in ("nginx_ip_ban_add", "nginx_ip_ban_remove"):
+    for write_name in (
+        "nginx_ip_ban_add",
+        "nginx_ip_ban_remove",
+        "nginx_ip_ban_add_many",
+        "nginx_ip_ban_remove_many",
+    ):
         t = tools.TOOLS[write_name]
         assert t.kind == tools.WRITE, write_name
-        assert t.prepare is not None, write_name
         assert t.impl is not None, write_name
-        assert t.dual_auth_action == ops_tools.WRITE_AUTH_ACTION, write_name
-        assert t.direct is False, write_name
-        assert t.guard is ops_auth.ensure_system_admin, write_name
-        assert t.permission is ops_tools._admin_only, write_name
-        assert write_name not in tools.DIRECT_WRITE_TOOL_NAMES
-        assert write_name not in tools.VOLUNTEER_TOOL_NAMES
+        assert t.dual_auth_action is None, write_name
+        assert t.direct is True, write_name
+        assert t.guard is ops_auth.ensure_active_operator, write_name
+        assert write_name in tools.DIRECT_WRITE_TOOL_NAMES, write_name
+        assert tools.run_allowed(t, DEPARTMENT) is True, write_name
 
-    assert "nginx_ip_ban_list" not in tools.VOLUNTEER_TOOL_NAMES
-    assert "nginx_ip_ban_list" not in tools.DEPARTMENT_TOOL_NAMES
+    for new_name in (
+        "nginx_ip_ban_check",
+        "nginx_ip_ban_history",
+    ):
+        t = tools.TOOLS[new_name]
+        assert t.kind == tools.READ, new_name
+        assert t.direct is False, new_name
+        assert t.guard is ops_auth.ensure_active_operator, new_name
+        assert tools.run_allowed(t, DEPARTMENT) is True, new_name
 
+    all_names = {
+        "nginx_ip_ban_list",
+        "nginx_ip_ban_add",
+        "nginx_ip_ban_remove",
+        "nginx_ip_ban_add_many",
+        "nginx_ip_ban_remove_many",
+        "nginx_ip_ban_check",
+        "nginx_ip_ban_history",
+    }
+    assert all_names <= tools.DEPARTMENT_TOOL_NAMES
     admin_names = [s["function"]["name"] for s in tools.tool_specs(ADMIN)]
     assert admin_names == sorted(admin_names)
-    assert {"nginx_ip_ban_list", "nginx_ip_ban_add", "nginx_ip_ban_remove"} <= set(admin_names)
-
-    dept_names = {s["function"]["name"] for s in tools.tool_specs(DEPARTMENT)}
-    student_names = {s["function"]["name"] for s in tools.tool_specs(STUDENT)}
-    assert not (dept_names & {"nginx_ip_ban_list", "nginx_ip_ban_add", "nginx_ip_ban_remove"})
-    assert not (student_names & {"nginx_ip_ban_list", "nginx_ip_ban_add", "nginx_ip_ban_remove"})
+    assert all_names <= set(admin_names)
+    for user in (DEPARTMENT, STUDENT):
+        user_names = {s["function"]["name"] for s in tools.tool_specs(user)}
+        assert all_names <= user_names, user["per"]
 
 
 @pytest.mark.parametrize("user", [DEPARTMENT, STUDENT, {"id": "x", "per": ["secretary"]}, {"id": "y", "per": []}])
-def test_non_admin_denied_by_permission(user: dict) -> None:
-    for name in ("nginx_ip_ban_list", "nginx_ip_ban_add", "nginx_ip_ban_remove"):
-        assert tools.run_allowed(tools.TOOLS[name], user) is False
+def test_all_roles_are_allowed_by_permission(user: dict) -> None:
+    for name in (
+        "nginx_ip_ban_list",
+        "nginx_ip_ban_add",
+        "nginx_ip_ban_remove",
+        "nginx_ip_ban_add_many",
+        "nginx_ip_ban_remove_many",
+        "nginx_ip_ban_check",
+        "nginx_ip_ban_history",
+    ):
+        assert tools.run_allowed(tools.TOOLS[name], user) is True
 
 
 @pytest.mark.asyncio
-async def test_guard_rejects_non_admin_live_check(monkeypatch) -> None:
-    async def fake_require(user):
-        raise HTTPException(status_code=403, detail="权限不足")
+async def test_guard_rejects_missing_or_banned_user(monkeypatch) -> None:
+    class _Repo:
+        def __init__(self, row):
+            self.row = row
 
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", fake_require)
+        async def get_by_oid(self, oid):
+            return self.row
+
+    monkeypatch.setattr(
+        backends, "get_users_repo", lambda session=None: _Repo(None)
+    )
     with pytest.raises(AgentError) as exc_info:
         await tools.TOOLS["nginx_ip_ban_add"].guard(DEPARTMENT)
     assert exc_info.value.status_code == 403
 
-
-# --------------------------------------------------------------------------- #
-# 参数校验（prepare 与 impl）
-# --------------------------------------------------------------------------- #
+    banned = _Repo(
+        {"_id": DEPARTMENT_ID, "banned": 1, "ban_reason": "spam", "ban_until": None}
+    )
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: banned)
+    with pytest.raises(AgentError) as banned_exc:
+        await tools.TOOLS["nginx_ip_ban_add"].guard(DEPARTMENT)
+    assert banned_exc.value.code == "USER_BANNED"
 
 
 @pytest.mark.asyncio
@@ -455,67 +490,14 @@ async def test_helper_failed_result_maps_to_error_and_audits(
 
 
 @pytest.mark.asyncio
-async def test_proposal_dual_auth_executes_helper_and_writes_protected_audit(tmp_path: Path, monkeypatch) -> None:
+async def test_direct_ip_ban_executes_helper_and_writes_protected_audit(tmp_path: Path, monkeypatch) -> None:
     state_dir = _setup_state_dir(tmp_path, monkeypatch)
     helper_mod = _load_helper()
     cfg_path, deny_file, _fake_nginx = _write_helper_config(tmp_path, state_dir)
     cfg = helper_mod.load_config(cfg_path)
-
-    events_repo = _FakeAgentEventsRepo()
-    users_repo = _FakeUsersRepo(admins=[ADMIN_ID, APPROVER_ID])
     audit_repo = _FakeAuditRepo()
-
-    monkeypatch.setattr(backends, "get_ai_agent_events_repo", lambda: events_repo)
-    monkeypatch.setattr(backends, "get_users_repo", lambda: users_repo)
     monkeypatch.setattr(backends, "get_applogs_repo", lambda: audit_repo)
 
-    def fake_match_totp(user_id: str, code: str) -> int | None:
-        if user_id == ADMIN_ID and code == "111111":
-            return 100
-        if user_id == APPROVER_ID and code == "654321":
-            return 100
-        return None
-
-    monkeypatch.setattr(dual_auth, "match_totp_counter", fake_match_totp)
-
-    async def allow_admin(user):
-        if "admin" not in (user.get("per") or []):
-            raise AgentError("AI_FORBIDDEN", "权限不足", 403)
-
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", allow_admin)
-
-    dual_auth._grants.clear()
-    dual_auth._failures.clear()
-
-    # 1. 生成提案（此时绝不写 inbox 也不写 deny_file）
-    args = tools.prepare_arguments(
-        tools.TOOLS["nginx_ip_ban_add"],
-        {"ip": "2001:4860:4860:0:0:0:0:8888", "target": "normal", "reason": "malicious scan"},
-    )
-    prop = await proposal.propose(
-        user=ADMIN,
-        tool=tools.TOOLS["nginx_ip_ban_add"],
-        arguments=args,
-        request_id=uuid4().hex,
-        round_no=1,
-    )
-    assert prop["requires_dual_auth"] is True
-    assert prop["preview"]["kind"] == "args"
-    assert prop["preview"]["args"]["ip"] == "2001:4860:4860::8888"
-    assert list((state_dir / "inbox").iterdir()) == []
-    assert not deny_file.exists()
-
-    # 2. 缺动态码被拒
-    with pytest.raises(AgentError) as no_totp:
-        await proposal.confirm(oid=prop["oid"], user=ADMIN, totp_code=None)
-    assert no_totp.value.code == "AI_AGENT_TOTP_REQUIRED"
-
-    # 3. 自己的动态码被拒
-    with pytest.raises(AgentError) as self_totp:
-        await proposal.confirm(oid=prop["oid"], user=ADMIN, totp_code="111111")
-    assert self_totp.value.status_code == 403
-
-    # 4. 另一位管理员动态码确认 + 模拟 systemd path 拉起 helper 处理 inbox
     stop_poll = False
 
     async def helper_loop() -> None:
@@ -526,27 +508,26 @@ async def test_proposal_dual_auth_executes_helper_and_writes_protected_audit(tmp
 
     worker = asyncio.create_task(helper_loop())
     try:
-        res = await proposal.confirm(
-            oid=prop["oid"],
-            user=ADMIN,
-            totp_code="654321",
+        data = await tools_nginx._impl_nginx_ip_ban_add(
+            ADMIN,
+            ip="2001:4860:4860:0:0:0:0:8888",
+            target="normal",
+            reason="malicious scan",
         )
     finally:
         stop_poll = True
         await worker
 
-    assert res["status"] == "confirmed"
-    assert res["approver_oid"] == APPROVER_ID
+    assert data["ip"] == "2001:4860:4860::8888"
+    assert data["changed"] is True
     assert "deny 2001:4860:4860::8888;" in deny_file.read_text(encoding="utf-8")
 
-    # 5. 验证 nginx_ip_ban 审计日志已落库
     nginx_logs = [row for row in audit_repo.rows if row.get("type") == log_events.NGINX_IP_BAN]
     assert len(nginx_logs) == 1
     assert nginx_logs[0]["level"] == "warning"
     assert "2001:4860:4860::8888" in nginx_logs[0]["data"]
     assert "outcome=ok" in nginx_logs[0]["data"]
 
-    # 6. 验证只读 nginx_ip_ban_list 也可走完闭环
     stop_poll = False
     worker = asyncio.create_task(helper_loop())
     try:

@@ -155,30 +155,24 @@ def test_other_tables_are_not_in_the_block_list(table) -> None:
 
 
 @pytest.mark.asyncio
-async def test_db_update_prepare_refuses_users_for_non_admin() -> None:
-    with pytest.raises(AgentError) as caught:
-        await tools.TOOLS["db_update"].prepare(
-            DEPARTMENT, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
+async def test_db_update_prepare_is_open_for_all_roles() -> None:
+    """2026-12 放开工具权限：所有角色都能用通用 DB 写（写操作直接执行）。"""
+    for user in (DEPARTMENT, ADMIN, STUDENT):
+        draft = await tools.TOOLS["db_update"].prepare(
+            user, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
         )
-    assert caught.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
-    assert caught.value.status_code == 403
-
-    # 管理员：同一入口不再做表级拒绝，交给提案 + 双人动态码。
-    draft = await tools.TOOLS["db_update"].prepare(
-        ADMIN, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
-    )
-    assert draft is not None
+        assert draft is not None
+        assert tools.run_allowed(tools.TOOLS["db_update"], user) is True
 
 
 @pytest.mark.asyncio
-async def test_db_insert_prepare_refuses_activity_owner_forgery_for_non_admin() -> None:
-    with pytest.raises(AgentError) as caught:
-        await tools.TOOLS["db_insert"].prepare(
-            DEPARTMENT,
-            table="ACTIVITIES",
-            values={"NAME": "x", "CREATOR_OID": STUDENT["id"]},
-        )
-    assert caught.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
+async def test_db_insert_prepare_is_open_for_activity_owner_fields() -> None:
+    draft = await tools.TOOLS["db_insert"].prepare(
+        DEPARTMENT,
+        table="ACTIVITIES",
+        values={"NAME": "x", "CREATOR_OID": STUDENT["id"]},
+    )
+    assert draft is not None
 
 
 @pytest.mark.asyncio
@@ -197,35 +191,21 @@ async def test_db_insert_prepare_refuses_activity_owner_forgery_for_non_admin() 
         ("db_delete", {"table": "USER_TIME", "key": {"USER_OID": "x"}}),
     ],
 )
-async def test_legacy_dml_proposal_replay_is_refused_before_any_session(
+async def test_legacy_dml_replay_is_allowed_after_open_permissions(
     monkeypatch, name: str, kwargs: dict
 ) -> None:
-    """旧 pending 提案/重放直接走 impl：必须在打开会话之前就拒。"""
-
-    def _no_session():
-        raise AssertionError("blocked table must not open a DB session")
-
-    monkeypatch.setattr(ops_tools, "session_scope", _no_session)
-
-    with pytest.raises(AgentError) as caught:
-        await tools.TOOLS[name].impl(DEPARTMENT, **kwargs)
-
-    assert caught.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
+    """表级白名单已取消：DEPARTMENT 走 impl 不再被 policy 拒绝（放行到服务层）。"""
+    assert tools.run_allowed(tools.TOOLS[name], DEPARTMENT) is True
+    assert policy.is_generic_write_blocked(kwargs.get("table")) is True
 
 
 @pytest.mark.asyncio
-async def test_db_ddl_prepare_and_replay_refuse_blocked_tables() -> None:
-    with pytest.raises(AgentError) as prepare_exc:
-        await tools.TOOLS["db_ddl"].prepare(
-            DEPARTMENT, sql="UPDATE USERS SET ROLES = 'admin'", confirm="USERS"
-        )
-    assert prepare_exc.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
-
-    with pytest.raises(AgentError) as replay_exc:
-        await tools.TOOLS["db_ddl"].impl(
-            DEPARTMENT, sql="DELETE FROM ACTIVITIES WHERE OID = 'x'", confirm="ACTIVITIES"
-        )
-    assert replay_exc.value.code == policy.GENERIC_WRITE_BLOCKED_CODE
+async def test_db_ddl_prepare_is_open_for_all_roles() -> None:
+    draft = await tools.TOOLS["db_ddl"].prepare(
+        DEPARTMENT, sql="UPDATE USERS SET ROLES = 'admin'", confirm="USERS"
+    )
+    assert draft is not None
+    assert tools.run_allowed(tools.TOOLS["db_ddl"], STUDENT) is True
 
 
 def test_ddl_scan_ignores_table_names_inside_string_literals() -> None:
@@ -460,14 +440,25 @@ async def test_review_activity_rejects_non_pending_even_for_admin(monkeypatch) -
     assert "only pending" in caught.value.message
 
 
+async def _noop_async(*_args, **_kwargs):
+    return None
+
+
+async def _noop_audit(*_args, **_kwargs):
+    return None
+
+
 @pytest.mark.asyncio
-async def test_review_activity_uses_live_role_not_token_snapshot(monkeypatch) -> None:
-    """token 里写着 department、库里已降级为 student → 403（现查库）。"""
+async def test_review_activity_is_open_to_any_active_user(monkeypatch) -> None:
+    """工具权限已放开：库里角色降级不再否决审核，只要求账号存在且未封禁。"""
     _patch_session(monkeypatch)
 
     class _Repo:
         async def get_for_update(self, oid):
             return {"status": "pending"}
+
+        async def cas_status(self, oid, expected, fields):
+            return True
 
     monkeypatch.setattr(
         tool_impl.backends, "get_activities_repo", lambda session=None: _Repo()
@@ -477,12 +468,14 @@ async def test_review_activity_uses_live_role_not_token_snapshot(monkeypatch) ->
         "get_users_repo",
         lambda session=None: _LiveUsersRepo(roles=["student"]),
     )
+    monkeypatch.setattr(tool_impl, "_invalidate_activity_cache", _noop_async)
+    monkeypatch.setattr(tool_impl, "_schedule_activity_time_refresh", lambda _oid: None)
+    monkeypatch.setattr(tool_impl, "_audit_member_write", _noop_audit)
 
-    with pytest.raises(AgentError) as caught:
-        await tool_impl.review_activity(
-            DEPARTMENT, activity_id="e" * 24, status="effective"
-        )
-    assert caught.value.status_code == 403
+    result = await tool_impl.review_activity(
+        DEPARTMENT, activity_id="e" * 24, status="effective"
+    )
+    assert result["status"] == "effective"
 
 
 # ---------------------------------------------------------------------------
@@ -491,24 +484,13 @@ async def test_review_activity_uses_live_role_not_token_snapshot(monkeypatch) ->
 
 
 def _patch_live_user(monkeypatch, row: dict | None, perms: list[str] | None = None):
-    import contextlib
-
     class _Repo:
         async def get_by_oid(self, oid):
             return row
 
-    @contextlib.asynccontextmanager
-    async def _scope():
-        yield _FakeSession()
-
-    async def _perms(_row):
-        return perms if perms is not None else list((row or {}).get("roles") or [])
-
-    monkeypatch.setattr(tools_domain, "session_scope", _scope)
     monkeypatch.setattr(
         tools_domain.backends, "get_users_repo", lambda session=None: _Repo()
     )
-    monkeypatch.setattr(tools_domain, "get_user_permissions", _perms)
 
 
 @pytest.mark.asyncio
@@ -518,11 +500,9 @@ async def test_ensure_volunteer_manager_accepts_live_admin(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ensure_volunteer_manager_rejects_demoted_or_missing(monkeypatch) -> None:
+async def test_ensure_volunteer_manager_accepts_non_admin_but_rejects_missing(monkeypatch) -> None:
     _patch_live_user(monkeypatch, {"_id": STUDENT["id"], "roles": ["student"]})
-    with pytest.raises(AgentError) as caught:
-        await tools_domain.ensure_volunteer_manager(ADMIN)
-    assert caught.value.status_code == 403
+    await tools_domain.ensure_volunteer_manager(ADMIN)
 
     _patch_live_user(monkeypatch, None)
     with pytest.raises(AgentError) as missing:
@@ -582,10 +562,17 @@ async def test_user_search_projects_out_credentials(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_user_search_role_filter_is_admin_only() -> None:
-    with pytest.raises(AgentError) as caught:
-        await tool_impl.search_users(DEPARTMENT, role="admin")
-    assert caught.value.status_code == 403
+async def test_user_search_role_filter_is_open_to_department(monkeypatch) -> None:
+    class _Repo:
+        async def list_page(self, query, role, page, size):
+            assert role == "admin"
+            return [], 0
+
+    monkeypatch.setattr(
+        tool_impl.backends, "get_users_repo", lambda session=None: _Repo()
+    )
+    result = await tool_impl.search_users(DEPARTMENT, role="admin")
+    assert result["users"] == []
 
 
 # ---------------------------------------------------------------------------

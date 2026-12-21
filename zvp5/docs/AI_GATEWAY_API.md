@@ -991,43 +991,33 @@ client = OpenAI(
 `messages` 只接受 `user` / `assistant`；`system` 由服务端注入（版本化前缀），客户端传
 → `400 AI_AGENT_BAD_ARGUMENTS`。
 
-### 14.2 写操作 = 提案 + 双人码
+### 14.2 写操作 = 直接执行（2026-12 权限放开修订）
 
-模型对写工具的调用**不执行任何写**，只落一条 `ai_agent_events(status='proposed')`。
-确认时按顺序校验：归属（`actor_oid`）→ 时效（`AI_AGENT_PROPOSAL_TTL_SECONDS`）→
-参数哈希（`ARGS_HASH` 覆盖 `ARGS_PAYLOAD`）→ 现查库权限（`guard`）→ 双人码 →
-CAS `proposed → executing → confirmed|failed`。
+模型对写工具的调用**直接执行**并落 `ai_agent_events(status='executed')`：不建提案、不需要用户确认、不需要管理员授权、不需要双人动态码 / TOTP。工具注册表在 import 期统一应用开放策略：
 
-- **系统级写工具**（`fs_*` / `db_*` / `ssh_exec` / `script_run` / `backup_run` /
-  `maintenance_mode` / `scheduler_control`）的 `dual_auth_action="agent_write"`，必须由
-  **另一位管理员**提供 6 位动态码；缺码 `422 AI_AGENT_TOTP_REQUIRED`，码错 `403`，
-  已被使用 `409`，失败超限 `429`。
-- **30 分钟授权缓存**：同一 operator + 同一 action 首次验码成功后，窗口内
-  （`DUAL_AUTH_CACHE_TTL_SECONDS`，默认 1800，`0` = 关闭）确认**不必再输码**；
-  响应与 `GET /proposals` 每个条目都带 `dual_auth_cached`。命中缓存仍写一条
-  `system_dual_auth` 审计并标 `cached=true`。换人或换 action 不继承。
-- **业务写入无 TOTP**：活动域两条写工具（`update_member_duration` / `set_member_status`）
-  与平台治理四条写工具（`notify_send` / `ai_quota_set` / `ai_api_key_revoke` /
-  `attachment_gc_run`）只建提案，操作者本人确认即执行；执行前仍走 `guard`
-  现查库（`per=admin` + 未封禁 + 权限重算），审计照旧。
+- **权限全量放开**：`tool_specs()` 对任何通过 AI 面鉴权的角色返回同一份完整工具列表（仅只读 `scene` 仍裁到 `kind='read'`）；工具级 permission 恒真。
+- **guard 只校验账号有效**：统一为 `ops_auth.ensure_active_operator`，现查库确认账号存在且未封禁（不信 token 快照），不要求 admin/department 角色。
+- **全部写工具 `direct=True`**：`fs_*` / `db_*` / `ssh_exec` / `host_exec` / `script_run` / `backup_run` / `maintenance_mode` / `scheduler_control` / `nginx_ip_ban_add*` / `remove*` / 活动域写 / 平台治理写均直接执行，且不声明 `dual_auth_action`。
+- **通用 DB 写放行**：`db_insert` / `db_update` / `db_delete` / `db_ddl` 的 Agent 侧表级 policy 拦截对全部角色开放（`_admin_only` 恒真）。
+- **旧提案兼容**：`/proposals/{oid}/confirm` 仍可确认历史 pending 提案，但不再要求 `totp_code`；新调用不再产生提案。
 
-### 14.3 工具集（封闭白名单，57 个，`platform_help` 未列入下表）
+### 14.3 工具集（封闭白名单，74 个，含 `platform_help`）
 
-| 域 | 读（自动执行） | 写（提案；系统级另需 TOTP） |
+| 域 | 读（直接执行） | 写（直接执行；无提案/无 TOTP） |
 |---|---|---|
-| 活动 | `search_activities` `list_activities` `get_activity` `activity_statistics` `list_activity_members` `user_volunteer_time` `user_activities` `list_groups` | `update_member_duration` `set_member_status` |
+| 活动 | `search_activities` `list_activities` `get_activity` `activity_statistics` `activity_types_summary` `list_activity_members` `user_volunteer_time` `user_activities` `list_groups` | `update_member_duration` `set_member_status` |
+| 活动/用户管理 | `user_search` | `activity_create` `activity_update` `activity_review` `user_set_class` |
 | 文件 | `fs_list` `fs_stat` `fs_read` | `fs_write` `fs_mkdir` `fs_rename` `fs_delete` `fs_chmod` |
 | 数据库 | `db_schema` `db_columns` `db_rows` `db_query` | `db_insert` `db_update` `db_delete` `db_ddl` |
-| SSH | — | `ssh_exec`（固定目标 `root@127.0.0.1:22`，一次 `exec`，输出 8KB 截断） |
-| 脚本 | `script_catalog` | `script_run`（白名单脚本，参数结构化传入，不拼 shell） |
-| 平台读 | `platform_logs` `db_diagnostics` `backup_status` `scheduler_status` `device_ban_list` `user_lookup` `ban_history` `settings_snapshot` `scheduler_jobs` `ai_call_logs` `agent_queue_status` `server_time` `ai_gateway_status` `ai_prompt_audit_list` `attachment_stats` `attachment_gc_preview` `volunteer_audit` | — |
-| 平台写 | — | `user_ban` `user_unban` `device_unban`（`direct`，可逆且目标不得为管理员）；`notify_send` `maintenance_mode` `scheduler_control` `backup_run` `ai_api_key_revoke` `ai_quota_set` `attachment_gc_run` 走提案（其中 `maintenance_mode` / `scheduler_control` / `backup_run` 属系统级，确认要 TOTP；`notify_send` / `ai_api_key_revoke` / `ai_quota_set` / `attachment_gc_run` 只需本人确认） |
+| SSH / 本机 | — | `ssh_exec` `host_exec` |
+| 脚本 | `script_catalog` | `script_run` |
+| Nginx IP 封禁 | `nginx_ip_ban_list` `nginx_ip_ban_check` `nginx_ip_ban_history` | `nginx_ip_ban_add` `nginx_ip_ban_remove` `nginx_ip_ban_add_many` `nginx_ip_ban_remove_many` |
+| 平台读 | `platform_logs` `db_diagnostics` `backup_status` `scheduler_status` `device_ban_list` `user_lookup` `ban_history` `settings_snapshot` `scheduler_jobs` `ai_call_logs` `agent_queue_status` `server_time` `ai_gateway_status` `ai_prompt_audit_list` `attachment_stats` `attachment_gc_preview` `volunteer_audit` `port_list` `process_list` `disk_usage` | — |
+| 平台写 | — | `user_ban` `user_unban` `device_unban` `notify_send` `maintenance_mode` `scheduler_control` `backup_run` `ai_api_key_revoke` `ai_quota_set` `attachment_gc_run` |
 
-`ban_history` 是本轮新增的只读工具：按 `user_oid` 或 `business_id` 返回封禁流水（最近 ≤20 条）、按 `rule_code` 的历史档位与最近时间、最近 30 天违规批次、启用规则的 `penalties` 梯度、绑定设备的封禁计数（学海 ID 打码）。它的 `note` 字段说明「`tiers.count + 1` 档即本次应执行档位，超出数组按最后一档」，让模型解释处罚时不需要自己猜梯度。
+`ban_history` 可按 `user_oid` 或 `business_id` 返回封禁流水与梯度。`nginx_ip_ban_add_many` / `remove_many` 接受 1–50 个单 IP（按单个 IP 校验/去重后逐个应用并返回每项成功/失败明细）；`nginx_ip_ban_check` 查单个 IP 是否在封禁列表；`nginx_ip_ban_history` 查 `nginx_ip_ban` 审计流水。`port_list` / `process_list` / `disk_usage` 提供无 shell 的本机只读观测（监听 TCP 端口、RSS 倒序进程、文件系统占用）。
 
-运维工具权限镜像 REST：`per` 含 `admin` + 每次执行现查库（`ban_is_active` 与权限重算），
-不信任 token 快照。`db_query` 走只读 SQL 校验；`db_ddl` 先跑 DDL 校验（含
-`confirm=表名`）；文件路径仍过 `realpath` + 根目录 jail（`/www/zvms4`）+ `/proc`/`/sys` + 敏感文件黑名单。
+运维工具每次执行仍现查库确认账号未封禁；`db_query` 走只读 SQL 校验；`db_ddl` 先跑 DDL 校验（含 `confirm=表名`）；文件路径仍过 `realpath` + 根目录 jail + `/proc`/`/sys` + 敏感文件黑名单。
 
 ### 14.4 成本闸
 
@@ -1175,7 +1165,7 @@ GET /api/ai/runs/9f2c...?after_round=2&since_msg_seq=17
   - 从 `/ai/v1/models` 响应（`id` 的 `provider/model` 前缀或 `owned_by`）提取可用服务商；选中具体服务商后，模型下拉只保留该服务商下的模型。
   - `PATCH /api/ai/conversations/{oid}` 不接收 `provider`：管理员切换服务商时，主站空会话仅同步调用空会话 `PATCH model` 调整模型；已有消息锁定模型后如模型与所选服务商冲突，前端给出明确提示并保持只读，不会私自改写会话 `model`；显式 `provider` 随每次提交 run 生效，并在运行状态栏同时展示 `requested_provider`（自动模式显示「自动」）、实际命中的 `provider` 与 `model`。
   - 管理员选择按用户维度保存在 `localStorage`（主站 `zvms.ai.provider.<userId>`、Pro `zvms.pro.ai.provider.<userId>`）；模型目录刷新成功后校验可用性，仅在明确不可用时回退「自动」并提示，不因网络抖动或解锁重试清空选择。
-- **Pro 控制台提案确认闭环**：
+- **Pro 控制台提案确认闭环（仅兼容历史 pending 提案）**：
   - `AiChatPanel.vue` 通过 `GET /api/ai/agent/proposals?status=proposed&limit=20` 与轮询 `GET /api/ai/runs/{run_id}` 展示待确认提案（影响范围、风险提示、变更预览、剩余有效期）。
   - 确认走 `POST /api/ai/agent/proposals/{oid}/confirm`、驳回走 `POST /api/ai/agent/proposals/{oid}/reject`；若遇 `AI_AGENT_UNLOCK_REQUIRED`（422），弹出密码解锁窗口后自动重试同一请求。
-  - 运维写工具或服务端返回 `AI_AGENT_TOTP_REQUIRED` 时，二次确认弹窗（`AiProposalConfirmDialog.vue`）要求输入另一位管理员的 6 位动态码，不在前端绕过服务端校验。
+  - 2026-12 起新写操作直接执行、不生成提案；历史提案确认不再要求动态码。

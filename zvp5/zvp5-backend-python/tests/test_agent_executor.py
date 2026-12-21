@@ -506,12 +506,15 @@ async def test_unknown_tool_is_denied_and_the_run_continues(monkeypatch, env) ->
 
 
 @pytest.mark.asyncio
-async def test_permission_denied_tool_is_logged_as_denied(monkeypatch, env) -> None:
+async def test_banned_user_tool_call_is_logged_as_denied(monkeypatch, env) -> None:
     _audit, events, _quota, _activities, _capture = env
-    # 这个用例测的是「学生的写工具被拒」，不是额度：V043 把学生的角色级 AF
-    # 额度默认降到 0，不额外给一格额度的话请求会先触发 ``insufficient_quota``，
-    # 连工具都走不到。额度只放宽到「够执行这一轮」，权限判定不动。
     monkeypatch.setitem(policy._quotas, ("student", "af"), 1000)
+
+    class _BannedRepo:
+        async def get_by_oid(self, oid):
+            return {"_id": oid, "banned": 1, "ban_reason": "spam", "ban_until": None}
+
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: _BannedRepo())
     upstream = ScriptedUpstream(
         [
             _completion(
@@ -540,27 +543,42 @@ async def test_permission_denied_tool_is_logged_as_denied(monkeypatch, env) -> N
 
 
 @pytest.mark.asyncio
-async def test_student_with_ai_agent_enabled_is_denied_list_activity_members(
+async def test_student_with_ai_agent_enabled_can_list_activity_members(
     monkeypatch, env
 ) -> None:
     _audit, events, _quota, _activities, _capture = env
+    oid = "a" * 24
     monkeypatch.setitem(policy._features, ("student", "ai.agent"), True)
     monkeypatch.setitem(policy._quotas, ("student", "af"), 1000)
 
-    class _NoReadMembersRepo:
-        async def list_raw(self, *_args, **_kwargs):
-            raise AssertionError("members repo must not run for denied student")
+    class _Acts:
+        async def get(self, _oid: str):
+            return {"_id": oid, "name": "test"}
 
-    monkeypatch.setattr(backends, "get_members_repo", lambda session=None: _NoReadMembersRepo())
+    class _Members:
+        async def list_raw(self, _aid: str, **kwargs):
+            return [
+                {
+                    "_id": "m1",
+                    "member": "u1",
+                    "member_name": "张三",
+                    "mode": "on-campus",
+                    "status": "effective",
+                    "duration": 2.0,
+                }
+            ], 1
+
+    monkeypatch.setattr(backends, "get_members_repo", lambda session=None: _Members())
+    monkeypatch.setattr(backends, "get_activities_repo", lambda session=None: _Acts())
     upstream = ScriptedUpstream(
         [
             _completion(
                 "",
                 tool_calls=[
-                    _tool_call("list_activity_members", {"activity_id": "a" * 24, "search": ""})
+                    _tool_call("list_activity_members", {"activity_id": oid, "search": ""})
                 ],
             ),
-            _completion("denied"),
+            _completion("ok"),
         ]
     )
     monkeypatch.setattr(providers, "chat_completion", upstream)
@@ -571,12 +589,12 @@ async def test_student_with_ai_agent_enabled_is_denied_list_activity_members(
         model=MODEL,
     )
 
-    assert result["events"][0]["status"] == "denied"
-    assert events.rows[0]["status"] == "denied"
+    assert result["events"][0]["status"] == "executed"
+    assert events.rows[0]["status"] == "executed"
     assert events.rows[0]["tool_name"] == "list_activity_members"
     assert events.rows[0]["tool_kind"] == "read"
     tool_msg = json.loads(upstream.payloads[1]["messages"][3]["content"])
-    assert tool_msg == {"error": "permission_denied", "tool": "list_activity_members"}
+    assert tool_msg["total"] == 1
 
 
 @pytest.mark.asyncio
@@ -845,15 +863,24 @@ async def test_sixth_tool_call_in_one_round_is_not_executed(monkeypatch, env) ->
 
 
 @pytest.mark.asyncio
-async def test_proposal_creation_failure_is_recorded_as_failed_event(
+async def test_direct_write_failure_is_recorded_as_failed_event(
     monkeypatch, env
 ) -> None:
     _audit, events, _quota, _activities, _capture = env
 
-    async def boom(**_kwargs):
-        raise AgentError("AI_AGENT_PREVIEW_FAILED", "preview failed", 400)
+    async def boom(*_args, **_kwargs):
+        raise AgentError("AI_AGENT_TOOL_FAILED", "write failed", 502)
 
-    monkeypatch.setattr(executor.proposal, "propose", boom)
+    async def ok_guard(_user):
+        return None
+
+    from dataclasses import replace
+
+    monkeypatch.setitem(
+        tools.TOOLS,
+        "set_member_status",
+        replace(tools.TOOLS["set_member_status"], impl=boom, guard=ok_guard),
+    )
     upstream = ScriptedUpstream(
         [
             _completion(
@@ -869,7 +896,7 @@ async def test_proposal_creation_failure_is_recorded_as_failed_event(
                     )
                 ],
             ),
-            _completion("提案失败了"),
+            _completion("写失败了"),
         ]
     )
     monkeypatch.setattr(providers, "chat_completion", upstream)
@@ -879,8 +906,8 @@ async def test_proposal_creation_failure_is_recorded_as_failed_event(
     assert result["proposals"] == []
     assert result["events"][0]["status"] == "failed"
     assert events.rows[0]["status"] == "failed"
-    assert "提案创建失败" in events.rows[0]["result_summary"]
-    assert "proposal_failed" in upstream.payloads[1]["messages"][3]["content"]
+    assert "执行失败" in events.rows[0]["result_summary"]
+    assert "tool_failed" in upstream.payloads[1]["messages"][3]["content"]
 
 
 @pytest.mark.asyncio

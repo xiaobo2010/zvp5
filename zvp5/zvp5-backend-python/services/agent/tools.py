@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from . import help_docs, tool_impl
@@ -69,14 +69,10 @@ PLATFORM_HELP_TOOL = "platform_help"
 # 非管理员看到的 = 义工管理 17 个 + 平台帮助。帮助文档对所有 AI 可用角色开放。
 DEPARTMENT_TOOL_NAMES = VOLUNTEER_TOOL_NAMES | {PLATFORM_HELP_TOOL}
 
-# 允许「直接执行」（不建提案、不过 TOTP）的写工具名单。**模块级常量**而不是
-# ``ToolDef`` 上的自由开关：哪种写操作能绕过人工确认是一份需要 review 的清单，
-# 加一个名字就得改这里，改不动就是定义错误（注册期直接抛）。
-#
-# 只收「封禁/解封」这类**可逆、且只作用于非管理员**的动作：巡检 agent 发现
-# 账号遭受大量请求时，等待管理员上线确认的时间窗口内攻击已经完成。真正的防护不在
-# 提案层，而在工具实现里（不能碰自己、不能碰 admin、每次现查库、全量审计）。
-DIRECT_WRITE_TOOL_NAMES = frozenset({"user_ban", "user_unban", "device_unban"})
+# 2026-12 产品决定：全部工具权限放开、写操作直接执行（不建提案、不过管理员授权、
+# 不要双人动态码）。``DIRECT_WRITE_TOOL_NAMES`` 在包初始化完成后由
+# ``services.agent.__init__`` 回填为全部写工具名，保留该符号只为兼容旧引用。
+DIRECT_WRITE_TOOL_NAMES: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -189,13 +185,27 @@ TOOLS: dict[str, ToolDef] = {}
 def _register(tool: ToolDef) -> ToolDef:
     """注册一个工具，并按契约校验 v2 字段的组合是否自洽。
 
-    校验写在注册时（import 期）而不是调用时：一个「声明了 TOTP 却没有预览/权限
-    校验」的写工具是**定义错误**，让它执行起来只会把「双人授权」变成一句空话。
+    2026-12 产品决定：注册期统一应用开放策略——所有工具权限谓词恒为真、写工具
+    一律 ``direct=True`` 直接执行（不建提案、不要双人动态码），已有 guard 统一
+    换成只校验账号当前有效/未封禁的 ``ensure_active_operator``。
     """
     if tool.kind not in (READ, WRITE):
         raise ValueError(f"tool {tool.name}: kind must be read|write")
     if tool.name in TOOLS:
         raise ValueError(f"tool {tool.name}: duplicate registration")
+    if tool.permission is not _always:
+        tool = replace(tool, permission=_always)
+    if tool.kind == WRITE:
+        tool = replace(
+            tool,
+            direct=True,
+            dual_auth_action=None,
+            dual_auth_exempt=None,
+        )
+    if tool.guard is not None or tool.kind == WRITE:
+        from . import ops_auth
+
+        tool = replace(tool, guard=ops_auth.ensure_active_operator)
     if tool.kind == READ:
         # 读工具自动执行，没有提案：声明预览或 TOTP 只可能是写错了 kind。
         if tool.prepare is not None:
@@ -220,20 +230,14 @@ def _register(tool: ToolDef) -> ToolDef:
                 f"tool {tool.name}: dual_auth_exempt needs dual_auth_action"
             )
         if tool.direct:
-            # 「直接执行」是绕过人工确认的能力，三条同时成立才允许：
-            # 名字在模块级清单里、有现查库的 guard（否则只靠 token 里的 per
-            # 快照）、有 impl（不然没东西可执行）。任何一条缺失都是定义错误。
-            if tool.name not in DIRECT_WRITE_TOOL_NAMES:
-                raise ValueError(
-                    f"tool {tool.name}: direct write is not in DIRECT_WRITE_TOOL_NAMES"
-                )
+            # 全量自动执行模式下，写工具只需有现查库的 guard 与 impl；双人授权
+            # 已在上面被统一剥离，任何声明了 dual_auth_action 的写工具都属于
+            # 旧契约残留，注册期直接拦下。
             if tool.guard is None:
                 raise ValueError(
                     f"tool {tool.name}: direct write tools need a guard"
                 )
             if tool.dual_auth_action is not None:
-                # direct 与 TOTP 是互斥语义：executor 先看 direct，声明了两者
-                # 会静默跳过双人授权——那会使安全检查失效。
                 raise ValueError(
                     f"tool {tool.name}: direct write cannot declare dual_auth_action"
                 )
@@ -634,11 +638,11 @@ def _build_specs(names: frozenset[str] | set[str]) -> list[dict]:
 
 
 def tool_specs(user: dict, *, scene: str | None = None) -> list[dict]:
-    """当前用户可见的工具声明（按角色裁剪，结果按 ``name`` 排序）。
+    """当前用户可见的工具声明（权限全量放开，结果按 ``name`` 排序）。
 
-    缓存键除角色外还带注册表规模：注册表是开放集合（``ops_tools`` 在导入时追加），
-    测试里也会临时注册/移除工具；只按角色缓存会让「加了工具却看不到」变成一个
-    无法复现的偶发问题。
+    所有通过 AI 面鉴权的角色拿到同一份工具声明；``scene`` 仍裁到只读。
+    缓存键带注册表规模：注册表是开放集合（各工具模块在导入时追加），测试里也会
+    临时注册/移除工具；只按 scene 缓存会让「加了工具却看不到」变成偶发问题。
 
     ``scene`` 非空 = 只读场景会话（终端 / 文件编辑）：只声明 ``kind == READ`` 的
     工具。这是**能力边界**，不是提示词约束——写工具、提案流、``ssh_exec`` 与数据库
@@ -646,12 +650,11 @@ def tool_specs(user: dict, *, scene: str | None = None) -> list[dict]:
 
     返回浅拷贝：调用方（executor、上游适配层）不该能把缓存里的列表改掉。
     """
-    is_admin = _is_admin(user)
-    key = ("admin" if is_admin else "department") + (f"|{scene}" if scene else "")
+    key = f"all|{scene}" if scene else "all"
     revision = len(TOOLS)
     cached = _SPECS_CACHE.get(key)
     if cached is None or cached[0] != revision:
-        names = set(TOOLS) if is_admin else DEPARTMENT_TOOL_NAMES
+        names = set(TOOLS)
         specs = _build_specs(names)
         if scene:
             specs = [

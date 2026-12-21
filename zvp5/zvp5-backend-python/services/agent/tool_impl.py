@@ -24,16 +24,13 @@ from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from fastapi import HTTPException
-
 from db import backends, cache
 from db.ids import InvalidOid, is_valid_oid, normalize_oid
 from db.oracle.session import session_scope
 from util.activity_statistics import describe_durations, to_mcp_statistics
+from util.ban import ban_is_active
 from util.calculate import calculate_user_time
 from util.dual_auth import audit_system_op
-from util.group import get_user_permissions
-from util.permission import volunteer
 from util.user import user_profile
 from util.validation import (
     validate_activity_description,
@@ -702,9 +699,7 @@ async def review_activity(
     与 REST 审核端点（``routers/activities_router.modify_activity_status_v2``）
     共用同一套业务规则，只是把边界收得更紧：
 
-    * 权限用 ``volunteer.validate_check_permission(strict=True)``，且 **per 取自同一
-      事务里锁定的当前用户行**（``get_for_update`` 不经过读穿缓存）——撤权/降级
-      在确认时立刻生效，不使用 token 快照；
+    * 权限已全量放开：只确认当前用户行存在且未封禁，不按角色否决；
     * Agent **只审核 ``pending``**：提案生成后状态若被他人推进，确认时直接 409，
       不会用旧提案把已生效的活动改成别的状态（不静默覆盖）；
     * 读在 ``get_for_update`` 行锁内完成，写用期望状态 CAS，提交后再失效缓存并
@@ -728,23 +723,12 @@ async def review_activity(
             if current is None:
                 raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
 
-            # 现查库（transaction-bound，无缓存）重算操作者权限，再走与 REST 相同的
-            # 审核权限函数；复制一份角色判断会随策略漂移。
+            # 工具权限已全量放开：只确认操作者账号仍存在且未封禁，不再按角色否决。
             actor_row = await backends.get_users_repo(session).get_by_oid(actor)
             if actor_row is None:
                 raise AgentError("AI_AGENT_FORBIDDEN", "权限不足", 403)
-            live_user = {
-                **user,
-                "per": list(await get_user_permissions(actor_row) or []),
-            }
-            try:
-                await volunteer.validate_check_permission(
-                    live_user, current, strict=True
-                )
-            except HTTPException as exc:
-                raise AgentError(
-                    "AI_AGENT_FORBIDDEN", str(exc.detail), 403
-                ) from None
+            if ban_is_active(actor_row):
+                raise AgentError("USER_BANNED", "当前账号处于封禁状态", 403)
 
             expected = str(current.get("status") or "")
             if expected != "pending":
@@ -857,8 +841,6 @@ async def search_users(
             f"role must be one of: {', '.join(ROLE_WHITELIST)}",
             400,
         )
-    if wanted_role and "admin" not in (user.get("per") or []):
-        raise AgentError("AI_AGENT_FORBIDDEN", "role filter is admin-only", 403)
     page = max(1, int(page))
     size = max(1, min(int(size), 100))
     rows, total = await backends.get_users_repo().list_page(

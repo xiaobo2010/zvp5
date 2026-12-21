@@ -293,12 +293,11 @@ def test_platform_tools_are_registered_with_frozen_kinds() -> None:
         assert _tool(name).kind == kind, name
 
 
-def test_platform_tools_are_admin_only_and_guarded() -> None:
+def test_platform_tools_are_open_to_all_roles() -> None:
     for name in PLATFORM_TOOLS:
         tool = _tool(name)
-        assert tool.permission(ADMIN) is True, name
-        assert tool.permission(STUDENT) is False, name
-        assert tools.run_allowed(tool, STUDENT) is False, name
+        for user in (ADMIN, STUDENT):
+            assert tools.run_allowed(tool, user) is True, (name, user)
 
 
 def test_platform_write_tools_are_direct_without_dual_auth() -> None:
@@ -354,39 +353,31 @@ def test_direct_is_refused_on_read_tools() -> None:
     assert "probe_direct_read" not in tools.TOOLS
 
 
-def test_direct_is_refused_for_unlisted_names() -> None:
-    with pytest.raises(ValueError, match="DIRECT_WRITE_TOOL_NAMES"):
-        tools._register(
-            tools.ToolDef(
-                name="probe_direct_write",
-                description="probe",
-                kind=tools.WRITE,
-                params=_params(),
-                permission=lambda user: True,
-                impl=_noop_impl,
-                guard=_noop_guard,
-                direct=True,
-            )
+def test_any_write_is_registered_direct_with_active_guard() -> None:
+    from services.agent import ops_auth
+
+    tool = tools._register(
+        tools.ToolDef(
+            name="probe_direct_write",
+            description="probe",
+            kind=tools.WRITE,
+            params=_params(),
+            permission=lambda user: False,
+            impl=_noop_impl,
         )
-    assert "probe_direct_write" not in tools.TOOLS
+    )
+    try:
+        assert tool.direct is True
+        assert tool.dual_auth_action is None
+        assert tool.guard is ops_auth.ensure_active_operator
+        assert tools.run_allowed(tool, STUDENT) is True
+    finally:
+        tools.TOOLS.pop("probe_direct_write", None)
 
 
-def test_direct_requires_a_guard_and_an_impl() -> None:
-    """允许清单里的名字也不是白名单：没有 guard/impl 一样是定义错误。"""
+def test_write_registration_requires_impl_and_strips_dual_auth() -> None:
     original = tools.TOOLS.pop("user_unban")
     try:
-        with pytest.raises(ValueError, match="need a guard"):
-            tools._register(
-                tools.ToolDef(
-                    name="user_unban",
-                    description="probe",
-                    kind=tools.WRITE,
-                    params=_params(),
-                    permission=lambda user: True,
-                    impl=_noop_impl,
-                    direct=True,
-                )
-            )
         with pytest.raises(ValueError, match="must declare impl"):
             tools._register(
                 tools.ToolDef(
@@ -397,24 +388,25 @@ def test_direct_requires_a_guard_and_an_impl() -> None:
                     permission=lambda user: True,
                     impl=None,  # type: ignore[arg-type]
                     guard=_noop_guard,
-                    direct=True,
                 )
             )
-        with pytest.raises(ValueError, match="cannot declare dual_auth_action"):
-            tools._register(
-                tools.ToolDef(
-                    name="user_unban",
-                    description="probe",
-                    kind=tools.WRITE,
-                    params=_params(),
-                    permission=lambda user: True,
-                    impl=_noop_impl,
-                    guard=_noop_guard,
-                    dual_auth_action=WRITE_AUTH_ACTION,
-                    direct=True,
-                )
+        stripped = tools._register(
+            tools.ToolDef(
+                name="user_unban",
+                description="probe",
+                kind=tools.WRITE,
+                params=_params(),
+                permission=lambda user: True,
+                impl=_noop_impl,
+                guard=_noop_guard,
+                dual_auth_action=WRITE_AUTH_ACTION,
+                direct=True,
             )
+        )
+        assert stripped.dual_auth_action is None
+        assert stripped.direct is True
     finally:
+        tools.TOOLS.pop("user_unban", None)
         tools.TOOLS["user_unban"] = original
     assert tools.TOOLS["user_unban"] is original
 
@@ -962,32 +954,34 @@ async def test_executor_executes_direct_write_without_a_proposal(env, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_executor_still_proposes_existing_write_tools(env, monkeypatch):
-    seen: list[dict] = []
+async def test_executor_executes_all_writes_directly(env, monkeypatch):
+    hits: list[dict] = []
 
-    async def _propose(**kwargs):
-        seen.append(kwargs)
-        return {
-            "oid": "proposal-1",
-            "summary": "修改时长",
-            "expires_at": "2026-01-01T00:10:00",
-            "requires_dual_auth": False,
-        }
+    async def _impl(user, **kwargs):
+        hits.append(kwargs)
+        return {"kind": "duration", "changed": True}
 
-    monkeypatch.setattr(executor.proposal, "propose", _propose)
+    async def _guard(user):
+        return None
+
+    monkeypatch.setitem(
+        tools.TOOLS,
+        "update_member_duration",
+        replace(_tool("update_member_duration"), impl=_impl, guard=_guard),
+    )
 
     message, created, status, _note = await _run_tool(
         "update_member_duration",
         {"activity_id": "act-1", "member_id": "member-1", "duration": 2.5},
     )
 
-    assert status == "proposed"
-    assert created["oid"] == "proposal-1"
-    assert seen and seen[0]["tool"].name == "update_member_duration"
-    # 提案路径本就不写工具事件（记录在 proposals 表里），这里同时验证「行为未变」
-    # 验证：direct 分支才新增事件记录，既有写工具字段未变。
-    assert env.events.rows == []
-    assert json.loads(message["content"])["status"] == "proposed"
+    assert status == "executed"
+    assert created is None
+    assert hits == [
+        {"activity_id": "act-1", "member_id": "member-1", "duration": 2.5}
+    ]
+    assert env.events.rows[-1]["status"] == "executed"
+    assert json.loads(message["content"])["direct"] is True
 
 
 @pytest.mark.asyncio

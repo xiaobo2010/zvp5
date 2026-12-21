@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from services.agent import executor, tools, tools_scripts
+from services.agent import executor, ops_auth, tools, tools_scripts
 from services.agent.ops_tools import WRITE_AUTH_ACTION
 from services.agent.proposal import ProposalDraft
 from services.agent.tool_impl import AgentError
@@ -85,19 +85,20 @@ def patch_exec(monkeypatch, process: FakeProcess) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def test_catalog_is_read_only_and_script_run_is_a_totp_write() -> None:
+def test_catalog_is_read_only_and_script_run_is_direct_without_totp() -> None:
     catalog = tools.TOOLS["script_catalog"]
     assert catalog.kind == tools.READ
     assert catalog.prepare is None
     assert catalog.dual_auth_action is None
-    assert catalog.guard is not None
+    assert catalog.guard is ops_auth.ensure_active_operator
 
     runner = tools.TOOLS["script_run"]
     assert runner.kind == tools.WRITE
     assert runner.prepare is not None
-    assert runner.dual_auth_action == WRITE_AUTH_ACTION
-    assert runner.guard is not None
-    assert runner.direct is False
+    assert runner.dual_auth_action is None
+    assert runner.guard is ops_auth.ensure_active_operator
+    assert runner.direct is True
+    assert "script_run" in tools.DIRECT_WRITE_TOOL_NAMES
 
 
 def test_registry_is_a_fixed_whitelist_inside_the_repository() -> None:
@@ -317,10 +318,10 @@ def test_tool_schema_rejects_names_outside_the_registry() -> None:
     assert kwargs == {"name": "clear_device_bans", "before": "2026-10-01"}
 
 
-def test_non_admin_cannot_run_scripts() -> None:
+def test_all_roles_can_run_scripts() -> None:
     assert tools.run_allowed(tools.TOOLS["script_run"], ADMIN) is True
-    assert tools.run_allowed(tools.TOOLS["script_run"], STUDENT) is False
-    assert tools.run_allowed(tools.TOOLS["script_catalog"], STUDENT) is False
+    assert tools.run_allowed(tools.TOOLS["script_run"], STUDENT) is True
+    assert tools.run_allowed(tools.TOOLS["script_catalog"], STUDENT) is True
 
 
 # ---------------------------------------------------------------------------

@@ -23,7 +23,7 @@ import pytest
 
 from db import system_state
 from services import adb_backup
-from services.agent import tools, tools_ops_extra
+from services.agent import ops_auth, tools, tools_ops_extra
 from services.agent.tool_impl import AgentError
 
 ADMIN = {"id": "000000000000000000000001", "per": ["admin"]}
@@ -91,35 +91,35 @@ def test_read_tools_are_guarded_but_never_proposed() -> None:
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
         assert tool.direct is False, name
-        assert tool.guard is not None, name
-        assert tool.permission is tools_ops_extra._admin_only, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tools.run_allowed(tool, DEPARTMENT) is True, name
 
 
-def test_write_tools_are_proposals_with_dual_auth_and_guard() -> None:
-    """注册期不变量：dual_auth 写必须同时有 prepare + guard，且不得是 direct。"""
+def test_write_tools_are_direct_without_dual_auth() -> None:
+    """2026-12 放开权限：写工具全部 direct、无 TOTP，统一由有效账号 guard 保护。"""
     for name in EXTRA_WRITE:
         tool = _tool(name)
         assert tool.impl is not None, name
-        assert tool.prepare is not None, name
-        assert tool.dual_auth_action == tools_ops_extra.WRITE_AUTH_ACTION, name
-        assert tool.guard is not None, name
-        assert tool.direct is False, name
-        assert name not in tools.DIRECT_WRITE_TOOL_NAMES, name
+        assert tool.dual_auth_action is None, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tool.direct is True, name
+        assert name in tools.DIRECT_WRITE_TOOL_NAMES, name
 
 
-def test_admin_sees_extra_tools_department_does_not() -> None:
+def test_department_and_admin_see_the_same_extra_tools() -> None:
     admin_names = {spec["function"]["name"] for spec in tools.tool_specs(ADMIN)}
     department_names = {
         spec["function"]["name"] for spec in tools.tool_specs(DEPARTMENT)
     }
     assert EXTRA_TOOLS <= admin_names
-    assert not (EXTRA_TOOLS & department_names)
+    assert EXTRA_TOOLS <= department_names
+    assert admin_names == department_names
 
 
 @pytest.mark.parametrize("name", sorted(EXTRA_TOOLS))
-def test_non_admin_is_denied(name: str) -> None:
-    assert tools.run_allowed(_tool(name), ADMIN) is True
-    assert tools.run_allowed(_tool(name), DEPARTMENT) is False
+def test_all_roles_are_allowed(name: str) -> None:
+    for user in (ADMIN, DEPARTMENT):
+        assert tools.run_allowed(_tool(name), user) is True, (name, user)
 
 
 def test_params_and_descriptions_are_well_formed() -> None:
@@ -1093,8 +1093,8 @@ async def _impl_history(**kwargs):
 def test_ban_history_is_registered_read_only() -> None:
     tool = _tool("ban_history")
     assert tool.kind == tools.READ
-    assert tool.permission is tools_ops_extra._admin_only
-    assert tool.guard is not None
+    assert tools.run_allowed(tool, DEPARTMENT) is True
+    assert tool.guard is ops_auth.ensure_active_operator
     assert tool.prepare is None
     assert tool.dual_auth_action is None
     assert tool.direct is False

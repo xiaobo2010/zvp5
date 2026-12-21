@@ -132,20 +132,13 @@ def test_tool_specs_use_the_openai_function_calling_shape() -> None:
         assert function["parameters"] == tools.TOOLS[function["name"]].params
 
 
-def test_department_specs_expose_only_volunteer_tools_and_help() -> None:
-    """学生会看不到运维能力：连声明都不该有。
-
-    执行期的 permission/guard 能否决**调用**，但模型会照着 tools 数组去承诺；
-    「它说能改数据库」本身就是一次事故。
-    """
+def test_department_specs_expose_all_tools_after_open_permissions() -> None:
+    """2026-12 产品决定：工具权限全量放开，所有 AI 角色看到同一份完整声明。"""
     names = [spec["function"]["name"] for spec in tools.tool_specs(DEPARTMENT)]
 
-    # 19 = 活动域 11 + 专用管理 3（create/update/review）+ 用户检索 1
-    #      + 班级归属 1 + 平台帮助 + 封号/解封 2（2026-12 产品决定：学生会保留
-    #      「封号」这一项处置能力，其余运维/平台工具仍不声明）。
-    assert len(names) == 19
-    assert set(names) == tools.VOLUNTEER_TOOL_NAMES | {tools.PLATFORM_HELP_TOOL}
-    assert not [name for name in names if name.startswith(("fs_", "db_", "ssh_"))]
+    assert len(names) == len(tools.TOOLS)
+    assert set(names) == set(tools.TOOLS)
+    assert {"fs_list", "db_ddl", "ssh_exec", "host_exec", "nginx_ip_ban_add"} <= set(names)
 
 
 def test_platform_help_is_declared_for_both_ai_roles() -> None:
@@ -157,9 +150,8 @@ def test_platform_help_is_declared_for_both_ai_roles() -> None:
     assert tool.kind == tools.READ
     assert tool.params["required"] == ["query"]
     assert set(tool.params["properties"]) == {"query"}
-    for user in (ADMIN, DEPARTMENT):
+    for user in (ADMIN, DEPARTMENT, STUDENT):
         assert tools.run_allowed(tool, user) is True, user["per"]
-    assert tools.run_allowed(tool, STUDENT) is False
 
 
 @pytest.mark.asyncio
@@ -179,48 +171,26 @@ async def test_platform_help_returns_markdown_answer() -> None:
 
 
 def test_read_tools_are_open_to_any_authenticated_user() -> None:
-    for name in EXPECTED_READ - {"activity_statistics", "list_activity_members"}:
+    for name in EXPECTED_READ:
         assert tools.run_allowed(tools.TOOLS[name], STUDENT), name
 
 
-def test_list_activity_members_mirrors_the_rest_reader_rule() -> None:
-    tool = tools.TOOLS["list_activity_members"]
-
-    for user in (STUDENT, SECRETARY):
-        assert tools.run_allowed(tool, user) is False
-    for user in (DEPARTMENT, ADMIN):
-        assert tools.run_allowed(tool, user) is True
+def test_list_activity_members_is_open_after_permission_change() -> None:
+    for user in (STUDENT, SECRETARY, DEPARTMENT, ADMIN):
+        assert tools.run_allowed(tools.TOOLS["list_activity_members"], user) is True
 
 
-def test_activity_statistics_mirrors_the_rest_reader_rule() -> None:
-    """统计读取是「团支书及以上」：与 ``activity_statistics_router`` 保持一致。"""
-    tool = tools.TOOLS["activity_statistics"]
-
-    assert tools.run_allowed(tool, STUDENT) is False
-    for user in (SECRETARY, DEPARTMENT, ADMIN):
-        assert tools.run_allowed(tool, user) is True
+def test_activity_statistics_is_open_after_permission_change() -> None:
+    for user in (STUDENT, SECRETARY, DEPARTMENT, ADMIN):
+        assert tools.run_allowed(tools.TOOLS["activity_statistics"], user) is True
 
 
 @pytest.mark.asyncio
-async def test_write_tools_mirror_member_validators() -> None:
-    """写工具的谓词必须与两个成员写校验函数逐一对齐。
-
-    这里**调用真函数**而不是复制条件：校验函数若放宽（比如加了 secretary），
-    谓词没跟着改就会在这条断言上红。
-    """
+async def test_write_tools_are_open_for_all_roles() -> None:
     for name in EXPECTED_WRITE:
         tool = tools.TOOLS[name]
         for user in (ADMIN, DEPARTMENT, SECRETARY, STUDENT):
-            allowed = tools.run_allowed(tool, user)
-            try:
-                # 两个校验函数在「谁能写」上是同一条件；目标参数在分支判定里
-                # 完全没被用到（未授权时才 403）。
-                await volunteer_member.validate_create_permission(user, None, None)
-                await volunteer_member.validate_update_permission(user)
-                expected = True
-            except HTTPException:
-                expected = False
-            assert allowed is expected, f"{name} / {user['per']}"
+            assert tools.run_allowed(tool, user) is True, f"{name} / {user['per']}"
 
 
 def test_permission_predicate_failure_closes_the_gate() -> None:
@@ -360,35 +330,32 @@ def test_read_tools_cannot_declare_prepare_or_dual_auth() -> None:
             tools._register(broken)
 
 
-def test_dual_auth_write_tool_needs_prepare_and_guard() -> None:
-    """声明了 TOTP 却没有预览/权限校验 = 把双人授权做成一句空话。"""
-    with pytest.raises(ValueError):
-        tools._register(_write_tool(dual_auth_action="fs_write"))
-    with pytest.raises(ValueError):
-        tools._register(
-            _write_tool(dual_auth_action="fs_write", prepare=_noop_prepare)
-        )
-    with pytest.raises(ValueError):
-        tools._register(_write_tool(dual_auth_action="fs_write", guard=_noop_guard))
-
+def test_register_normalizes_direct_write_and_strips_dual_auth() -> None:
+    """2026-12 新契约：写工具注册时统一 direct，去掉 TOTP 并换成有效账号 guard。"""
     tool = tools._register(
         _write_tool(
             dual_auth_action="fs_write", prepare=_noop_prepare, guard=_noop_guard
         )
     )
     try:
-        assert tool.dual_auth_action == "fs_write"
+        assert tool.direct is True
+        assert tool.dual_auth_action is None
+        assert tool.dual_auth_exempt is None
+        assert tool.requires_dual_auth({}) is False
+        from services.agent import ops_auth
+        assert tool.guard is ops_auth.ensure_active_operator
     finally:
         tools.TOOLS.pop("fake_write", None)
 
 
-def test_activity_write_tools_do_not_require_totp() -> None:
-    """活动域两条写工具保持 ``requires_dual_auth=false``：行为不变。"""
+def test_activity_write_tools_are_direct_without_totp() -> None:
     for name in EXPECTED_WRITE:
         tool = tools.TOOLS[name]
         assert tool.dual_auth_action is None, name
-        assert tool.prepare is None, name
-        assert tool.guard is None, name
+        assert tool.direct is True, name
+        assert tool.requires_dual_auth({}) is False, name
+        from services.agent import ops_auth
+        assert tool.guard is ops_auth.ensure_active_operator, name
 
 
 @pytest.mark.parametrize(

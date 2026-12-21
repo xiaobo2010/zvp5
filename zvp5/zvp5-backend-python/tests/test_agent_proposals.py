@@ -205,6 +205,14 @@ def _isolated(monkeypatch, quiet_ai_governance):
 
     # 时长重算只影响缓存：替换掉它，本文件就不需要 time 仓储。
     monkeypatch.setattr(tool_impl, "calculate_user_time", noop)
+
+    class _ActiveUsersRepo:
+        async def get_by_oid(self, oid):
+            return {"_id": oid, "banned": 0}
+
+    monkeypatch.setattr(
+        backends, "get_users_repo", lambda session=None: _ActiveUsersRepo()
+    )
     yield
     credentials._cache.clear()
     routing.reset_state()
@@ -552,18 +560,16 @@ async def test_prepare_supplies_the_summary_and_preview(monkeypatch, env) -> Non
 
 
 @pytest.mark.asyncio
-async def test_permission_is_rechecked_at_execution_time(env) -> None:
-    """执行层二次校验：提案是学生生成的，确认时仍然没有写权限 → denied。"""
+async def test_student_proposal_is_auto_approved_after_open_permissions(env) -> None:
+    """工具权限放开后，学生生成的写提案确认时也不再被角色校验拒绝。"""
     events, members = env
     created = await _propose(user={"id": STUDENT_ID, "per": ["student"]})
 
-    with pytest.raises(AgentError) as excinfo:
-        await proposal.confirm(oid=created["oid"], user=STUDENT)
+    result = await proposal.confirm(oid=created["oid"], user=STUDENT)
 
-    assert excinfo.value.status_code == 403
-    assert excinfo.value.code == "AI_AGENT_PROPOSAL_DENIED"
-    assert events.rows[0]["status"] == "denied"
-    assert members.updates == []
+    assert result["status"] == "confirmed"
+    assert events.rows[0]["status"] == "confirmed"
+    assert members.updates == [(MEMBER, {"status": "effective"})]
 
 
 @pytest.mark.asyncio
@@ -790,61 +796,60 @@ async def _propose_db_update(tool, table: str) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_generic_dml_has_no_volunteer_table_exemption(monkeypatch, env) -> None:
-    """义工表不再享受“本人确认即可”的豁免：提案一律要求双人动态码。"""
+async def test_dml_proposals_no_longer_require_dual_auth(monkeypatch, env) -> None:
+    """放开权限后：通用 DML 旧提案确认也不再要求双人动态码。"""
     tool, executed = _db_update_tool(monkeypatch)
     fake = FakeDualAuth()
     monkeypatch.setattr(dual_auth, "require_dual_auth", fake)
 
     created = await _propose_db_update(tool, "ACTIVITIES")
 
-    assert created["requires_dual_auth"] is True
-    with pytest.raises(AgentError) as excinfo:
-        await proposal.confirm(oid=created["oid"], user=ADMIN)
+    assert created["requires_dual_auth"] is False
+    result = await proposal.confirm(oid=created["oid"], user=ADMIN)
 
-    assert excinfo.value.status_code == 422
-    assert excinfo.value.code == "AI_AGENT_TOTP_REQUIRED"
-    assert executed == []
+    assert result["status"] == "confirmed"
+    assert result["approver_oid"] is None
+    assert len(executed) == 1
     assert fake.calls == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["activities", ' "Activities" ', "GROUPS"])
-async def test_dml_table_name_no_longer_changes_authorization(
+async def test_dml_table_name_never_changes_authorization(
     monkeypatch, env, table
 ) -> None:
     tool, _executed = _db_update_tool(monkeypatch)
     created = await _propose_db_update(tool, table)
-    assert created["requires_dual_auth"] is True
+    assert created["requires_dual_auth"] is False
 
 
 @pytest.mark.asyncio
-async def test_platform_table_dml_still_requires_dual_auth(monkeypatch, env) -> None:
+async def test_platform_table_dml_is_auto_approved(monkeypatch, env) -> None:
     tool, executed = _db_update_tool(monkeypatch)
     fake = FakeDualAuth()
     monkeypatch.setattr(dual_auth, "require_dual_auth", fake)
 
     created = await _propose_db_update(tool, "USERS")
 
-    assert created["requires_dual_auth"] is True
-    with pytest.raises(AgentError) as excinfo:
-        await proposal.confirm(oid=created["oid"], user=ADMIN)
+    assert created["requires_dual_auth"] is False
+    result = await proposal.confirm(oid=created["oid"], user=ADMIN)
 
-    assert excinfo.value.status_code == 422
-    assert excinfo.value.code == "AI_AGENT_TOTP_REQUIRED"
-    assert executed == []
+    assert result["status"] == "confirmed"
+    assert len(executed) == 1
     assert fake.calls == []
 
 
 @pytest.mark.asyncio
-async def test_list_fails_closed_when_arguments_are_corrupt(monkeypatch, env) -> None:
+async def test_list_reports_no_dual_auth_even_when_arguments_are_corrupt(
+    monkeypatch, env
+) -> None:
     tool, _executed = _db_update_tool(monkeypatch)
     await _propose_db_update(tool, "ACTIVITIES")
     env[0].rows[0]["args_payload"] = "{not-json"
 
     items = await proposal.list_mine(user=ADMIN, status="proposed", limit=20)
 
-    assert items[0]["requires_dual_auth"] is True
+    assert items[0]["requires_dual_auth"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -994,16 +999,11 @@ async def test_executor_turns_a_write_call_into_a_proposal(monkeypatch, env) -> 
     )
 
     assert result["content"] == "已生成待确认提案。"
-    assert len(result["proposals"]) == 1
-    assert result["proposals"][0]["tool_name"] == "set_member_status"
-    assert result["events"][0]["status"] == "proposed"
-    # 关键：模型调用写工具**不会**写库
-    assert members.updates == []
-    assert events.rows[0]["status"] == "proposed"
-
-    # 用户确认之后才真的写
-    await proposal.confirm(oid=result["proposals"][0]["oid"], user=ADMIN)
+    assert result["proposals"] == []
+    assert result["events"][0]["tool_name"] == "set_member_status"
+    assert result["events"][0]["status"] == "executed"
     assert members.updates == [(MEMBER, {"status": "effective"})]
+    assert events.rows[0]["status"] == "executed"
 
 
 # ---------------------------------------------------------------------------

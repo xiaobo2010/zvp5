@@ -121,62 +121,50 @@ def test_ops_tools_are_registered_with_frozen_kinds() -> None:
 
 
 def test_read_tools_are_guarded_but_never_proposed() -> None:
-    """读工具每次现查权限（``guard``），但不得带 ``prepare``/双人码（契约 §2）。"""
+    """读工具每次现查账号有效（``guard``），但不得带 ``prepare``/双人码。"""
     for name in EXPECTED_READ | PLATFORM_READ:
         tool = _tool(name)
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
         assert tool.direct is False, name
-        assert tool.guard is ops_auth.ensure_system_admin, name
-        assert tool.permission is ops_tools._admin_only, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tools.run_allowed(tool, DEPARTMENT) is True, name
 
 
-def test_write_tools_are_previewed_proposals_with_dual_auth() -> None:
-    """写工具三件套缺一不可：impl、prepare、dual_auth_action。"""
+def test_write_tools_are_direct_without_dual_auth() -> None:
+    """写工具全量开放：impl + 有效账号 guard，direct=True 且不再有双人码。"""
     for name in EXPECTED_WRITE:
         tool = _tool(name)
         assert tool.impl is not None, name
-        assert tool.prepare is not None, name
-        assert tool.dual_auth_action == ops_tools.WRITE_AUTH_ACTION, name
-        assert tool.direct is False, name
-        assert tool.guard is ops_auth.ensure_system_admin, name
+        assert tool.dual_auth_action is None, name
+        assert tool.direct is True, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tool.requires_dual_auth({"table": "USERS"}) is False, name
 
 
-def test_generic_dml_always_requires_dual_auth() -> None:
-    """表级豁免已取消：任何剩余可写的表都要另一位管理员的动态码。
-
-    义工/账号表本身走表级拒绝（见 ``test_agent_domain_tools``），所以“豁免”
-    没有适用对象；留着它只会让平台表也能单人改。
-    """
+def test_generic_dml_never_requires_dual_auth_after_open_permissions() -> None:
     for name in ("db_insert", "db_update", "db_delete"):
         tool = _tool(name)
         assert tool.dual_auth_exempt is None, name
-        assert tool.requires_dual_auth({"table": "ACTIVITIES"}) is True, name
-        assert tool.requires_dual_auth({"table": "USERS"}) is True, name
-        assert tool.requires_dual_auth({"table": "NOTIFICATIONS"}) is True, name
-        assert tool.requires_dual_auth({}) is True, name
+        assert tool.requires_dual_auth({"table": "ACTIVITIES"}) is False, name
+        assert tool.requires_dual_auth({"table": "USERS"}) is False, name
+        assert tool.requires_dual_auth({"table": "NOTIFICATIONS"}) is False, name
+        assert tool.requires_dual_auth({}) is False, name
 
-    assert _tool("db_ddl").requires_dual_auth({"sql": "DROP TABLE X"}) is True
-    assert _tool("fs_write").requires_dual_auth({"path": "/etc/x"}) is True
-    assert _tool("ssh_exec").requires_dual_auth({"command": "id"}) is True
+    assert _tool("db_ddl").requires_dual_auth({"sql": "DROP TABLE X"}) is False
+    assert _tool("fs_write").requires_dual_auth({"path": "/etc/x"}) is False
+    assert _tool("ssh_exec").requires_dual_auth({"command": "id"}) is False
 
 
 def test_platform_write_tools_are_direct_but_guarded() -> None:
-    """直接执行的写工具：有 guard、无提案预览、无 TOTP，且都在允许清单里。"""
+    """直接执行的写工具：有有效账号 guard、无提案预览、无 TOTP。"""
     for name in PLATFORM_WRITE:
         tool = _tool(name)
         assert tool.impl is not None, name
         assert tool.direct is True, name
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
-        # 账号封禁/解封同样对学生会的「封号」能力开放，guard 换成同时接受
-        # admin/department 的现查库校验；设备解封仍只给系统管理员。
-        expected_guard = (
-            ops_auth.ensure_ban_operator
-            if name in ("user_ban", "user_unban")
-            else ops_auth.ensure_system_admin
-        )
-        assert tool.guard is expected_guard, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
         assert name in tools.DIRECT_WRITE_TOOL_NAMES, name
 
 
@@ -193,14 +181,10 @@ def test_params_are_well_formed_json_schema() -> None:
 
 
 @pytest.mark.parametrize("name", sorted(OPS_TOOLS))
-def test_non_admin_is_denied_by_permission(name: str) -> None:
-    """``permission`` 是纯函数校验：封号两项对 department 开放，其余严格 admin。"""
-    assert tools.run_allowed(_tool(name), ADMIN) is True
-    if name in ("user_ban", "user_unban"):
-        assert tools.run_allowed(_tool(name), DEPARTMENT) is True
-    else:
-        assert tools.run_allowed(_tool(name), DEPARTMENT) is False
-    assert tools.run_allowed(_tool(name), {"id": "x", "per": []}) is False
+def test_tool_permissions_are_open_to_all_roles(name: str) -> None:
+    """工具权限全量放开：任何已登录 dict 都可调用（账号有效性由 guard 现查）。"""
+    for user in (ADMIN, DEPARTMENT, {"id": "x", "per": []}):
+        assert tools.run_allowed(_tool(name), user) is True, (name, user)
 
 
 def test_prepare_arguments_enforces_bounds() -> None:
@@ -249,46 +233,56 @@ def test_redact_masks_secrets_and_long_strings() -> None:
 # ---------------------------------------------------------------------------
 
 
+class _GuardUsersRepo:
+    def __init__(self, row=None, *, error: Exception | None = None) -> None:
+        self.row = row
+        self.error = error
+        self.oids: list[str] = []
+
+    async def get_by_oid(self, oid):
+        self.oids.append(oid)
+        if self.error is not None:
+            raise self.error
+        return self.row
+
+
 @pytest.mark.asyncio
 async def test_ensure_system_admin_maps_ban_to_user_banned(monkeypatch) -> None:
-    async def _banned(user):
-        raise HTTPException(
-            status_code=403,
-            detail="USER_BANNED",
-            headers={"X-Ban-Reason": "spam"},
-        )
+    from db import backends
 
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", _banned)
+    repo = _GuardUsersRepo(
+        {"_id": ADMIN["id"], "banned": 1, "ban_reason": "spam", "ban_until": None}
+    )
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: repo)
     with pytest.raises(AgentError) as caught:
         await ops_auth.ensure_system_admin(ADMIN)
 
     assert caught.value.code == "USER_BANNED"
     assert caught.value.status_code == 403
-    assert caught.value.message == "USER_BANNED"
-    assert caught.value.headers["X-Ban-Reason"] == "spam"
+    assert caught.value.headers.get("X-Ban-Reason") == "spam"
 
 
 @pytest.mark.asyncio
-async def test_ensure_system_admin_maps_403_to_ai_forbidden(monkeypatch) -> None:
-    async def _denied(user):
-        raise HTTPException(status_code=403, detail="权限不足")
+async def test_ensure_system_admin_maps_missing_user_to_ai_forbidden(monkeypatch) -> None:
+    from db import backends
 
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", _denied)
+    repo = _GuardUsersRepo(None)
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: repo)
     with pytest.raises(AgentError) as caught:
         await ops_auth.ensure_system_admin(DEPARTMENT)
 
     assert caught.value.code == "AI_FORBIDDEN"
     assert caught.value.status_code == 403
+    assert repo.oids == [DEPARTMENT["id"]]
 
 
 @pytest.mark.asyncio
 async def test_ensure_system_admin_fails_closed(monkeypatch) -> None:
     """校验逻辑自身抛异常也视为拒绝：错误方向只能是「不放行」。"""
+    from db import backends
 
-    async def _broken(user):
-        raise RuntimeError("repo down")
-
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", _broken)
+    repo = _GuardUsersRepo(error=RuntimeError("repo down"))
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: repo)
     with pytest.raises(AgentError) as caught:
         await ops_auth.ensure_system_admin(ADMIN)
 
@@ -297,16 +291,13 @@ async def test_ensure_system_admin_fails_closed(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ensure_system_admin_passes_when_admin(monkeypatch) -> None:
-    seen: list[dict] = []
+async def test_ensure_system_admin_passes_for_non_admin_active_user(monkeypatch) -> None:
+    from db import backends
 
-    async def _ok(user):
-        seen.append(user)
-        return {"id": user["id"]}
-
-    monkeypatch.setattr(ops_auth.system_router, "_require_system_admin", _ok)
-    await ops_auth.ensure_system_admin(ADMIN)
-    assert seen == [ADMIN]
+    repo = _GuardUsersRepo({"_id": DEPARTMENT["id"], "banned": 0})
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: repo)
+    await ops_auth.ensure_system_admin(DEPARTMENT)
+    assert repo.oids == [DEPARTMENT["id"]]
 
 
 # ---------------------------------------------------------------------------

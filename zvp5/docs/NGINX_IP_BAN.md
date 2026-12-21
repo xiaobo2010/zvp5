@@ -12,8 +12,8 @@
 因此采用文件队列 + systemd path 单元解耦特权边界：
 
 ```text
-Admin -> ZVAgent (nginx_ip_ban_list / add / remove)
-  -> 提案 + guard(现查库) + 双人 TOTP（写操作）
+任意 AI 角色 -> ZVAgent (list / check / history / add / remove / add_many / remove_many)
+  -> 直接执行 + guard(现查库确认账号未封禁)；无提案、无管理员授权、无双人 TOTP（2026-12）
   -> services/agent/nginx_ip_ban.py (www-data)
        1. 校验 target / 单 IP / reason
        2. 原子写入 /var/lib/zvp5/nginx-ip-ban/inbox/<request_id>.json
@@ -136,15 +136,14 @@ helper 先写 result、成功后才删除 inbox 请求。result 写失败时：
 
 ### 3.8 工具层与审计边界
 
-- 仅 `admin` 可见及调用（`permission=_admin_only` + `guard=ops_auth.ensure_system_admin`）；
-- `nginx_ip_ban_list` 经 helper `list` 动作读取（只返回受管 IP 列表与本机启用的 target 名，不泄露 `nginx.conf`、`protected_ips`、文件路径或命令）；
-- `nginx_ip_ban_add` / `nginx_ip_ban_remove` 强制走提案 + `WRITE_AUTH_ACTION` 双人 TOTP，`prepare` 与 `impl` 双层校验参数；解封侧不套公网/保护判定（见 3.2）；
+- 2026-12 权限放开：全部工具对所有通过 AI 面鉴权的角色可见且可调用；permission 恒真，guard 统一为 `ops_auth.ensure_active_operator`（只查账号存在且未封禁）；全部写工具 `direct=True` 直接执行，不建提案、不需要管理员授权或双人 TOTP；
+- `nginx_ip_ban_list` / `nginx_ip_ban_check` / `nginx_ip_ban_history` 只读；`list` 经 helper 读取（只返回受管 IP 列表与本机启用的 target 名，不泄露配置/保护地址/命令）；`check` 查单个 IP 是否命中；`history` 查 `app_logs` 的 `nginx_ip_ban` 流水；
+- `nginx_ip_ban_add` / `nginx_ip_ban_remove` 及批量版 `nginx_ip_ban_add_many` / `nginx_ip_ban_remove_many` 直接执行；批量版接受 1–50 个单 IP，先整体校验/去重再逐个应用并返回每项结果；`impl` 校验 target/IP/reason，解封侧不套公网/保护判定（见 3.2）；
 - **应用审计（`APP_LOGS`，`ltype='nginx_ip_ban'`，已加入 `PROTECTED_LTYPES`）记录：**
   - `impl` 阶段每次执行尝试：成功 `outcome=ok`，helper 判定失败 `failed`，超时/结果不可验证 `unknown`；
-  - `prepare` 与 `impl` 的参数校验拒绝（`outcome=failed`，参数值已脱敏截断）；
-  - `list` 查询成功/失败。
-- **不进入该审计的内容**：提案生成/拒绝本身（由 Agent 事件表记录）、TOTP 失败
-  限流（由 `dual_auth` 处理）、helper 侧进程内异常细节（journal）。审计 detail
+  - 参数校验拒绝（`outcome=failed`，参数值已脱敏截断）；
+  - `list` / `check` / `history` 查询成功/失败。
+- **不进入该审计的内容**：helper 侧进程内异常细节（journal）。审计 detail
   会去除控制字符并截断，避免把注入串原样写进日志。
 
 ---

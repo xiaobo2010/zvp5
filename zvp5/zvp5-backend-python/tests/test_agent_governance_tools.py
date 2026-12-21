@@ -230,19 +230,19 @@ def test_read_tools_are_guarded_but_never_proposed() -> None:
         tool = _tool(name)
         assert tool.prepare is None, name
         assert tool.dual_auth_action is None, name
-        assert tool.guard is ops_auth.ensure_system_admin, name
-        assert tool.permission is ops_tools._admin_only, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tools.run_allowed(tool, DEPARTMENT) is True, name
 
 
-def test_write_tools_are_previewed_proposals_without_dual_auth() -> None:
-    """治理写入只要本人确认：提案仍带预览与现查库，但不再要另一位管理员的动态码。"""
+def test_write_tools_are_direct_without_dual_auth() -> None:
+    """治理写入直接执行：无提案、无 TOTP，统一由有效账号 guard 保护。"""
     for name in EXPECTED_WRITE:
         tool = _tool(name)
         assert tool.impl is not None, name
-        assert tool.prepare is not None, name
-        assert tool.guard is ops_auth.ensure_system_admin, name
         assert tool.dual_auth_action is None, name
-        assert tool.direct is False, name
+        assert tool.guard is ops_auth.ensure_active_operator, name
+        assert tool.direct is True, name
+        assert name in tools.DIRECT_WRITE_TOOL_NAMES, name
 
 
 def test_params_are_well_formed_json_schema() -> None:
@@ -255,9 +255,9 @@ def test_params_are_well_formed_json_schema() -> None:
 
 
 @pytest.mark.parametrize("name", sorted(GOVERNANCE_TOOLS))
-def test_non_admin_is_denied_by_permission(name: str) -> None:
+def test_all_roles_are_allowed(name: str) -> None:
     assert tools.run_allowed(_tool(name), ADMIN) is True
-    assert tools.run_allowed(_tool(name), DEPARTMENT) is False
+    assert tools.run_allowed(_tool(name), DEPARTMENT) is True
 
 
 def test_bounds_come_from_module_constants() -> None:

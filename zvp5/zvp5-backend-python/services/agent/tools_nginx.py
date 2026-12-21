@@ -1,11 +1,10 @@
-"""Agent Nginx IP 封禁工具（1 读 + 2 提案写）。
+"""Agent Nginx IP 封禁工具（2 读 + 2 批量/检查/历史 + 原有 1 读 2 写）。
 
 安全边界：
-- 仅 ``admin`` 可见且可执行（``permission=_admin_only`` + ``guard=ops_auth.ensure_system_admin``）。
-- 写操作（``nginx_ip_ban_add`` / ``nginx_ip_ban_remove``）走 ``proposal`` +
-  ``WRITE_AUTH_ACTION`` 双人 TOTP 确认；``prepare`` 与 ``impl`` 均校验 target、IP 与 reason。
-- 不经过 shell 或 ``host_exec``；经 :mod:`services.agent.nginx_ip_ban` 原子写 inbox
-  并等待 root 侧受限 helper 处理后写回 results。
+- 2026-12 产品决定全量放开工具权限：写操作 ``direct`` 直接执行，不建提案、
+  不需要管理员授权或双人动态码；仍由注册期统一 guard 现查库确认账号未封禁。
+- ``impl`` 均校验 target、IP 与 reason；不经过 shell 或 ``host_exec``，经
+  :mod:`services.agent.nginx_ip_ban` 原子写 inbox 并等待受限 helper 处理。
 
 能力边界（本版本）：
 - 只承诺**后端本机 normal target**；模型可见的 target 只有 ``normal``。
@@ -14,6 +13,9 @@
 """
 
 from __future__ import annotations
+
+from db import backends
+from services import log_events
 
 from . import nginx_ip_ban, ops_auth
 from .ops_tools import WRITE_AUTH_ACTION, _admin_only, _cap, _draft, _params
@@ -114,6 +116,168 @@ async def _impl_nginx_ip_ban_remove(
     return _cap(data)
 
 
+async def _impl_nginx_ip_ban_add_many(
+    user: dict,
+    ips: list[str],
+    target: str = nginx_ip_ban.DEFAULT_TARGET,
+    reason: str = "",
+) -> dict:
+    try:
+        clean_target = nginx_ip_ban.normalize_target(target, allow_none=False) or nginx_ip_ban.DEFAULT_TARGET
+        clean_ips = nginx_ip_ban.validate_ban_ips(ips)
+        clean_reason = nginx_ip_ban.validate_reason(reason)
+    except AgentError as exc:
+        await nginx_ip_ban.audit_rejected_arguments(
+            user, action="add_many", target=target, ip=str(ips)[:200], reason=reason, exc=exc
+        )
+        raise
+    results: list[dict] = []
+    applied = 0
+    failed = 0
+    for clean_ip in clean_ips:
+        try:
+            data = await nginx_ip_ban.add_ban(
+                user, ip=clean_ip, target=clean_target, reason=clean_reason
+            )
+            applied += 1
+            results.append(
+                {
+                    "ip": clean_ip,
+                    "ok": True,
+                    "changed": data.get("changed"),
+                    "already_banned": data.get("already_banned"),
+                    "count": data.get("count"),
+                }
+            )
+        except AgentError as exc:
+            failed += 1
+            results.append(
+                {
+                    "ip": clean_ip,
+                    "ok": False,
+                    "error": {
+                        "code": exc.code,
+                        "status_code": exc.status_code,
+                        "message": exc.message,
+                    },
+                }
+            )
+    return _cap(
+        {
+            "kind": "nginx_ip_ban_add_many",
+            "target": clean_target,
+            "requested": len(clean_ips),
+            "applied": applied,
+            "failed": failed,
+            "results": results,
+        }
+    )
+
+
+async def _impl_nginx_ip_ban_remove_many(
+    user: dict,
+    ips: list[str],
+    target: str = nginx_ip_ban.DEFAULT_TARGET,
+    reason: str = "",
+) -> dict:
+    try:
+        clean_target = nginx_ip_ban.normalize_target(target, allow_none=False) or nginx_ip_ban.DEFAULT_TARGET
+        clean_ips = nginx_ip_ban.normalize_ip_list(ips)
+        clean_reason = nginx_ip_ban.validate_reason(reason)
+    except AgentError as exc:
+        await nginx_ip_ban.audit_rejected_arguments(
+            user, action="remove_many", target=target, ip=str(ips)[:200], reason=reason, exc=exc
+        )
+        raise
+    results: list[dict] = []
+    applied = 0
+    failed = 0
+    for clean_ip in clean_ips:
+        try:
+            data = await nginx_ip_ban.remove_ban(
+                user, ip=clean_ip, target=clean_target, reason=clean_reason
+            )
+            applied += 1
+            results.append(
+                {
+                    "ip": clean_ip,
+                    "ok": True,
+                    "changed": data.get("changed"),
+                    "not_found": data.get("not_found"),
+                    "count": data.get("count"),
+                }
+            )
+        except AgentError as exc:
+            failed += 1
+            results.append(
+                {
+                    "ip": clean_ip,
+                    "ok": False,
+                    "error": {
+                        "code": exc.code,
+                        "status_code": exc.status_code,
+                        "message": exc.message,
+                    },
+                }
+            )
+    return _cap(
+        {
+            "kind": "nginx_ip_ban_remove_many",
+            "target": clean_target,
+            "requested": len(clean_ips),
+            "applied": applied,
+            "failed": failed,
+            "results": results,
+        }
+    )
+
+
+async def _impl_nginx_ip_ban_check(
+    user: dict,
+    ip: str,
+    target: str = nginx_ip_ban.DEFAULT_TARGET,
+) -> dict:
+    data = await nginx_ip_ban.check_ban(user, ip=ip, target=target)
+    return _cap(data)
+
+
+async def _impl_nginx_ip_ban_history(
+    user: dict,
+    ip: str = "",
+    limit: int = 20,
+) -> dict:
+    clean_limit = max(1, min(int(limit), 50))
+    clean_ip = nginx_ip_ban.normalize_single_ip(ip) if str(ip or "").strip() else ""
+    rows, total = await backends.get_applogs_repo().list_page(
+        query=clean_ip,
+        types=[log_events.NGINX_IP_BAN],
+        page=1,
+        size=clean_limit,
+    )
+    items = [
+        {
+            "id": row.get("_id"),
+            "ts": row.get("timestamp"),
+            "ltype": row.get("type"),
+            "level": row.get("level"),
+            "url": row.get("url"),
+            "user": row.get("user"),
+            "data": str(row.get("data") or "")[:300],
+        }
+        for row in rows
+    ]
+    return _cap(
+        {
+            "kind": "nginx_ip_ban_history",
+            "filter": {"ip": clean_ip or None},
+            "total": int(total),
+            "limit": clean_limit,
+            "returned": len(items),
+            "items": items,
+        }
+    )
+
+
 _register(
     ToolDef(
         name="nginx_ip_ban_list",
@@ -134,8 +298,7 @@ _register(
         name="nginx_ip_ban_add",
         description=(
             "封禁单个公网 IPv4/IPv6 访问本机后端 Nginx（拒绝 CIDR、主机名、端口、空白、"
-            "内网/回环/保留及配置保护地址）。写操作：先出提案并需另一位管理员动态码确认；"
-            "只影响本机 normal target。"
+            "内网/回环/保留及配置保护地址）。写操作直接执行；只影响本机 normal target。"
         ),
         kind=WRITE,
         params=_params(
@@ -165,8 +328,8 @@ _register(
         name="nginx_ip_ban_remove",
         description=(
             "从本机后端 Nginx 封禁列表解封单个 IPv4/IPv6（幂等，若不在列表中仍返回成功并标注）。"
-            "可信管理操作：允许解封内网或已加入保护名单的地址。写操作：先出提案并需另一位"
-            "管理员动态码确认；只影响本机 normal target。"
+            "可信管理操作：允许解封内网或已加入保护名单的地址。写操作直接执行；"
+            "只影响本机 normal target。"
         ),
         kind=WRITE,
         params=_params(
@@ -191,10 +354,129 @@ _register(
     )
 )
 
+_register(
+    ToolDef(
+        name="nginx_ip_ban_add_many",
+        description=(
+            "批量封禁多个公网 IPv4/IPv6（最多 50 个，按单个 IP 校验/去重后逐个应用）；"
+            "每一步单独审计，返回每个 IP 的成功/失败明细。写操作直接执行；只影响本机 normal target。"
+        ),
+        kind=WRITE,
+        params=_params(
+            {
+                "ips": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": nginx_ip_ban.MAX_BATCH_IPS,
+                    "description": f"要封禁的单个公网 IP 列表（1-{nginx_ip_ban.MAX_BATCH_IPS} 个，不接受 CIDR）",
+                },
+                "target": _TARGET_SCHEMA,
+                "reason": {
+                    "type": "string",
+                    "description": "封禁原因（可选，单行简述，≤200 字符）",
+                },
+            },
+            ("ips",),
+        ),
+        permission=_admin_only,
+        impl=_impl_nginx_ip_ban_add_many,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
+_register(
+    ToolDef(
+        name="nginx_ip_ban_remove_many",
+        description=(
+            "批量解封多个 IPv4/IPv6（最多 50 个；只做语法规范化，允许解封内网/保护名单地址）；"
+            "每一步单独审计，返回每个 IP 的成功/失败明细。写操作直接执行；只影响本机 normal target。"
+        ),
+        kind=WRITE,
+        params=_params(
+            {
+                "ips": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": nginx_ip_ban.MAX_BATCH_IPS,
+                    "description": f"要解封的 IP 列表（1-{nginx_ip_ban.MAX_BATCH_IPS} 个，不接受 CIDR）",
+                },
+                "target": _TARGET_SCHEMA,
+                "reason": {
+                    "type": "string",
+                    "description": "解封原因（可选，单行简述，≤200 字符）",
+                },
+            },
+            ("ips",),
+        ),
+        permission=_admin_only,
+        impl=_impl_nginx_ip_ban_remove_many,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
+_register(
+    ToolDef(
+        name="nginx_ip_ban_check",
+        description=(
+            "检查单个 IPv4/IPv6 当前是否在本机后端 Nginx 封禁列表中（返回命中条目、"
+            "总数与 target 信息）。只读。"
+        ),
+        kind=READ,
+        params=_params(
+            {
+                "ip": {
+                    "type": "string",
+                    "description": "要检查的单个 IPv4 或 IPv6 地址（禁止 CIDR、端口、主机名或空白）",
+                },
+                "target": _TARGET_SCHEMA,
+            },
+            ("ip",),
+        ),
+        permission=_admin_only,
+        impl=_impl_nginx_ip_ban_check,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
+_register(
+    ToolDef(
+        name="nginx_ip_ban_history",
+        description=(
+            "查询本机 Nginx IP 封禁的近期操作审计流水（action/target/ip/outcome 都在 data 中），"
+            "可按 IP 关键词过滤；最多返回 50 条。只读。"
+        ),
+        kind=READ,
+        params=_params(
+            {
+                "ip": {
+                    "type": "string",
+                    "description": "可选：只看涉及该单个 IP 的审计记录",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "最多返回多少条（1-50，默认 20）",
+                },
+            },
+            (),
+        ),
+        permission=_admin_only,
+        impl=_impl_nginx_ip_ban_history,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
 __all__ = [
     "_impl_nginx_ip_ban_add",
+    "_impl_nginx_ip_ban_add_many",
+    "_impl_nginx_ip_ban_check",
+    "_impl_nginx_ip_ban_history",
     "_impl_nginx_ip_ban_list",
     "_impl_nginx_ip_ban_remove",
+    "_impl_nginx_ip_ban_remove_many",
     "_prepare_nginx_ip_ban_add",
     "_prepare_nginx_ip_ban_remove",
 ]

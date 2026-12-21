@@ -59,6 +59,7 @@ POLL_INTERVAL_SECONDS = 0.05
 MAX_REASON_CHARS = 200
 MAX_IP_CHARS = 64
 MAX_RESULT_BYTES = 65536
+MAX_BATCH_IPS = 50
 
 #: helper 以 root 写 results（0640）。后端只信任 root 属主的结果文件。
 RESULT_OWNER_UIDS: frozenset[int] = frozenset({0})
@@ -173,6 +174,46 @@ def validate_reason(raw_reason: object) -> str:
             f"reason must be <= {MAX_REASON_CHARS} characters",
             400,
         )
+    return cleaned
+
+
+def validate_ban_ips(raw_ips: object, *, max_ips: int = MAX_BATCH_IPS) -> list[str]:
+    """批量封禁：校验并去重一组单公网 IP；空列表/超限/任一非法直接 400。"""
+    if not isinstance(raw_ips, list) or not raw_ips:
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "ips must be a non-empty array", 400)
+    if len(raw_ips) > max_ips:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT", f"ips must contain at most {max_ips} entries", 400
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ips:
+        if not isinstance(item, str):
+            raise AgentError("AI_AGENT_BAD_ARGUMENT", "each ip must be a string", 400)
+        normalized = validate_ban_ip(item)
+        if normalized not in seen:
+            seen.add(normalized)
+            cleaned.append(normalized)
+    return cleaned
+
+
+def normalize_ip_list(raw_ips: object, *, max_ips: int = MAX_BATCH_IPS) -> list[str]:
+    """批量解封：只做单 IP 语法规范化与去重（不套公网/保护名单判定）。"""
+    if not isinstance(raw_ips, list) or not raw_ips:
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "ips must be a non-empty array", 400)
+    if len(raw_ips) > max_ips:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT", f"ips must contain at most {max_ips} entries", 400
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ips:
+        if not isinstance(item, str):
+            raise AgentError("AI_AGENT_BAD_ARGUMENT", "each ip must be a string", 400)
+        normalized = normalize_single_ip(item)
+        if normalized not in seen:
+            seen.add(normalized)
+            cleaned.append(normalized)
     return cleaned
 
 
@@ -598,6 +639,51 @@ async def list_bans(
     }
 
 
+async def check_ban(
+    user: dict,
+    *,
+    ip: str,
+    target: str = DEFAULT_TARGET,
+    state_dir: Path | None = None,
+    timeout: float | None = None,
+    poll_interval: float | None = None,
+) -> dict[str, Any]:
+    """查询单个 IP 当前是否在封禁列表中（只做单 IP 语法规范化）。"""
+    try:
+        clean_target = normalize_target(target, allow_none=False) or DEFAULT_TARGET
+        clean_ip = normalize_single_ip(ip)
+    except AgentError as exc:
+        await audit_rejected_arguments(
+            user, action="check", target=target, ip=ip, reason=None, exc=exc
+        )
+        raise
+    data = await list_bans(
+        user,
+        target=clean_target,
+        state_dir=state_dir,
+        timeout=timeout,
+        poll_interval=poll_interval,
+    )
+    entry = next(
+        (
+            row
+            for row in data.get("entries") or []
+            if str((row or {}).get("ip") or "") == clean_ip
+        ),
+        None,
+    )
+    return {
+        "kind": "nginx_ip_ban_check",
+        "target": data.get("target", clean_target),
+        "ip": clean_ip,
+        "banned": entry is not None,
+        "entry": entry,
+        "count": int(data.get("count", 0)),
+        "available_targets": data.get("available_targets", []),
+        "include_configured": bool(data.get("include_configured", True)),
+    }
+
+
 async def add_ban(
     user: dict,
     *,
@@ -742,16 +828,20 @@ __all__ = [
     "ALLOWED_TARGETS",
     "DEFAULT_TARGET",
     "DEFAULT_TIMEOUT_SECONDS",
+    "MAX_BATCH_IPS",
     "POLL_INTERVAL_SECONDS",
     "RESULT_OWNER_UIDS",
     "STATE_DIR",
     "add_ban",
     "audit_rejected_arguments",
+    "check_ban",
     "list_bans",
+    "normalize_ip_list",
     "normalize_single_ip",
     "normalize_target",
     "remove_ban",
     "submit_and_wait",
     "validate_ban_ip",
+    "validate_ban_ips",
     "validate_reason",
 ]

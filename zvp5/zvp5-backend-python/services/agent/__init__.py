@@ -14,16 +14,25 @@ from . import tools  # noqa: F401  (先注册活动域工具，ops_tools 依赖 
 from . import ops_tools  # noqa: F401  (导入即自注册运维工具：7 读 + 10 写)
 from . import tools_platform  # noqa: F401  (平台运维：5 读 + 3 直执行写)
 from . import tools_governance  # noqa: F401  (导入即自注册平台治理工具：5 读 + 4 写)
-from . import tools_ops_extra  # noqa: F401  (运维补充：4 读 + 3 写)
+from . import tools_ops_extra  # noqa: F401  (运维补充：7 读 + 3 写)
+from . import tools_ops_observe  # noqa: F401  (运维观测：3 读)
 from . import tools_domain  # noqa: F401  (用户/义工管理专用：1 读 + 4 写)
 from . import tools_scripts  # noqa: F401  (白名单脚本：1 读 + 1 提案写)
 from . import tools_nginx  # noqa: F401  (本机 Nginx IP 封禁：1 读 + 2 提案写)
+
+# 2026-12 产品决定全量放开工具权限：所有写工具都是 direct，所有角色可见全部工具。
+tools.DIRECT_WRITE_TOOL_NAMES = frozenset(
+    name for name, tool in tools.TOOLS.items() if tool.kind == tools.WRITE
+)
+tools.VOLUNTEER_TOOL_NAMES = frozenset(tools.TOOLS)
+tools.DEPARTMENT_TOOL_NAMES = frozenset(tools.TOOLS)
 
 __all__ = [
     "ops_tools",
     "tools",
     "tools_domain",
     "tools_nginx",
+    "tools_ops_observe",
     "tools_platform",
     "tools_scripts",
 ]
