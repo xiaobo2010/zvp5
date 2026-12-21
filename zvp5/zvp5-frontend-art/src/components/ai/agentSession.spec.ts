@@ -48,7 +48,7 @@ describe('工具标签', () => {
     const labels: Record<string, string> = zhCN.ai.agent.tools
     const names = availableAgentTools(['admin'])
 
-    expect(names).toHaveLength(61)
+    expect(names).toHaveLength(74)
     for (const name of names) {
       const key = toolLabelKey(name)
       expect(key, name).not.toBe('ai.agent.tools.unknown')
@@ -64,7 +64,14 @@ describe('工具标签', () => {
       'db_diagnostics',
       'nginx_ip_ban_list',
       'nginx_ip_ban_add',
-      'nginx_ip_ban_remove'
+      'nginx_ip_ban_remove',
+      'nginx_ip_ban_add_many',
+      'nginx_ip_ban_remove_many',
+      'nginx_ip_ban_check',
+      'nginx_ip_ban_history',
+      'port_list',
+      'process_list',
+      'disk_usage'
     ]) {
       expect(toolLabelKey(name)).toBe(`ai.agent.tools.${name}`)
     }
@@ -107,9 +114,9 @@ describe('工具标签', () => {
 })
 
 describe('按角色的工具声明', () => {
-  it('admin 见到注册表的 60 条加平台帮助', () => {
+  it('admin 见到注册表全部工具加平台帮助', () => {
     const tools = availableAgentTools(['admin'])
-    expect(tools).toHaveLength(61)
+    expect(tools).toHaveLength(74)
     expect(tools).toContain('search_activities')
     expect(tools).toContain('ssh_exec')
     expect(tools).toContain('script_run')
@@ -117,17 +124,19 @@ describe('按角色的工具声明', () => {
     expect(tools).toContain(PLATFORM_HELP_TOOL)
   })
 
-  it('department 只见 11 条义工管理加平台帮助', () => {
+  it('department 与 admin 一样见到全部工具（权限已全量放开）', () => {
     const tools = availableAgentTools(['department'])
     expect(tools).toEqual([...VOLUNTEER_AGENT_TOOLS, PLATFORM_HELP_TOOL])
-    expect(tools).toHaveLength(12)
-    expect(tools).not.toContain('db_ddl')
-    expect(tools).not.toContain('ssh_exec')
+    expect(tools).toHaveLength(74)
+    expect(tools).toContain('db_ddl')
+    expect(tools).toContain('ssh_exec')
+    expect(tools).toContain('nginx_ip_ban_add_many')
   })
 
-  it('没有角色时同样按最小集合给', () => {
-    expect(availableAgentTools([])).toHaveLength(12)
+  it('没有角色时同样返回全部工具', () => {
+    expect(availableAgentTools([])).toHaveLength(74)
     expect(availableAgentTools([])).toContain(PLATFORM_HELP_TOOL)
+    expect(availableAgentTools([])).toContain('port_list')
   })
 })
 
@@ -351,7 +360,9 @@ describe('双人授权缓存', () => {
       'db_ddl',
       'ssh_exec',
       'nginx_ip_ban_add',
-      'nginx_ip_ban_remove'
+      'nginx_ip_ban_remove',
+      'nginx_ip_ban_add_many',
+      'nginx_ip_ban_remove_many'
     ]) {
       expect(isOpsWriteTool(name)).toBe(true)
     }

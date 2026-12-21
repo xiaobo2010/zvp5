@@ -38,6 +38,12 @@ const TOOL_LABELS: Record<string, string> = {
   list_groups: '班级分组',
   update_member_duration: '修改成员时长',
   set_member_status: '审核报名状态',
+  activity_create: '创建活动',
+  activity_update: '更新活动',
+  activity_review: '审核活动',
+  user_search: '搜索用户',
+  user_set_class: '设置班级',
+  host_exec: '本机命令',
   fs_list: '列出目录',
   fs_stat: '查看文件信息',
   fs_read: '读取文件',
@@ -87,6 +93,13 @@ const TOOL_LABELS: Record<string, string> = {
   nginx_ip_ban_list: '封禁IP列表',
   nginx_ip_ban_add: 'Nginx封禁',
   nginx_ip_ban_remove: 'Nginx解封',
+  nginx_ip_ban_add_many: '批量封禁IP',
+  nginx_ip_ban_remove_many: '批量解封IP',
+  nginx_ip_ban_check: '检查IP封禁',
+  nginx_ip_ban_history: '封禁IP记录',
+  port_list: '监听端口',
+  process_list: '进程列表',
+  disk_usage: '磁盘占用',
   platform_help: '平台使用帮助'
 }
 
@@ -102,7 +115,9 @@ const OPS_WRITE_TOOLS = new Set([
   'db_ddl',
   'ssh_exec',
   'nginx_ip_ban_add',
-  'nginx_ip_ban_remove'
+  'nginx_ip_ban_remove',
+  'nginx_ip_ban_add_many',
+  'nginx_ip_ban_remove_many'
 ])
 
 export function proposalToolLabel(toolName: string | null | undefined): string {

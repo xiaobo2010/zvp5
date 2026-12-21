@@ -21,7 +21,7 @@ import { reactive } from 'vue'
  *
  * 与后端封闭注册表逐条对齐（`services/agent/tools.py` + `ops_tools` +
  * `tools_platform` + `tools_governance` + `tools_ops_extra` + `tools_scripts` +
- * `tools_nginx`，共 60 条；`platform_help` 走 `TOOL_LABEL_KEYS` 覆盖，不在此列）。
+ * `tools_nginx`，共 73 条；`platform_help` 走 `TOOL_LABEL_KEYS` 覆盖，不在此列）。
  *
  * 这张表**不是权限判据**（权限在服务端），漏一条的后果只是界面显示「未知工具」；
  * 所以这里宁可列全，也不要靠「名字看着像就通配」——那会把模型编的名字也翻成
@@ -40,6 +40,13 @@ const KNOWN_TOOLS = [
   'list_groups',
   'update_member_duration',
   'set_member_status',
+  // 活动/用户专用管理（6）：服务端此前已注册但前端标签表漏列
+  'activity_create',
+  'activity_update',
+  'activity_review',
+  'user_search',
+  'user_set_class',
+  'host_exec',
   // 文件 / 数据库 / SSH（17）
   'fs_list',
   'fs_stat',
@@ -91,10 +98,18 @@ const KNOWN_TOOLS = [
   // 白名单脚本（2）
   'script_catalog',
   'script_run',
-  // 本机 Nginx IP 封禁（3）
+  // 本机 Nginx IP 封禁（7）
   'nginx_ip_ban_list',
   'nginx_ip_ban_add',
-  'nginx_ip_ban_remove'
+  'nginx_ip_ban_remove',
+  'nginx_ip_ban_add_many',
+  'nginx_ip_ban_remove_many',
+  'nginx_ip_ban_check',
+  'nginx_ip_ban_history',
+  // 运维观测（3）
+  'port_list',
+  'process_list',
+  'disk_usage'
 ]
 
 const KNOWN_TOOL_SET = new Set(KNOWN_TOOLS)
@@ -102,31 +117,16 @@ const KNOWN_TOOL_SET = new Set(KNOWN_TOOLS)
 /**
  * 平台使用帮助：所有角色都可见（学生会也要查「这个功能怎么用」）。
  *
- * 它不在 KNOWN_TOOLS 里——那张表是与后端注册表对齐的 60 条，这一条是独立的
+ * 它不在 KNOWN_TOOLS 里——那张表是与后端注册表对齐的 73 条，这一条是独立的
  * 只读帮助入口，标签键也不走 snake_case 通配（`platformHelp`，与后端别名
  * `platformHelp → platform_help` 对应）。
  */
 export const PLATFORM_HELP_TOOL = 'platform_help'
 
 /**
- * 义工管理域工具：非 admin（学生会）能看到的声明集合。
- *
- * 与后端 department 角色的工具白名单一致（11 条），顺序照后端声明；
- * 运维工具（文件 / 数据库 / SSH）不在其中。
+ * 非 admin 角色能看到的声明集合：2026-12 起工具权限全量放开，与 admin 相同。
  */
-export const VOLUNTEER_AGENT_TOOLS = [
-  'search_activities',
-  'list_activities',
-  'get_activity',
-  'activity_statistics',
-  'activity_types_summary',
-  'list_activity_members',
-  'user_volunteer_time',
-  'user_activities',
-  'list_groups',
-  'update_member_duration',
-  'set_member_status'
-] as const
+export const VOLUNTEER_AGENT_TOOLS = [...KNOWN_TOOLS]
 
 /** admin 的可见集合：注册表里的 60 条加平台帮助。 */
 const ALL_AGENT_TOOLS = [...KNOWN_TOOLS, PLATFORM_HELP_TOOL]
@@ -137,11 +137,8 @@ const ALL_AGENT_TOOLS = [...KNOWN_TOOLS, PLATFORM_HELP_TOOL]
  * 声明层过滤的意义是「不让模型看见它无权调用的工具」，执行期仍由后端二次校验；
  * 前端只用它决定展示与提示，不作为权限判据。
  */
-export function availableAgentTools(position: string[]): string[] {
-  if (position.includes('admin')) {
-    return [...ALL_AGENT_TOOLS]
-  }
-  return [...VOLUNTEER_AGENT_TOOLS, PLATFORM_HELP_TOOL]
+export function availableAgentTools(_position: string[]): string[] {
+  return [...ALL_AGENT_TOOLS]
 }
 
 /**
@@ -219,7 +216,9 @@ const OPS_WRITE_TOOLS = new Set([
   'db_ddl',
   'ssh_exec',
   'nginx_ip_ban_add',
-  'nginx_ip_ban_remove'
+  'nginx_ip_ban_remove',
+  'nginx_ip_ban_add_many',
+  'nginx_ip_ban_remove_many'
 ])
 
 /** 提案卡的状态机：pending → confirming/rejecting → confirmed/rejected/expired/error。 */
