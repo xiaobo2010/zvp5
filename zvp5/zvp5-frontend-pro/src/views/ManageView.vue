@@ -1570,7 +1570,7 @@ watch(activeTab, ensureTab, { immediate: true })
                   <p class="panel__subtitle">
                     {{
                       isSecretaryUser
-                        ? '本班同学 · 可查看资料并签发一次性临时密码'
+                        ? '本班同学 · 可查看资料、重置初始密码并签发一次性临时密码'
                         : '姓名、学号、角色、班级与封禁状态'
                     }}
                   </p>

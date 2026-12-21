@@ -233,3 +233,31 @@ export function createUserTempPassword(
     }
   )
 }
+
+export interface InitialPasswordResult {
+  /** Plaintext one-time initial password. Only returned once; stored as a hash. */
+  initial_password: string
+}
+
+/**
+ * `DELETE /v1/users/{oid}/password` — reset the target's password to a fresh
+ * one-time initial password.
+ *
+ * The backend authenticates this endpoint with the short verify token itself
+ * (`compulsory_temporary_token`), not the long-lived session token, so the
+ * proof is sent as the explicit Authorization header and no body is needed.
+ * Permission (admin/department, or secretary in the same class; admin-level
+ * targets only by themselves) is enforced server-side.
+ */
+export function resetUserPassword(
+  oid: string,
+  verificationToken: string
+): Promise<InitialPasswordResult> {
+  return apiRequest<InitialPasswordResult>(
+    `/v1/users/${encodeURIComponent(oid)}/password`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${verificationToken}` }
+    }
+  )
+}

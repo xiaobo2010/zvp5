@@ -4,7 +4,7 @@
 // Replaces the old read-only modal: the URL is shareable (`/manage/users/:id`),
 // profile/time/activity reads stay the same, and admins get explicit write
 // affordances (roles, student id, class). Secretaries are read-only and may only
-// issue a one-time temp password for a classmate.
+// reset the initial password or issue a one-time temp password for a classmate.
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AdminWriteVerification from '@/components/AdminWriteVerification.vue'
@@ -21,6 +21,7 @@ import {
   fetchAdminUserActivities,
   fetchAdminUserProfile,
   fetchAdminUserTime,
+  resetUserPassword,
   setUserClass,
   setUserBanned,
   updateUserRoles,
@@ -34,6 +35,7 @@ import {
 } from '@/api/admin-user-detail'
 import { currentRoles } from '@/api/permissions'
 import { useSessionStore } from '@/shared/stores/session'
+import { canResetInitialPassword as canResetInitialPasswordFor } from '@/utils/managePermissions'
 
 const ACTIVITY_PAGE_SIZE = 5
 const HOUR_ROWS = [
@@ -114,6 +116,11 @@ const tempPassword = ref<TempPasswordResult | null>(null)
 const tempPasswordBusy = ref(false)
 const tempPasswordError = ref('')
 const tempPasswordCopied = ref(false)
+
+const initialPassword = ref('')
+const initialPasswordBusy = ref(false)
+const initialPasswordError = ref('')
+const initialPasswordCopied = ref(false)
 
 const banDialog = ref<HTMLDialogElement>()
 const banMode = ref<'ban' | 'unban'>('ban')
@@ -219,6 +226,26 @@ const canIssueTempPassword = computed(() => {
   if (!profile.value) return false
   if (isAdminUser || isDepartmentUser) return true
   return isSecretaryUser && sameClass.value
+})
+
+const canResetInitialPassword = computed(() => {
+  if (!profile.value?._id) return false
+  return canResetInitialPasswordFor({
+    isAdmin: isAdminUser,
+    isDepartment: isDepartmentUser,
+    isSecretary: isSecretaryUser,
+    sameClass: sameClass.value,
+    isSelf: isSelf.value,
+    targetIsAdmin: targetIsAdmin.value
+  })
+})
+
+const resetPasswordBlockedReason = computed(() => {
+  if (canResetInitialPassword.value) return ''
+  if (isSelf.value) return '不能在用户资料页重置自己的密码。'
+  if (targetIsAdmin.value) return '不能重置管理员账号的密码。'
+  if (isSecretaryUser && !sameClass.value) return '只能为本班同学重置初始密码。'
+  return '当前角色不能重置初始密码。'
 })
 
 const banSummary = computed(() => {
@@ -466,6 +493,9 @@ function start() {
   tempPassword.value = null
   tempPasswordError.value = ''
   tempPasswordCopied.value = false
+  initialPassword.value = ''
+  initialPasswordError.value = ''
+  initialPasswordCopied.value = false
   banNotice.value = ''
   banError.value = ''
   closeBanDialog(true)
@@ -586,6 +616,52 @@ async function copyTempPassword() {
   } catch {
     tempPasswordCopied.value = false
     tempPasswordError.value = '复制失败，请手动选择上方密码复制。'
+  }
+}
+
+async function resetToInitialPassword() {
+  const target = profile.value
+  if (!target?._id || initialPasswordBusy.value || !canResetInitialPassword.value) return
+
+  initialPasswordError.value = ''
+  initialPasswordCopied.value = false
+
+  // The operator proves their own password; the short verify token becomes
+  // the Authorization credential for the reset endpoint.
+  const proof = await adminVerification.value?.request()
+  if (!proof) return
+
+  const targetOid = target._id
+  initialPasswordBusy.value = true
+  initialPassword.value = ''
+  try {
+    const result = await resetUserPassword(targetOid, proof)
+    if (profile.value?._id !== targetOid) return
+    if (typeof result?.initial_password !== 'string' || !result.initial_password) {
+      throw new Error('重置接口没有返回初始密码，请稍后重试。')
+    }
+    initialPassword.value = result.initial_password
+  } catch (reason) {
+    if (profile.value?._id !== targetOid) return
+    if (reason instanceof ApiError && reason.status === 401) {
+      initialPasswordError.value = '密码验证已过期，请重新验证后再试。'
+      return
+    }
+    initialPasswordError.value = actionError(reason, '重置初始密码失败，请稍后重试。')
+  } finally {
+    initialPasswordBusy.value = false
+  }
+}
+
+async function copyInitialPassword() {
+  const code = initialPassword.value
+  if (!code) return
+  try {
+    await navigator.clipboard.writeText(code)
+    initialPasswordCopied.value = true
+  } catch {
+    initialPasswordCopied.value = false
+    initialPasswordError.value = '复制失败，请手动选择上方密码复制。'
   }
 }
 
@@ -1201,8 +1277,55 @@ watch(userId, (next, previous) => {
           </template>
 
           <p v-else class="user-panel__note">
-            当前角色只能查看资料。团支书仅可为本班同学签发一次性临时密码。
+            当前角色只能查看资料。团支书仅可为本班同学重置初始密码或签发一次性临时密码。
           </p>
+        </section>
+
+        <section class="user-panel" aria-labelledby="user-reset-password-title">
+          <div class="user-panel__head">
+            <h2 id="user-reset-password-title" class="user-panel__title">重置为初始密码</h2>
+            <span class="detail-badge detail-badge--warn">仅显示一次</span>
+          </div>
+
+          <p class="user-panel__note">
+            将目标账号的登录密码重置为一次性初始密码，原密码立即失效；用户首次登录后必须修改密码。
+            重置前需要验证你自己的账号密码，只提交一次性的验证令牌。
+          </p>
+
+          <BubbleFeedback
+            v-if="initialPasswordError"
+            class="inline-note glass-feedback--error"
+            role="alert"
+          >
+            {{ initialPasswordError }}
+          </BubbleFeedback>
+
+          <div v-if="canResetInitialPassword" class="temp-password">
+            <button
+              type="button"
+              class="primary-button"
+              :disabled="initialPasswordBusy"
+              @click="resetToInitialPassword"
+            >
+              <span v-if="initialPasswordBusy" class="spinner" aria-hidden="true"></span>
+              {{ initialPasswordBusy ? '重置中…' : '验证密码并重置为初始密码' }}
+            </button>
+
+            <div v-if="initialPassword" class="temp-password__result" role="status">
+              <p class="temp-password__label">一次性初始密码（关闭或刷新后不再显示）</p>
+              <div class="temp-password__code-row">
+                <code class="temp-password__code">{{ initialPassword }}</code>
+                <button type="button" class="detail-button" @click="copyInitialPassword">
+                  {{ initialPasswordCopied ? '已复制' : '复制' }}
+                </button>
+              </div>
+              <p class="temp-password__warning">
+                请立即告知本人并提醒首次登录后修改密码；平台不会再次展示这串密码。
+              </p>
+            </div>
+          </div>
+
+          <p v-else class="user-panel__note">{{ resetPasswordBlockedReason }}</p>
         </section>
 
         <section class="user-panel" aria-labelledby="user-temp-title">

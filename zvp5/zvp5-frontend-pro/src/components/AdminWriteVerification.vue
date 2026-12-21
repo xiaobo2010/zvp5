@@ -56,7 +56,7 @@ defineExpose({ request })
 <template>
   <dialog ref="dialog" class="write-verification" aria-labelledby="admin-write-verification-title" @cancel.prevent="close()">
     <form @submit.prevent="submit">
-      <h2 id="admin-write-verification-title">确认管理员密码</h2>
+      <h2 id="admin-write-verification-title">确认当前账号密码</h2>
       <p>继续此操作前，请输入当前账号的密码。</p>
       <label for="admin-write-password">当前密码</label>
       <input id="admin-write-password" v-model="password" class="input" type="password" autocomplete="current-password" autofocus required :disabled="busy" />
