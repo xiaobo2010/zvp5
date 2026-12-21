@@ -41,7 +41,7 @@ import {
   type CreatedStudentAccount,
   type SettingUpdateItem
 } from '@/api/admin-manage'
-import { renderMarkdown } from '@/utils/markdown'
+import NotificationContent from '@/components/NotificationContent.vue'
 import { currentRoles } from '@/api/permissions'
 import { useSessionStore } from '@/shared/stores/session'
 import {
@@ -675,10 +675,6 @@ function toggleNotificationContent(id: string) {
 
 function notificationStatusText(notice: AdminNotification): string {
   return notice.active ? '已启用' : '已停用'
-}
-
-function notificationHtml(notice: AdminNotification): string {
-  return renderMarkdown(notice.content ?? '')
 }
 
 async function toggleNotificationActive(notice: AdminNotification) {
@@ -2136,8 +2132,9 @@ watch(activeTab, ensureTab, { immediate: true })
                       v-else
                       class="markdown-body markdown-body--preview"
                       aria-live="polite"
-                      v-html="renderMarkdown(notificationForm.content)"
-                    ></div>
+                    >
+                      <NotificationContent :source="notificationForm.content ?? ''" />
+                    </div>
                     <p id="notification-content-hint" class="field__hint">
                       {{ notificationForm.content.trim().length }}/4000
                     </p>
@@ -2266,10 +2263,9 @@ watch(activeTab, ensureTab, { immediate: true })
                       <Transition name="expand">
                         <div v-if="notificationExpandedId === notice.id" class="notice-card__body-wrap">
                           <div class="expand__inner">
-                            <div
-                              class="markdown-body notice-card__body"
-                              v-html="notificationHtml(notice)"
-                            ></div>
+                            <div class="markdown-body notice-card__body">
+                              <NotificationContent :source="notice.content ?? ''" />
+                            </div>
                           </div>
                         </div>
                       </Transition>

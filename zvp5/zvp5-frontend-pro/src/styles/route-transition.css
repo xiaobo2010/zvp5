@@ -15,7 +15,7 @@
 /* View Transition 伪元素树位于顶层；若不给命名组显式层级，默认绘制顺序下
    pro-page 的整屏快照会在切页期间暂时盖住固定定位的导航层。这里固定层叠：
    root 静态底层 (0)、页面 (1)、遮罩 (2)、抽屉 (3)、把手 (4)。
-   导航三组同时禁用旧/新快照动画，使其保持静态而不随页面左滑淡入淡出。 */
+   导航三组隐藏 old 快照并禁用 new 快照动画，使其保持最新静态而不随页面左滑淡入淡出。 */
 ::view-transition-group(root) {
   z-index: 0;
   animation: none;
@@ -42,11 +42,17 @@
   animation: none;
 }
 
+/* 导航层只保留最新静态快照：old 快照与 new 快照都以半透明像素叠放时，
+   旧选中指示器/旧状态会透过抽屉半透明背景残留在原按钮位置，overlay 也会
+   双份叠加变暗。隐藏 old 一侧，仅让 new 快照保持静态显示。 */
 ::view-transition-old(pro-nav-overlay),
-::view-transition-new(pro-nav-overlay),
 ::view-transition-old(pro-nav-drawer),
+::view-transition-old(pro-nav-handle) {
+  display: none;
+}
+
+::view-transition-new(pro-nav-overlay),
 ::view-transition-new(pro-nav-drawer),
-::view-transition-old(pro-nav-handle),
 ::view-transition-new(pro-nav-handle) {
   animation: none;
   mix-blend-mode: normal;

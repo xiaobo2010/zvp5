@@ -347,6 +347,66 @@ export async function fetchNotices(): Promise<CanaryNoticeList> {
   return canaryRequest<CanaryNoticeList>('/v1/notifications')
 }
 
+export interface CanaryAttachmentLink {
+  url: string
+  expires_at?: string
+}
+
+const ATTACHMENT_OID_RE = /^[0-9a-fA-F]{24}$/
+
+/**
+ * Signed links come back as `/api/attachments/{oid}?...` (or an absolute URL).
+ * Resolve same-origin paths against the API origin so the 3D theme still plays
+ * attachments when it is hosted on a different origin from the API; reject
+ * protocol-relative and non-http(s) values.
+ */
+function resolveAttachmentUrl(raw: string): string {
+  const value = raw.trim()
+  if (!value || value.startsWith('//')) return ''
+  if (value.startsWith('/')) {
+    try {
+      const apiOrigin = new URL(API_BASE, window.location.origin).origin
+      return new URL(value, apiOrigin).toString()
+    } catch {
+      return ''
+    }
+  }
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+  } catch {
+    // Fall through to rejection.
+  }
+  return ''
+}
+
+/**
+ * Sign a short-lived playback URL for a notification video attachment.
+ * Attachments are mounted at `/api/attachments`; API_BASE already ends in
+ * `/api`, so the path here is relative to that base. Reuses canaryRequest for
+ * bearer token, Xuehai device header and legacy envelope unwrapping.
+ */
+export async function signAttachmentLink(oid: string): Promise<CanaryAttachmentLink> {
+  const normalized = oid.trim().toLowerCase()
+  if (!ATTACHMENT_OID_RE.test(normalized)) {
+    throw new CanaryApiError('附件标识不合法。', 400)
+  }
+  const result = await canaryRequest<{ url?: unknown; expires_at?: unknown }>(
+    `/attachments/${normalized}/link`,
+    { method: 'POST' }
+  )
+  const url = typeof result?.url === 'string' ? resolveAttachmentUrl(result.url) : ''
+  if (!url) {
+    throw new CanaryApiError('附件链接签发失败。', 500)
+  }
+  return {
+    url,
+    expires_at: typeof result?.expires_at === 'string' ? result.expires_at : undefined
+  }
+}
+
 const groupNameCache = new Map<string, Promise<string>>()
 
 export function fetchGroupName(groupId: string): Promise<string> {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import StarfieldCanvas from './StarfieldCanvas.vue'
 import CardBrackets from './CardBrackets.vue'
+import NoticeVideo from './NoticeVideo.vue'
 import {
   changePassword,
   clearSession,
@@ -14,6 +15,10 @@ import {
   verifyPassword
 } from '@/api/canary'
 import { mapActivity } from '@/views/buildStageData'
+import {
+  splitVideoEmbeds,
+  type VideoEmbedPart
+} from '@/utils/videoEmbeds'
 
 import type { StageActivity, StageData, StageExtraItem } from '@/types/stage'
 
@@ -97,6 +102,8 @@ const actionMessage = ref('')
 
 const passwordDialog = ref<HTMLDialogElement | null>(null)
 const deviceDialog = ref<HTMLDialogElement | null>(null)
+const noticeDialog = ref<HTMLDialogElement | null>(null)
+const activeNotice = ref<StageExtraItem | null>(null)
 const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
@@ -138,6 +145,7 @@ function resetZoom() {
 }
 
 function onWheelZoom(event: WheelEvent) {
+  if (noticeDialog.value?.open) return
   if (Math.abs(event.deltaY) < 1) return
 
   // Lists keep their native wheel scrolling. Everywhere else the wheel is
@@ -179,6 +187,22 @@ const rightEmpty = computed(() =>
       ? '暂无待审核'
       : '暂无通知'
 )
+
+type NoticeBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'video'; part: VideoEmbedPart }
+
+const noticeBlocks = computed<NoticeBlock[]>(() => {
+  const blocks: NoticeBlock[] = []
+  for (const part of splitVideoEmbeds(activeNotice.value?.content ?? '')) {
+    if (part.type === 'video') {
+      blocks.push({ kind: 'video', part })
+    } else if (part.source.trim()) {
+      blocks.push({ kind: 'text', text: part.source })
+    }
+  }
+  return blocks
+})
 const isMobile = computed(() => viewportWidth.value <= 720)
 const averageHours = computed(() =>
   props.data.hours.points.length > 0
@@ -477,7 +501,39 @@ async function handleLogout() {
   window.location.assign('/#/login')
 }
 
+function openNotice(item: StageExtraItem) {
+  if (item.kind !== 'notice') return
+  activeNotice.value = item
+  void nextTick(() => {
+    const dialog = noticeDialog.value
+    if (dialog && !dialog.open) dialog.showModal()
+  })
+}
+
+function closeNoticeDialog() {
+  const dialog = noticeDialog.value
+  if (dialog?.open) dialog.close()
+  activeNotice.value = null
+}
+
+function onNoticeDialogClose() {
+  activeNotice.value = null
+}
+
+function onNoticeDialogBackdrop(event: MouseEvent) {
+  if (event.target === event.currentTarget) closeNoticeDialog()
+}
+
+function onExtraItemPointerDown(event: Event, item: StageExtraItem) {
+  if (item.kind === 'notice') event.stopPropagation()
+}
+
+function onExtraItemClick(item: StageExtraItem) {
+  if (item.kind === 'notice') openNotice(item)
+}
+
 function onKeydown(event: KeyboardEvent) {
+  if (noticeDialog.value?.open) return
   const target = event.target as HTMLElement | null
   if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
     return
@@ -835,7 +891,7 @@ function onStagePointerEnd(event: PointerEvent) {
 function onCardPointerDown(event: PointerEvent, cardKey: string) {
   const target = event.target as HTMLElement
   // Don't start drag from scrollable content or an action inside a card.
-  if (target.closest('.extra-list, button, a, input, textarea, select')) return
+  if (target.closest('.extra-list, button, a, input, textarea, select, .extra-item--action')) return
 
   if (event.pointerType !== 'touch') event.preventDefault()
   draggingCard.value = cardKey
@@ -912,6 +968,10 @@ function getCardStyle(cardKey: string, baseCenter: number) {
 
 // Side swipe navigation (touch). Vertical gestures inside lists stay native.
 function onTouchStart(event: TouchEvent) {
+  if (noticeDialog.value?.open) {
+    touchIsSide = false
+    return
+  }
   if (view.value !== 'home' && view.value !== 'profile') {
     touchIsSide = false
     return
@@ -1430,11 +1490,17 @@ function extraTone(item: StageExtraItem) {
 
                 <h3 class="extra-title">{{ rightTitle }}</h3>
                 <div class="extra-list">
-                  <div
+                  <component
+                    :is="item.kind === 'notice' ? 'button' : 'div'"
                     v-for="item in rightItems"
                     :key="item.id"
                     class="extra-item"
+                    :class="{ 'extra-item--action': item.kind === 'notice' }"
+                    :type="item.kind === 'notice' ? 'button' : undefined"
+                    :aria-haspopup="item.kind === 'notice' ? 'dialog' : undefined"
                     :style="{ '--tone-rgb': extraTone(item) }"
+                    @pointerdown="onExtraItemPointerDown($event, item)"
+                    @click="onExtraItemClick(item)"
                   >
                     <div class="extra-dot"></div>
                     <div class="extra-info">
@@ -1442,7 +1508,7 @@ function extraTone(item: StageExtraItem) {
                       <p class="extra-meta">{{ item.meta }}</p>
                       <p v-if="item.detail" class="extra-detail">{{ item.detail }}</p>
                     </div>
-                  </div>
+                  </component>
                 </div>
                 <div v-if="rightItems.length === 0" class="extra-empty">
                   {{ rightEmpty }}
@@ -1791,6 +1857,34 @@ function extraTone(item: StageExtraItem) {
           </button>
         </div>
       </form>
+    </dialog>
+
+    <dialog
+      ref="noticeDialog"
+      class="stage-dialog notice-dialog"
+      aria-labelledby="stage-notice-title"
+      @close="onNoticeDialogClose"
+      @click="onNoticeDialogBackdrop"
+    >
+      <div v-if="activeNotice" class="stage-dialog__form">
+        <p class="stage-dialog__kicker">站内通知</p>
+        <h2 id="stage-notice-title" class="stage-dialog__title notice-dialog__title">
+          {{ activeNotice.title }}
+        </h2>
+        <p class="notice-dialog__meta">{{ activeNotice.meta }}</p>
+        <div class="notice-dialog__content">
+          <template v-for="(block, index) in noticeBlocks" :key="index">
+            <p v-if="block.kind === 'text'" class="notice-dialog__text">{{ block.text }}</p>
+            <NoticeVideo v-else :part="block.part" />
+          </template>
+          <p v-if="noticeBlocks.length === 0" class="notice-dialog__empty">暂无正文</p>
+        </div>
+        <div class="stage-dialog__actions">
+          <button type="button" class="stage-dialog__btn" autofocus @click="closeNoticeDialog">
+            关闭
+          </button>
+        </div>
+      </div>
     </dialog>
   </div>
 </template>
@@ -2602,6 +2696,27 @@ function extraTone(item: StageExtraItem) {
   border-color: rgb(var(--tone-rgb) / 0.25);
 }
 
+.extra-item--action {
+  width: 100%;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+}
+
+.extra-item--action:focus-visible {
+  outline: 2px solid rgb(111 215 196 / 0.7);
+  outline-offset: 1px;
+  border-color: rgb(var(--tone-rgb) / 0.45);
+}
+
+.extra-item--action:active {
+  background: rgb(var(--tone-rgb) / 0.12);
+  border-color: rgb(var(--tone-rgb) / 0.4);
+}
+
 .extra-dot {
   width: 6px;
   height: 6px;
@@ -3356,6 +3471,46 @@ function extraTone(item: StageExtraItem) {
   opacity: 0.4;
 }
 
+.notice-dialog {
+  width: min(640px, calc(100vw - 32px));
+  overscroll-behavior: contain;
+}
+
+.notice-dialog__title {
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.notice-dialog__meta {
+  color: rgb(169 211 255 / 0.62);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.notice-dialog__content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.notice-dialog__text {
+  color: rgb(214 231 255 / 0.9);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.notice-dialog__empty {
+  color: rgb(169 211 255 / 0.62);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -3718,6 +3873,14 @@ function extraTone(item: StageExtraItem) {
 
   .drag-hint {
     display: none;
+  }
+
+  .notice-dialog {
+    width: min(640px, calc(100vw - 24px));
+  }
+
+  .notice-dialog .stage-dialog__form {
+    padding: 18px;
   }
 }
 

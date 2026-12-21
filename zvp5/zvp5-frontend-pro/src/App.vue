@@ -2,6 +2,7 @@
 import { RouterView } from 'vue-router'
 import AmbientCanvas from '@/components/AmbientCanvas.vue'
 import SiteNav from '@/components/SiteNav.vue'
+import DeviceUnlockDialog from '@/components/DeviceUnlockDialog.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { useAmbientPalette } from '@/composables/appearance'
 import { routeLoading } from '@/composables/pageTransition'
@@ -13,6 +14,7 @@ const palette = useAmbientPalette()
   <div class="pro-app" :class="`palette-${palette}`">
     <AmbientCanvas :phase="palette" />
     <SiteNav />
+    <DeviceUnlockDialog />
     <main id="main" data-page-surface :aria-busy="routeLoading ? 'true' : undefined">
       <RouterView />
     </main>

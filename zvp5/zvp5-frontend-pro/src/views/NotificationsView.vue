@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { CanaryApiError, fetchNotices, isLoggedIn } from '@/api/canary'
 import type { CanaryNotice } from '@/api/canary'
-import { renderMarkdown } from '@/utils/markdown'
+import NotificationContent from '@/components/NotificationContent.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 
@@ -204,7 +204,9 @@ onMounted(() => {
         <Transition name="expand">
           <div v-if="expandedId === notice.id" class="notice-body">
             <div class="expand__inner">
-              <div class="notice-content" v-html="renderMarkdown(notice.content)"></div>
+              <div class="notice-content">
+                <NotificationContent :source="notice.content ?? ''" />
+              </div>
             </div>
           </div>
         </Transition>

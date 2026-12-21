@@ -1,0 +1,58 @@
+export interface VideoEmbedPart {
+  type: 'video'
+  oid?: string
+  src?: string
+  poster?: string
+  alt: string
+}
+
+export interface MarkdownPart {
+  type: 'markdown'
+  source: string
+}
+
+export type NotificationContentPart = MarkdownPart | VideoEmbedPart
+
+export const STATIC_INTRO_SRC = '/media/zvp5-intro.mp4'
+export const STATIC_INTRO_POSTER = '/media/zvp5-intro-poster.jpg'
+
+/**
+ * 通知正文里的视频嵌入语法：
+ * - 附件：`![描述](attachment://<24位附件 oid>)`
+ * - 内置宣传片：`![描述](zvp5-intro.mp4)`、`/media/zvp5-intro.mp4`、`media/zvp5-intro.mp4`
+ *   （大小写不敏感，可带 `./`）
+ *
+ * 只在通知正文里解析；不接受任意外部 URL 或其它文件路径。
+ */
+const VIDEO_EMBED_RE =
+  /!\[([^\]]*)\]\(\s*(?:attachment:\/\/([0-9a-fA-F]{24})|(?:zvp5-intro\.mp4|\.\/zvp5-intro\.mp4|\/media\/zvp5-intro\.mp4|media\/zvp5-intro\.mp4|\.\/media\/zvp5-intro\.mp4))\s*\)/gi
+
+export function splitVideoEmbeds(source: string): NotificationContentPart[] {
+  if (!source) return []
+  const parts: NotificationContentPart[] = []
+  let cursor = 0
+  VIDEO_EMBED_RE.lastIndex = 0
+  for (let match = VIDEO_EMBED_RE.exec(source); match; match = VIDEO_EMBED_RE.exec(source)) {
+    const index = match.index
+    if (index > cursor) {
+      parts.push({ type: 'markdown', source: source.slice(cursor, index) })
+    }
+    const alt = (match[1] ?? '').trim()
+    const oid = match[2]
+    if (oid) {
+      parts.push({ type: 'video', oid: oid.toLowerCase(), alt })
+    } else {
+      parts.push({
+        type: 'video',
+        src: STATIC_INTRO_SRC,
+        poster: STATIC_INTRO_POSTER,
+        alt
+      })
+    }
+    cursor = index + match[0].length
+  }
+  if (cursor < source.length) {
+    parts.push({ type: 'markdown', source: source.slice(cursor) })
+  }
+  return parts
+}

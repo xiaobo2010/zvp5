@@ -69,6 +69,10 @@ export interface StageExtraItem {
   meta: string
   detail: string
   tone: StageTone
+  /** Raw notice markdown body (may contain video embeds); notice items only. */
+  content?: string
+  /** Source notification id from the API; set on notice items. */
+  noticeId?: string
 }
 
 export interface StageExtra {

@@ -16,7 +16,7 @@ import {
   verifyPassword
 } from '@/api/canary'
 import type { CanaryNotice, CanaryUser } from '@/api/canary'
-import { renderMarkdown } from '@/utils/markdown'
+import NotificationContent from '@/components/NotificationContent.vue'
 import AppearanceSettings from '@/components/AppearanceSettings.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
@@ -383,7 +383,9 @@ onUnmounted(() => {
             <Transition name="expand">
               <div v-if="openNoticeId === notice.id" class="notice-body">
                 <div class="expand__inner">
-                  <div class="notice-markdown" v-html="renderMarkdown(notice.content)"></div>
+                  <div class="notice-markdown">
+                    <NotificationContent :source="notice.content ?? ''" />
+                  </div>
                 </div>
               </div>
             </Transition>

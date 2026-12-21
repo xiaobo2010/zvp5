@@ -280,6 +280,43 @@ async function request<T>(
   return unwrap<T>(payload)
 }
 
+/** True when the browser exposes a Xuehai device identity (> 0). */
+export function isXuehaiDevice(): boolean {
+  const id = Number(xuehaiId())
+  return Number.isFinite(id) && id > 0
+}
+
+export interface CanarySignedLink {
+  url: string
+  expires_at: string | number
+}
+
+/**
+ * Sign a short-lived media link for an attachment (`POST /attachments/{oid}/link`).
+ * The endpoint lives under `/api/attachments` (not `/api/v1`); `request`
+ * attaches the bearer token and `Xuehai-Id`, and unwraps the legacy envelope.
+ * Xuehai devices additionally require the 5-minute `X-Device-Unlock` token.
+ */
+export async function signAttachmentLink(
+  oid: string,
+  deviceUnlockToken = ''
+): Promise<CanarySignedLink> {
+  const normalized = oid.trim()
+  if (!/^[0-9a-fA-F]{24}$/.test(normalized)) {
+    throw new CanaryApiError('附件标识无效。', 400)
+  }
+  const headers: Record<string, string> = {}
+  if (deviceUnlockToken) headers['X-Device-Unlock'] = deviceUnlockToken
+  const link = await request<CanarySignedLink>(
+    `/attachments/${normalized.toLowerCase()}/link`,
+    { method: 'POST', headers }
+  )
+  if (!link || typeof link.url !== 'string' || !link.url) {
+    throw new CanaryApiError('附件视频链接签发失败。', 500)
+  }
+  return link
+}
+
 function query(params: Record<string, string | number | boolean | undefined>): string {
   const search = new URLSearchParams()
   Object.entries(params).forEach(([key, value]) => {

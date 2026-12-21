@@ -221,7 +221,9 @@ function noticeItem(notice: CanaryNotice): StageExtraItem {
     title: notice.title || '未命名通知',
     meta: `${notice.author_name || '系统'} · ${formatIso(notice.created_at)}`,
     detail: clip(stripMarkdown(notice.content || ''), 70) || '无正文摘要',
-    tone: 'blue'
+    tone: 'blue',
+    content: notice.content || '',
+    noticeId: String(notice.id ?? '')
   }
 }
 
