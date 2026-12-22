@@ -125,6 +125,11 @@ function xuehaiId(): string {
   return match?.[1] ?? ''
 }
 
+/** Raw Xuehai device id for request headers (empty on normal browsers). */
+export function currentXuehaiId(): string {
+  return xuehaiId()
+}
+
 // Decoding the JWT is pure and repeated by every request/auth check. Cache the
 // last payload so navigation does not re-base64-decode the same token.
 let cachedToken = ''

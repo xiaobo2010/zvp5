@@ -45,6 +45,18 @@ import {
   type ProProposalCard
 } from '@/api/ai-proposals'
 import { ApiError } from '@/api/http'
+import {
+  getAttachmentThumb,
+  uploadAgentImages,
+  type AgentAttachmentResult
+} from '@/api/attachment'
+import {
+  DEVICE_UNLOCK_REASON,
+  DeviceUnlockCancelledError,
+  clearDeviceUnlock,
+  ensureDeviceUnlock,
+  isDeviceLockedError
+} from '@/utils/deviceUnlock'
 import { decideHistoryScroll, isNearBottom, resolveScrollStick } from '@/utils/scroll'
 import { renderMarkdown } from '@/utils/markdown'
 
@@ -69,6 +81,12 @@ const TERMINAL_RUN_STATUSES = new Set<AiRun['status']>([
   'cancelled',
   'interrupted'
 ])
+
+/* Admin image attachments (mirrors the canary ZVAgent contract). */
+const MAX_AGENT_IMAGES = 4
+const MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_AGENT_IMAGES_TOTAL_BYTES = 12 * 1024 * 1024
+const AGENT_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp']
 
 /* -------------------------------------------------------------------------- */
 /* State                                                                      */
@@ -131,6 +149,22 @@ const drawerRef = ref<HTMLElement>()
 const mobileSessionsOpen = ref(false)
 const lastFailedPrompt = ref('')
 const lastFailedClientMsgId = ref('')
+
+/* Attachments ------------------------------------------------------------- */
+
+const cameraInput = ref<HTMLInputElement>()
+const galleryInput = ref<HTMLInputElement>()
+/** Pending image oid → local preview URL (memory only). */
+const pendingImageOids = ref<string[]>([])
+const pendingImagePreviews = ref<Record<string, string>>({})
+const pendingImageBytes = ref<Record<string, number>>({})
+const uploadingImages = ref(false)
+const imageError = ref('')
+/** Thumbnails for persisted user messages: oid → blob URL. */
+const messageThumbs = ref<Record<string, string>>({})
+const thumbLoading = new Set<string>()
+let thumbEpoch = 0
+let unmounted = false
 
 /* Scroll follow ----------------------------------------------------------- */
 
@@ -211,12 +245,29 @@ const canSend = computed(() =>
     input.value.trim() &&
       activeOid.value &&
       !submitting.value &&
+      !uploadingImages.value &&
       !runActive.value &&
       !resuming.value &&
       !historyLoading.value &&
       !sessionIsLegacyChat.value &&
       !providerMismatchNotice.value
   )
+)
+const canAttachImages = computed(
+  () =>
+    adminUser.value &&
+    Boolean(activeOid.value) &&
+    !sessionIsLegacyChat.value &&
+    !uploadingImages.value &&
+    !submitting.value &&
+    !runActive.value &&
+    pendingImageOids.value.length < MAX_AGENT_IMAGES
+)
+const pendingImageItems = computed(() =>
+  pendingImageOids.value.map((oid) => ({
+    oid,
+    preview: pendingImagePreviews.value[oid] ?? ''
+  }))
 )
 const isEmpty = computed(
   () =>
@@ -291,6 +342,219 @@ function historyRoleClass(message: AiMessage): string {
 
 function renderAssistantMarkdown(content: string): string {
   return renderMarkdown(content)
+}
+
+/* -------------------------------------------------------------------------- */
+/* Image attachments                                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Persisted image messages use the same JSON part array as the main client:
+ * `[{"type":"text","text":"..."},{"type":"attachment","oid":"..."}]`.
+ * Plain user text must always render as-is, even when it looks like JSON.
+ */
+function parseUserContent(content: string): { text: string; oids: string[] } {
+  const raw = String(content || '')
+  if (!raw.startsWith('[')) return { text: raw, oids: [] }
+  try {
+    const parts = JSON.parse(raw)
+    if (!Array.isArray(parts)) return { text: raw, oids: [] }
+    if (
+      !parts.every(
+        (part) =>
+          part &&
+          typeof part === 'object' &&
+          (part.type === 'text' || part.type === 'attachment')
+      )
+    ) {
+      return { text: raw, oids: [] }
+    }
+    const texts: string[] = []
+    const oids: string[] = []
+    for (const part of parts as Array<{ type?: unknown; text?: unknown; oid?: unknown }>) {
+      if (part.type === 'text' && typeof part.text === 'string') texts.push(part.text)
+      if (part.type === 'attachment' && typeof part.oid === 'string') oids.push(part.oid)
+    }
+    return { text: texts.join('\n').trim(), oids }
+  } catch {
+    return { text: raw, oids: [] }
+  }
+}
+
+function userContentOf(message: AiMessage): { text: string; oids: string[] } {
+  return parseUserContent(message.content)
+}
+
+function imageErrorMessage(reason: unknown, fallback: string): string {
+  if (reason instanceof DeviceUnlockCancelledError) return '已取消设备验证，照片未上传。'
+  if (reason && typeof reason === 'object' && 'message' in reason) {
+    const message = (reason as { message?: unknown }).message
+    if (typeof message === 'string' && message) return message
+  }
+  return fallback
+}
+
+/**
+ * Attachment library requests need the device unlock token on Xuehai tablets.
+ * The unlock prompt normally happens before the camera opens; if the 5-minute
+ * token expires between capture and upload (or while loading history), clear
+ * the stale cache and ask once more before replaying the request.
+ */
+async function withAttachmentUnlockRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (reason) {
+    if (!isDeviceLockedError(reason)) throw reason
+    clearDeviceUnlock()
+    await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
+    return fn()
+  }
+}
+
+function revokePendingImage(oid: string) {
+  const preview = pendingImagePreviews.value[oid]
+  if (preview) URL.revokeObjectURL(preview)
+}
+
+function removePendingImage(oid: string) {
+  revokePendingImage(oid)
+  const { [oid]: _preview, ...previews } = pendingImagePreviews.value
+  const { [oid]: _bytes, ...bytes } = pendingImageBytes.value
+  pendingImagePreviews.value = previews
+  pendingImageBytes.value = bytes
+  pendingImageOids.value = pendingImageOids.value.filter((item) => item !== oid)
+}
+
+function clearPendingImages() {
+  for (const preview of Object.values(pendingImagePreviews.value)) {
+    URL.revokeObjectURL(preview)
+  }
+  pendingImagePreviews.value = {}
+  pendingImageBytes.value = {}
+  pendingImageOids.value = []
+}
+
+function resetComposerImages() {
+  clearPendingImages()
+  imageError.value = ''
+}
+
+function clearMessageThumbs() {
+  thumbEpoch += 1
+  for (const url of Object.values(messageThumbs.value)) {
+    URL.revokeObjectURL(url)
+  }
+  messageThumbs.value = {}
+  thumbLoading.clear()
+}
+
+async function ensureThumb(oid: string) {
+  if (!oid || messageThumbs.value[oid]) return
+  const epoch = thumbEpoch
+  const loadingKey = `${epoch}:${oid}`
+  if (thumbLoading.has(loadingKey)) return
+  thumbLoading.add(loadingKey)
+  try {
+    const blob = await withAttachmentUnlockRetry(() => getAttachmentThumb(oid))
+    const url = URL.createObjectURL(blob)
+    if (unmounted || epoch !== thumbEpoch) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    messageThumbs.value = { ...messageThumbs.value, [oid]: url }
+  } catch {
+    // Missing/forbidden thumbnails stay hidden; the text body still renders.
+  } finally {
+    thumbLoading.delete(loadingKey)
+  }
+}
+
+function scanMessageThumbs(list: AiMessage[]) {
+  for (const message of list) {
+    if (message.role !== 'user') continue
+    for (const oid of userContentOf(message).oids) void ensureThumb(oid)
+  }
+}
+
+watch(historyMessages, scanMessageThumbs, { immediate: true })
+
+/** Camera/gallery pickers authenticate against the attachment library first. */
+async function openImagePicker(kind: 'camera' | 'gallery') {
+  if (!canAttachImages.value) return
+  imageError.value = ''
+  try {
+    await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
+  } catch (reason) {
+    imageError.value =
+      reason instanceof DeviceUnlockCancelledError
+        ? '已取消设备验证，未打开拍照。'
+        : imageErrorMessage(reason, '设备验证失败，请重试。')
+    return
+  }
+  const input = kind === 'camera' ? cameraInput.value : galleryInput.value
+  input?.click()
+}
+
+async function onImagesPicked(event: Event) {
+  const target = event.target as HTMLInputElement
+  const files = Array.from(target.files ?? [])
+  target.value = ''
+  if (!files.length) return
+  imageError.value = ''
+  if (pendingImageOids.value.length + files.length > MAX_AGENT_IMAGES) {
+    imageError.value = `一次最多上传 ${MAX_AGENT_IMAGES} 张图片。`
+    return
+  }
+  let addedBytes = 0
+  for (const file of files) {
+    if (!AGENT_IMAGE_MIMES.includes(file.type)) {
+      imageError.value = '仅支持 jpeg、png、webp 图片。'
+      return
+    }
+    if (file.size > MAX_AGENT_IMAGE_BYTES) {
+      imageError.value = '单张图片不能超过 5MB。'
+      return
+    }
+    addedBytes += file.size
+  }
+  const existingBytes = Object.values(pendingImageBytes.value).reduce(
+    (total, size) => total + size,
+    0
+  )
+  if (existingBytes + addedBytes > MAX_AGENT_IMAGES_TOTAL_BYTES) {
+    imageError.value = '图片总大小不能超过 12MB。'
+    return
+  }
+
+  const originOid = activeOid.value
+  uploadingImages.value = true
+  try {
+    const results = await withAttachmentUnlockRetry(() => uploadAgentImages(files))
+    if (unmounted || activeOid.value !== originOid) return
+    const nextOids = [...pendingImageOids.value]
+    const nextPreviews = { ...pendingImagePreviews.value }
+    const nextBytes = { ...pendingImageBytes.value }
+    results.forEach((result: AgentAttachmentResult, index: number) => {
+      const file = files[index]
+      if (!result?._id || !file) return
+      if (nextOids.includes(result._id)) return
+      nextOids.push(result._id)
+      nextPreviews[result._id] = URL.createObjectURL(file)
+      nextBytes[result._id] =
+        typeof result.size === 'number' && Number.isFinite(result.size)
+          ? result.size
+          : file.size
+    })
+    pendingImageOids.value = nextOids
+    pendingImagePreviews.value = nextPreviews
+    pendingImageBytes.value = nextBytes
+  } catch (reason) {
+    if (!unmounted && activeOid.value === originOid) {
+      imageError.value = imageErrorMessage(reason, '照片上传失败，请重试。')
+    }
+  } finally {
+    uploadingImages.value = false
+  }
 }
 
 function openedDrawerFocusable(): HTMLElement[] {
@@ -542,6 +806,8 @@ function resetRunState() {
   lastFailedPrompt.value = ''
   lastFailedClientMsgId.value = ''
   runProposals.value = []
+  resetComposerImages()
+  clearMessageThumbs()
 }
 
 async function selectSession(oid: string, options: { initialActiveRun?: AiRun | null } = {}) {
@@ -1042,6 +1308,10 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
   if (submitting.value || runActive.value || resuming.value || historyLoading.value || sessionIsLegacyChat.value) {
     return
   }
+  if (uploadingImages.value) {
+    imageError.value = '照片还在上传，请稍候。'
+    return
+  }
 
   const epoch = viewEpoch
   const token = ++submitToken
@@ -1062,9 +1332,11 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
 
   const activeProvider =
     adminUser.value && selectedProvider.value ? selectedProvider.value : null
+  const attachmentOids = [...pendingImageOids.value]
   const submit = () =>
     submitRun(oid, text, {
       clientMsgId,
+      ...(attachmentOids.length ? { attachmentOids } : {}),
       ...(activeProvider ? { provider: activeProvider } : {})
     })
 
@@ -1100,6 +1372,7 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
 
     lastFailedPrompt.value = ''
     lastFailedClientMsgId.value = ''
+    resetComposerImages()
     pendingUserOid.value = result.message_oid
     const alreadyVisible = historyMessages.value.some(
       (message) => message.oid === result.message_oid
@@ -1258,6 +1531,7 @@ async function resumeActiveRunOnMount() {
 }
 
 onUnmounted(() => {
+  unmounted = true
   window.removeEventListener('keydown', handleGlobalKeydown)
   desktopMediaQuery?.removeEventListener('change', handleDesktopViewportChange)
   desktopMediaQuery = null
@@ -1265,6 +1539,8 @@ onUnmounted(() => {
     clearTimeout(programmaticScrollTimer)
     programmaticScrollTimer = null
   }
+  clearPendingImages()
+  clearMessageThumbs()
   if (mobileSessionsOpen.value) {
     mobileSessionsOpen.value = false
     unlockBodyScroll()
@@ -1647,7 +1923,25 @@ onUnmounted(() => {
                 <!-- eslint-enable vue/no-v-html -->
                 <p v-else class="turn-text">（无文本内容）</p>
               </template>
-              <p v-else class="turn-text">{{ message.content || '（无文本内容）' }}</p>
+              <template v-else>
+                <div v-if="userContentOf(message).oids.length" class="turn-images">
+                  <img
+                    v-for="oid in userContentOf(message).oids"
+                    v-show="messageThumbs[oid]"
+                    :key="oid"
+                    :src="messageThumbs[oid]"
+                    class="turn-image"
+                    alt="用户上传的图片"
+                    loading="lazy"
+                  />
+                </div>
+                <p v-if="userContentOf(message).text" class="turn-text">
+                  {{ userContentOf(message).text }}
+                </p>
+                <p v-else-if="!userContentOf(message).oids.length" class="turn-text">
+                  （无文本内容）
+                </p>
+              </template>
             </div>
           </div>
 
@@ -1660,6 +1954,15 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="turn-content">
+              <div v-if="pendingImageItems.length" class="turn-images">
+                <img
+                  v-for="item in pendingImageItems"
+                  :key="`pending-${item.oid}`"
+                  :src="item.preview"
+                  class="turn-image"
+                  alt="待发送图片"
+                />
+              </div>
               <p class="turn-text">{{ pendingUser }}</p>
             </div>
           </div>
@@ -1719,6 +2022,42 @@ onUnmounted(() => {
 
         <!-- Input -->
         <div class="chat-input-area">
+          <div
+            v-if="pendingImageItems.length || uploadingImages"
+            class="chat-pending-images"
+            aria-label="待发送照片"
+          >
+            <div
+              v-for="item in pendingImageItems"
+              :key="item.oid"
+              class="chat-pending-image"
+            >
+              <img :src="item.preview" alt="待发送图片" />
+              <button
+                type="button"
+                class="chat-pending-image__remove"
+                aria-label="移除图片"
+                :disabled="uploadingImages"
+                @click="removePendingImage(item.oid)"
+              >
+                ×
+              </button>
+            </div>
+            <span v-if="uploadingImages" class="chat-pending-status" role="status">
+              <span class="spinner" aria-hidden="true"></span>
+              照片上传中…
+            </span>
+            <span v-else class="chat-pending-count">
+              待发送 {{ pendingImageOids.length }}/{{ MAX_AGENT_IMAGES }}
+            </span>
+          </div>
+          <BubbleFeedback
+            v-if="imageError"
+            class="glass-feedback--error image-error"
+            role="alert"
+          >
+            {{ imageError }}
+          </BubbleFeedback>
           <textarea
             v-model="input"
             class="chat-input"
@@ -1736,13 +2075,61 @@ onUnmounted(() => {
                   ? '先新建或选择一个会话'
                   : sessionIsLegacyChat
                     ? '历史 chat 会话只读'
-                    : runActive
-                      ? '正在生成，可停止或等待完成'
-                      : submitting
-                        ? '正在提交…'
-                        : '首次发送需要账号密码解锁，30 分钟内有效'
+                    : uploadingImages
+                      ? '照片上传中…'
+                      : runActive
+                        ? '正在生成，可停止或等待完成'
+                        : submitting
+                          ? '正在提交…'
+                          : '首次发送需要账号密码解锁，30 分钟内有效'
               }}
             </span>
+            <template v-if="adminUser">
+              <input
+                ref="cameraInput"
+                class="chat-image-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                @change="onImagesPicked"
+              />
+              <input
+                ref="galleryInput"
+                class="chat-image-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                @change="onImagesPicked"
+              />
+              <button
+                type="button"
+                class="ghost-button ghost-button--small"
+                aria-label="拍照"
+                title="拍照（学海平板会先验证设备密码）"
+                :disabled="!canAttachImages"
+                @click="openImagePicker('camera')"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linejoin="round"
+                  />
+                  <circle cx="12" cy="13" r="3.2" stroke="currentColor" stroke-width="1.7" />
+                </svg>
+                {{ uploadingImages ? '上传中…' : '拍照' }}
+              </button>
+              <button
+                type="button"
+                class="ghost-button ghost-button--small"
+                aria-label="选择图片"
+                :disabled="!canAttachImages"
+                @click="openImagePicker('gallery')"
+              >
+                图片
+              </button>
+            </template>
             <button
               v-if="runActive"
               type="button"
@@ -2394,6 +2781,27 @@ onUnmounted(() => {
   box-shadow: var(--glass-rim), 0 2px 8px #164b7914;
 }
 
+.turn-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 85%;
+}
+
+.chat-turn.user .turn-images {
+  justify-content: flex-end;
+}
+
+.turn-image {
+  display: block;
+  max-width: 220px;
+  max-height: 180px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  object-fit: cover;
+  box-shadow: 0 2px 8px rgba(18, 48, 82, 0.1);
+}
+
 .turn-markdown {
   white-space: normal;
 }
@@ -2554,6 +2962,71 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.88);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.chat-image-input {
+  display: none;
+}
+
+.chat-pending-images {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-pending-image {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--color-border-hairline);
+  background: #fff;
+}
+
+.chat-pending-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.chat-pending-image__remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chat-pending-image__remove:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.chat-pending-status,
+.chat-pending-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-caption);
+  color: var(--color-text-tertiary);
+}
+
+.image-error {
+  max-width: 100%;
 }
 
 .chat-input {
@@ -2811,7 +3284,8 @@ onUnmounted(() => {
   .turn-text,
   .turn-tool,
   .turn-reasoning,
-  .turn-error {
+  .turn-error,
+  .turn-images {
     max-width: 94%;
   }
 }
@@ -2865,7 +3339,8 @@ onUnmounted(() => {
 
 @media (max-width: 320px) {
   .turn-text,
-  .turn-error {
+  .turn-error,
+  .turn-images {
     max-width: 100%;
   }
 }

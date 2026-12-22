@@ -98,12 +98,14 @@ export async function ensureDeviceUnlock(options?: { reason?: string }): Promise
  * `学海设备需要密码解锁后访问媒体库`; some routes may also expose a code.
  */
 export function isDeviceLockedError(reason: unknown): boolean {
-  if (!(reason instanceof CanaryApiError)) return false
-  if (reason.status !== 403) return false
-  const code = reason.code.toUpperCase()
+  if (!reason || typeof reason !== 'object') return false
+  const record = reason as { status?: unknown; code?: unknown; message?: unknown }
+  if (record.status !== 403) return false
+  const code = typeof record.code === 'string' ? record.code.toUpperCase() : ''
+  const message = typeof record.message === 'string' ? record.message : ''
   return (
     code === 'DEVICE_LOCKED' ||
     code === 'DEVICE_NOT_UNLOCKED' ||
-    /学海设备需要密码解锁|device_locked|device not unlocked/i.test(reason.message)
+    /学海设备需要密码解锁|device_locked|device not unlocked/i.test(message)
   )
 }

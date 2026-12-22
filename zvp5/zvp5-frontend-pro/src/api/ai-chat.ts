@@ -634,9 +634,16 @@ export interface AiRunDetail {
 export async function submitRun(
   conversationOid: string,
   content: string,
-  options: { clientMsgId?: string; provider?: string | null } = {}
+  options: {
+    clientMsgId?: string
+    attachmentOids?: string[]
+    provider?: string | null
+  } = {}
 ): Promise<AiRunSubmitResult> {
   const provider = typeof options.provider === 'string' ? options.provider.trim() : ''
+  const attachmentOids = Array.isArray(options.attachmentOids)
+    ? options.attachmentOids.filter((oid) => typeof oid === 'string' && oid.trim())
+    : []
   const { data } = await aiEnvelopeRequest<AiRunSubmitResult>(
     `/ai/conversations/${oidPath(conversationOid)}/runs`,
     {
@@ -644,6 +651,7 @@ export async function submitRun(
       body: JSON.stringify({
         content,
         ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
+        ...(attachmentOids.length ? { attachment_oids: attachmentOids } : {}),
         ...(provider ? { provider } : {})
       })
     }
