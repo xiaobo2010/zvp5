@@ -474,7 +474,7 @@ async def test_platform_logs_clamps_limit_and_passes_filters(env, fake_session) 
 
 
 @pytest.mark.asyncio
-async def test_platform_logs_rejects_inverted_or_huge_windows(env) -> None:
+async def test_platform_logs_clamps_huge_windows_instead_of_failing(env) -> None:
     with pytest.raises(AgentError) as caught:
         await _impl(
             "platform_logs",
@@ -483,13 +483,58 @@ async def test_platform_logs_rejects_inverted_or_huge_windows(env) -> None:
         )
     assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
 
-    with pytest.raises(AgentError):
-        await _impl(
-            "platform_logs",
-            time_start="2025-01-01T00:00:00",
-            time_end="2026-01-01T00:00:00",
-        )
-    assert env.logs.pages == []
+    data = await _impl(
+        "platform_logs",
+        time_start="2025-01-01T00:00:00",
+        time_end="2026-01-01T00:00:00",
+    )
+    page = env.logs.pages[0]
+    assert page["time_end"] - page["time_start"] == pytest.approx(
+        tools_platform.LOG_MAX_WINDOW_DAYS * 86400
+    )
+    assert data["window"]["clamped"] is True
+
+
+@pytest.mark.asyncio
+async def test_platform_logs_supports_days_and_multi_ltypes(env) -> None:
+    data = await _impl(
+        "platform_logs",
+        days=2,
+        ltype="device_mismatch,binding_mismatch",
+        exclude_ltype="security_alert",
+    )
+    page = env.logs.pages[0]
+    assert page["time_end"] - page["time_start"] == pytest.approx(2 * 86400)
+    assert page["types"] == ["device_mismatch", "binding_mismatch"]
+    assert page["exclude_types"] == ["security_alert"]
+    assert data["window"]["clamped"] is False
+    assert data["filters"]["days"] == 2
+
+
+@pytest.mark.asyncio
+async def test_platform_logs_exposes_client_ip_and_ua_for_scanner_alerts(env) -> None:
+    env.logs.rows = [
+        {
+            "_id": "log-1",
+            "timestamp": 1700000000.0,
+            "type": "security_alert",
+            "level": "warning",
+            "url": "/.env",
+            "user": "",
+            "user_name": None,
+            "xuehai_id": "",
+            "client_ip": "203.0.113.7",
+            "user_agent": "dirsearch/0.4.3",
+            "data": '{"reason":"scanner_decoy"}',
+        }
+    ]
+    env.logs.total = 1
+
+    data = await _impl("platform_logs", ltype="security_alert")
+
+    item = data["items"][0]
+    assert item["client_ip"] == "203.0.113.7"
+    assert item["user_agent"] == "dirsearch/0.4.3"
 
 
 @pytest.mark.asyncio
@@ -497,6 +542,9 @@ async def test_platform_logs_rejects_bad_timestamp(env) -> None:
     with pytest.raises(AgentError) as caught:
         await _impl("platform_logs", time_start="yesterday")
     assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
+    with pytest.raises(AgentError) as days_error:
+        await _impl("platform_logs", days="not-a-number")
+    assert days_error.value.code == "AI_AGENT_BAD_ARGUMENT"
 
 
 @pytest.mark.asyncio

@@ -14,10 +14,11 @@ import asyncio
 import logging
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 import main
-from services import scanner_decoy
+from services import scanner_decoy, scanner_guard
 
 MOZ = {"User-Agent": "Mozilla/5.0 (lane2 harness)"}
 CURL = {"User-Agent": "curl/8.5.0"}
@@ -30,6 +31,11 @@ class _FailingLog:
 
     async def insert_log(self) -> None:
         raise RuntimeError("insert failed: INSERT INTO app_logs ...")
+
+
+@pytest.fixture(autouse=True)
+def _reset_scanner_guard():
+    scanner_guard.reset_state()
 
 
 def test_audit_failure_is_a_debuggable_warning_not_a_print(monkeypatch, caplog, capsys):

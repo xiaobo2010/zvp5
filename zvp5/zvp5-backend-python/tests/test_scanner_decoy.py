@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 import app_setup
 import main
-from services import scanner_decoy
+from services import scanner_decoy, scanner_guard
 from util.cert import jwt_encode
 
 MOZ = {"User-Agent": "Mozilla/5.0 (scanner-decoy harness)"}
@@ -38,6 +38,7 @@ class _CaptureLog:
 
 @pytest.fixture(autouse=True)
 def _stub_audit(monkeypatch):
+    scanner_guard.reset_state()
     monkeypatch.setattr(main, "ZVMSLog", _NullLog)
 
 
@@ -300,3 +301,61 @@ def test_disabled_switch_restores_old_behaviour(monkeypatch, client) -> None:
     response = client.get("/.env", headers=MOZ)
 
     assert response.status_code == 418
+
+
+def test_repeated_hits_are_deduplicated_and_auto_ban_is_reported(
+    monkeypatch, client
+) -> None:
+    _enable(monkeypatch, "dedupe")
+    captured: list[_CaptureLog] = []
+    bans: list[tuple[str, str]] = []
+    monkeypatch.setattr(app_setup, "_spawn_security_audit", captured.append)
+    monkeypatch.setattr(main, "ZVMSLog", _CaptureLog)
+    monkeypatch.setattr(
+        scanner_guard,
+        "schedule_auto_ban",
+        lambda ip, reason: bans.append((ip, reason)) or "queued",
+    )
+    headers = {**DIRSEARCH, "X-Real-IP": "203.0.113.7"}
+
+    first = client.get("/.env", headers=headers)
+    second = client.get("/.git/config", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert len(captured) == 1
+    assert len(bans) == 1
+    assert bans[0][0] == "203.0.113.7"
+    payload = json.loads(captured[0].kwargs["data"])
+    assert payload["reason"] == "scanner_decoy"
+    assert payload["auto_ban"] == "queued"
+    assert "x-zvp-edge-auth" not in payload["headers"]
+
+
+def test_loopback_hit_is_not_auto_banned(client, monkeypatch) -> None:
+    monkeypatch.setattr(scanner_guard, "schedule_auto_ban", scanner_guard.schedule_auto_ban)
+    assert scanner_guard.classify_ip("127.0.0.1") == ("", "skipped_loopback")
+    assert scanner_guard.classify_ip("::1") == ("", "skipped_loopback")
+    status = scanner_guard.schedule_auto_ban("127.0.0.1", "honeypot")
+    assert status == "skipped_loopback"
+
+
+def test_decoy_payload_does_not_copy_proxy_auth_headers(monkeypatch, client) -> None:
+    _enable(monkeypatch, "compact")
+    captured: list[_CaptureLog] = []
+    monkeypatch.setattr(app_setup, "_spawn_security_audit", captured.append)
+    monkeypatch.setattr(main, "ZVMSLog", _CaptureLog)
+
+    response = client.get(
+        "/.env",
+        headers={
+            **DIRSEARCH,
+            "X-Zvp-Edge-Auth": "zvr_secret_value",
+            "X-Real-IP": "203.0.113.8",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = json.loads(captured[0].kwargs["data"])
+    assert "zvr_secret_value" not in json.dumps(payload)
+    assert "x-zvp-edge-auth" not in payload["headers"]

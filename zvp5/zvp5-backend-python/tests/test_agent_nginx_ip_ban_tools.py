@@ -662,6 +662,40 @@ def test_result_symlink_is_rejected(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_auto_ban_skips_loopback_and_bans_public_ip(tmp_path: Path, monkeypatch) -> None:
+    audit_calls: list[dict] = []
+    submit_calls: list[dict] = []
+
+    async def fake_submit(**kwargs):
+        submit_calls.append(kwargs)
+        return {
+            "request_id": "a" * 32,
+            "status": "ok",
+            "changed": True,
+            "already_banned": False,
+            "count": 1,
+        }
+
+    async def fake_audit(operator_oid, **kwargs):
+        audit_calls.append({"operator_oid": operator_oid, **kwargs})
+
+    monkeypatch.setattr(nginx_ip_ban, "submit_and_wait", fake_submit)
+    monkeypatch.setattr(nginx_ip_ban, "audit_system_op", fake_audit)
+
+    skipped = await nginx_ip_ban.auto_ban_scanner_ip(ip="127.0.0.1", reason="honeypot")
+    assert skipped["skipped"] == "loopback"
+    assert submit_calls == []
+    assert audit_calls == []
+
+    result = await nginx_ip_ban.auto_ban_scanner_ip(ip="8.8.8.8", reason="honeypot")
+    assert result["changed"] is True
+    assert submit_calls[0]["ip"] == "8.8.8.8"
+    assert submit_calls[0]["actor_oid"] == "system:scanner-guard"
+    assert audit_calls[0]["action"] == "nginx_ip_ban_auto_ban"
+    assert audit_calls[0]["log_type"] == log_events.NGINX_IP_BAN
+
+
+@pytest.mark.asyncio
 async def test_timeout_marks_unknown_and_late_execution_stays_idempotent(
     tmp_path: Path, monkeypatch
 ) -> None:

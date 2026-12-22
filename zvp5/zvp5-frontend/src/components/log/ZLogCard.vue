@@ -58,7 +58,10 @@ const AUDIT_TYPES = new Set([
   'system_dual_auth',
   'system_op',
   'system_ssh',
-  'system_ssh_command'
+  'system_ssh_command',
+  'nginx_ip_ban',
+  'ai_governance',
+  'ai_ops_extra'
 ])
 
 function auditName(value: unknown): string {
@@ -115,7 +118,54 @@ const auditDetail = computed(() => {
   return { text: parts.join(' · '), mono: false }
 })
 
-const detailText = computed(() => auditDetail.value?.text ?? log.value.data)
+const securityAlertDetail = computed(() => {
+  if (log.value?.type !== 'security_alert') {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(log.value.data)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null
+  }
+  const doc = parsed as Record<string, unknown>
+  const reason = typeof doc.reason === 'string' ? doc.reason : ''
+  const reasonKey = `log.security.reasons.${reason}`
+  const reasonLabel = reason && te(reasonKey) ? t(reasonKey) : reason
+  const parts: string[] = []
+  if (reasonLabel) {
+    parts.push(reasonLabel)
+  }
+  const path = typeof doc.path === 'string' && doc.path ? doc.path : log.value.url
+  if (path) {
+    const query = typeof doc.query === 'string' && doc.query ? `?${doc.query}` : ''
+    parts.push(`${path}${query}`)
+  }
+  if (typeof doc.method === 'string' && doc.method) {
+    parts.push(doc.method)
+  }
+  if (clientIp.value) {
+    parts.push(`${t('log.security.sourceIp')} ${clientIp.value}`)
+  }
+  const autoBan = typeof doc.auto_ban === 'string' ? doc.auto_ban : ''
+  if (autoBan) {
+    const statusKey = `log.security.autoBan.${autoBan}`
+    const statusLabel = te(statusKey) ? t(statusKey) : autoBan
+    parts.push(`${t('log.security.autoBan.label')}：${statusLabel}`)
+  }
+  const suppressed = typeof doc.suppressed === 'number' ? doc.suppressed : 0
+  if (suppressed > 0) {
+    parts.push(t('log.security.suppressed', { count: suppressed }))
+  }
+  return { text: parts.join(' · '), mono: false }
+})
+
+const detailText = computed(
+  () => auditDetail.value?.text ?? securityAlertDetail.value?.text ?? log.value.data
+)
 
 watch(detailText, async () => {
   expanded.value = false
@@ -181,7 +231,9 @@ onBeforeUnmount(() => detailObserver?.disconnect())
         <ElFormItem :label="t('log.fields.detail')">
           <span
             ref="detailElement"
-            :class="{ 'font-mono': auditDetail?.mono }"
+            :class="{
+              'font-mono': (auditDetail ?? securityAlertDetail)?.mono
+            }"
             class="audit-text"
             :title="canExpand && !expanded ? detailText : undefined"
           >{{ detailText }}</span>

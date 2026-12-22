@@ -177,7 +177,40 @@ export const zhCN = {
       files: '文件管理',
       db_content: '资料中心',
       maintenance: '维护',
-      system: '系统'
+      system: '系统',
+      nginx_ip_ban_list: 'Nginx 封禁查询',
+      nginx_ip_ban_check: 'Nginx 封禁检查',
+      nginx_ip_ban_add: 'Nginx 封禁',
+      nginx_ip_ban_remove: 'Nginx 解封',
+      nginx_ip_ban_add_many: 'Nginx 批量封禁',
+      nginx_ip_ban_remove_many: 'Nginx 批量解封',
+      nginx_ip_ban_auto_ban: '扫描器自动封禁',
+      nginx_ip_ban_history: 'Nginx 封禁记录'
+    }
+  },
+  security: {
+    sourceIp: '来源',
+    suppressed: '已合并 {count} 次重复命中',
+    autoBan: {
+      label: '自动封禁',
+      queued: '已提交',
+      ok: '成功',
+      throttled: '节流中',
+      skipped_loopback: '本机地址不封禁',
+      skipped_non_global: '非公网地址不封禁',
+      skipped_invalid: '地址无效不封禁',
+      skipped_no_ip: '无来源地址不封禁',
+      skipped_no_loop: '未提交',
+      banned: '已封禁',
+      already_banned: '已在封禁列表',
+      failed: '失败'
+    },
+    reasons: {
+      honeypot: '诱饵路径访问',
+      scanner_decoy: '扫描路径诱饵',
+      path_pattern: '可疑路径模式',
+      user_agent: '异常 UA',
+      method: '非法方法'
     }
   }
 }

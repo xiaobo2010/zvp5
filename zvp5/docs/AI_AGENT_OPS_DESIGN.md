@@ -315,7 +315,7 @@ direct: bool = False   # True → 过完 permission + guard + 参数收敛后直
 
 | 工具 | kind | direct | 参数 | 数据源 / 实现 |
 |---|---|---|---|---|
-| `platform_logs` | read | — | `keyword?`, `ltype?`, `log_level?`, `user_oid?`, `xuehai_id?`, `time_start?`, `time_end?`, `limit≤50` | `app_logs.list_page` + 一条 `GROUP BY ltype` 聚合（Top 20） |
+| `platform_logs` | read | — | `keyword?`, `ltype?`（逗号多选）, `exclude_ltype?`, `log_level?`, `user_oid?`, `xuehai_id?`, `time_start?`, `time_end?`, `days?`(1–90), `limit≤50` | `app_logs.list_page` + 一条 `GROUP BY ltype` 聚合（Top 20）；返回含 `client_ip`/UA；时间窗超 90 天自动截断而非报错 |
 | `db_diagnostics` | read | — | — | `db_monitor.collect_fast/collect_slow/collect_sessions` + 池状态 |
 | `backup_status` | read | — | — | `adb_backup.backup_snapshot()`（冻结结构 + `alerts`） |
 | `scheduler_status` | read | — | — | 函数内 `import main` 读 `scheduler.get_jobs()` |

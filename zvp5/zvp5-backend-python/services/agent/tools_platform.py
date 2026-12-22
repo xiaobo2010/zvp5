@@ -104,29 +104,45 @@ def _parse_iso(value: Any, name: str) -> float | None:
     return parsed.timestamp()
 
 
-def _window(time_start: Any, time_end: Any) -> tuple[float, float]:
+def _window(
+    time_start: Any, time_end: Any, days: Any = None
+) -> tuple[float, float, bool]:
     """日志查询的时间窗（epoch 秒），默认最近 7 天，最多 90 天。
 
     默认窗口是**承重**的：不传时间就等于全表倒序取 50 条，``COUNT(*) OVER()``
     会把整张 ``app_logs`` 数一遍。有了窗口，``ts_raw`` 上的索引才是可用形状。
+
+    模型常把 ``time_start`` 写成过旧日期（或按旧日期算 90 天）导致整轮巡检失败；
+    这里把超长窗口自动截断到最近 90 天并在结果里标 ``window.clamped``，而不是
+    直接 400。``days`` 是相对窗口（1–90 天），给定时优先于 ``time_start``。
     """
     end = _parse_iso(time_end, "time_end")
-    start = _parse_iso(time_start, "time_start")
     if end is None:
         end = datetime.now().timestamp()
+    if days is not None:
+        if isinstance(days, bool):
+            raise AgentError("AI_AGENT_BAD_ARGUMENT", "days must be an integer", 400)
+        try:
+            days_int = int(days)
+        except (TypeError, ValueError):
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENT", "days must be an integer", 400
+            ) from None
+        days_int = max(1, min(days_int, LOG_MAX_WINDOW_DAYS))
+        start = end - days_int * 86400
+        return float(start), float(end), False
+    start = _parse_iso(time_start, "time_start")
     if start is None:
         start = end - timedelta(days=LOG_DEFAULT_WINDOW_DAYS).total_seconds()
     if start >= end:
         raise AgentError(
             "AI_AGENT_BAD_ARGUMENT", "time_start must be earlier than time_end", 400
         )
+    clamped = False
     if end - start > LOG_MAX_WINDOW_DAYS * 86400:
-        raise AgentError(
-            "AI_AGENT_BAD_ARGUMENT",
-            f"time window must not exceed {LOG_MAX_WINDOW_DAYS} days",
-            400,
-        )
-    return float(start), float(end)
+        start = end - LOG_MAX_WINDOW_DAYS * 86400
+        clamped = True
+    return float(start), float(end), clamped
 
 
 def _iso_moment(epoch: float) -> str:
@@ -173,6 +189,7 @@ async def _top_ltypes(
     user_oid: str = "",
     xuehai_id: str = "",
     levels: list[str] | None = None,
+    exclude_types: list[str] | None = None,
 ) -> list[dict]:
     """时间窗内按 ``ltype`` 的计数（Top N），一条聚合语句，不做任意 SQL。
 
@@ -192,6 +209,8 @@ async def _top_ltypes(
         conds.append(app_logs_table.c.xuehai_id == xuehai_id)
     if levels:
         conds.append(app_logs_table.c.log_level.in_(list(levels)))
+    if exclude_types:
+        conds.append(app_logs_table.c.ltype.not_in(list(exclude_types)))
     stmt = (
         stmt.where(*conds)
         .group_by(app_logs_table.c.ltype)
@@ -210,16 +229,21 @@ async def _impl_platform_logs(
     user: dict,
     keyword: str = "",
     ltype: str = "",
+    exclude_ltype: str = "",
     log_level: str = "",
     user_oid: str = "",
     xuehai_id: str = "",
     time_start: str = "",
     time_end: str = "",
+    days: int | None = None,
     limit: int = MAX_LOG_ROWS,
 ) -> dict:
-    start, end = _window(time_start, time_end)
+    start, end, clamped = _window(time_start, time_end, days)
     limit = max(1, min(int(limit), MAX_LOG_ROWS))
-    types = [ltype] if _text(ltype) else None
+    types = [t.strip() for t in _text(ltype).split(",") if t.strip()] or None
+    exclude_types = [
+        t.strip() for t in _text(exclude_ltype).split(",") if t.strip()
+    ] or None
     levels = [log_level] if _text(log_level) else None
     performer = _text(user_oid)
     device = _text(xuehai_id)
@@ -234,11 +258,17 @@ async def _impl_platform_logs(
         xuehai_id=device,
         page=1,
         size=limit,
+        exclude_types=exclude_types,
     )
 
     try:
         counts = await _top_ltypes(
-            start=start, end=end, user_oid=performer, xuehai_id=device, levels=levels
+            start=start,
+            end=end,
+            user_oid=performer,
+            xuehai_id=device,
+            levels=levels,
+            exclude_types=exclude_types,
         )
     except Exception:  # noqa: BLE001 - 聚合是补充信息，不该让日志正文一起丢
         logger.warning("agent platform_logs ltype counts failed", exc_info=True)
@@ -254,6 +284,8 @@ async def _impl_platform_logs(
             "user": row.get("user"),
             "user_name": row.get("user_name"),
             "xuehai_id": row.get("xuehai_id"),
+            "client_ip": row.get("client_ip"),
+            "user_agent": row.get("user_agent"),
             "data": str(row.get("data") or "")[:LOG_ROW_DATA_CHARS],
         }
         for row in rows
@@ -261,13 +293,20 @@ async def _impl_platform_logs(
     return _cap(
         {
             "kind": "logs",
-            "window": {"start": _iso_moment(start), "end": _iso_moment(end)},
+            "window": {
+                "start": _iso_moment(start),
+                "end": _iso_moment(end),
+                "clamped": clamped,
+                "max_days": LOG_MAX_WINDOW_DAYS,
+            },
             "filters": {
                 "keyword": _text(keyword),
-                "ltype": types[0] if types else None,
+                "ltype": types if types else None,
+                "exclude_ltype": exclude_types,
                 "log_level": levels[0] if levels else None,
                 "user_oid": performer or None,
                 "xuehai_id": device or None,
+                "days": days,
             },
             "total": int(total),
             "limit": limit,
@@ -832,7 +871,7 @@ _INT = {"type": "integer"}
 
 _TIME = {
     **_STR,
-    "description": "ISO-8601 时间（默认最近 7 天，窗口最多 90 天）",
+    "description": "ISO-8601 时间（默认最近 7 天，窗口最多 90 天；过早会自动截断到 90 天）",
 }
 
 
@@ -841,13 +880,25 @@ _register(
         name="platform_logs",
         description=(
             "查询平台运行日志（app_logs）：按类型/级别/用户/设备/时间窗/关键词过滤，"
-            "返回时间倒序最多 50 条、命中总数与窗口内按类型的计数。只读。"
+            "返回时间倒序最多 50 条、命中总数与窗口内按类型的计数；每条带 client_ip/UA。"
+            "时间窗默认最近 7 天、最多 90 天（超过自动截断）；需要最近 N 天可直接传 days。"
+            "ltype 可用逗号分隔多个类型；exclude_ltype 可排除高频噪声类型。只读。"
         ),
         kind=READ,
         params=_params(
             {
                 "keyword": {**_STR, "description": "url 或 data 的关键词（大小写不敏感）"},
-                "ltype": {**_STR, "description": "日志类型，如 user_login / ban_change"},
+                "ltype": {
+                    **_STR,
+                    "description": (
+                        "日志类型，可用逗号分隔多个，如 security_alert / "
+                        "device_mismatch,binding_mismatch,device_required"
+                    ),
+                },
+                "exclude_ltype": {
+                    **_STR,
+                    "description": "排除的日志类型（逗号分隔），如 security_alert",
+                },
                 "log_level": {
                     **_STR,
                     "description": "级别，如 info / warning / error",
@@ -856,6 +907,12 @@ _register(
                 "xuehai_id": {**_STR, "description": "学海设备号"},
                 "time_start": _TIME,
                 "time_end": _TIME,
+                "days": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": LOG_MAX_WINDOW_DAYS,
+                    "description": f"最近 N 天（1-{LOG_MAX_WINDOW_DAYS}），优先于 time_start",
+                },
                 "limit": {
                     **_INT,
                     "minimum": 1,

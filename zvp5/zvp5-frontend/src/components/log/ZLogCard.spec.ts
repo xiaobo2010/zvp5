@@ -135,6 +135,55 @@ it('renders dual auth details with operator and approver names', () => {
   wrapper.unmount()
 })
 
+it('renders security_alert as a readable scanner summary', () => {
+  const wrapper = mountCard(
+    logFixture({
+      type: 'security_alert',
+      url: '/api/config',
+      client_ip: '203.0.113.9',
+      data: JSON.stringify({
+        reason: 'honeypot',
+        path: '/api/config',
+        query: 'download=1',
+        method: 'GET',
+        auto_ban: 'queued',
+        suppressed: 3,
+        headers: { 'user-agent': 'dirsearch/0.4.3' }
+      })
+    } as Partial<Log>)
+  )
+
+  const detail = wrapper.find('.el-form-item-stub[data-label="详情"]').text()
+  expect(detail).toContain('诱饵路径访问')
+  expect(detail).toContain('/api/config?download=1')
+  expect(detail).toContain('203.0.113.9')
+  expect(detail).toContain('自动封禁：已提交')
+  expect(detail).toContain('已合并 3 次重复命中')
+  expect(detail).not.toContain('dirsearch/0.4.3')
+
+  wrapper.unmount()
+})
+
+it('renders nginx_ip_ban audit rows with action and detail', () => {
+  const wrapper = mountCard(
+    logFixture({
+      type: 'nginx_ip_ban',
+      data: JSON.stringify({
+        action: 'nginx_ip_ban_auto_ban',
+        operator: 'system:scanner-guard',
+        operator_name: 'system:scanner-guard',
+        detail: 'action=auto_ban ip=203.0.113.9 outcome=ok'
+      })
+    })
+  )
+
+  const detail = wrapper.find('.el-form-item-stub[data-label="详情"]').text()
+  expect(detail).toContain('扫描器自动封禁')
+  expect(detail).toContain('ip=203.0.113.9')
+
+  wrapper.unmount()
+})
+
 it('keeps raw content and does not crash when audit data is broken JSON', () => {
   const wrapper = mountCard(logFixture({ type: 'system_op', data: '{"action":"files",oops' }))
 

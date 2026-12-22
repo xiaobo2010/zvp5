@@ -753,6 +753,84 @@ async def add_ban(
     }
 
 
+async def auto_ban_scanner_ip(
+    *,
+    ip: str,
+    reason: str = "",
+    state_dir: Path | None = None,
+    timeout: float | None = None,
+    poll_interval: float | None = None,
+) -> dict[str, Any]:
+    """扫描/诱饵命中的自动封禁入口（没有登录管理员操作者）。
+
+    与 :func:`add_ban` 共用 inbox 队列与 helper 校验；区别只在审计操作者记成
+    ``system:scanner-guard``。回环地址直接跳过，``validate_ban_ip`` 再兜底拒绝
+    私网/保留/非公网地址。helper 未安装或不可用时抛出的 ``AgentError`` 由调用方
+    （后台任务）吞掉并写进程日志，不影响请求响应。
+    """
+    if isinstance(ip, str):
+        cleaned = ip.strip()
+        try:
+            if ipaddress.ip_address(cleaned).is_loopback:
+                return {
+                    "kind": "nginx_ip_ban_auto",
+                    "ip": cleaned,
+                    "changed": False,
+                    "already_banned": False,
+                    "skipped": "loopback",
+                }
+        except ValueError:
+            pass
+
+    clean_ip = validate_ban_ip(ip)
+    clean_reason = validate_reason(reason) or "scanner/honeypot access"
+    system_actor = {"id": "system:scanner-guard"}
+    try:
+        result = await submit_and_wait(
+            action="add",
+            target=DEFAULT_TARGET,
+            ip=clean_ip,
+            reason=clean_reason,
+            actor_oid="system:scanner-guard",
+            state_dir=state_dir,
+            timeout=timeout,
+            poll_interval=poll_interval,
+        )
+    except AgentError as exc:
+        await _audit(
+            system_actor,
+            action="auto_ban",
+            target=DEFAULT_TARGET,
+            ip=clean_ip,
+            reason=clean_reason,
+            outcome=_outcome_for_error(exc),
+            detail=f"error={exc.code}:{exc.message[:160]}",
+            request_id=getattr(exc, "request_id", None),
+        )
+        raise
+
+    changed = bool(result.get("changed"))
+    already_banned = bool(result.get("already_banned"))
+    await _audit(
+        system_actor,
+        action="auto_ban",
+        target=DEFAULT_TARGET,
+        ip=clean_ip,
+        reason=clean_reason,
+        outcome="ok",
+        detail=f"changed={changed} already_banned={already_banned} count={result.get('count', 0)}",
+        request_id=str(result.get("request_id") or "") or None,
+    )
+    return {
+        "kind": "nginx_ip_ban_auto",
+        "target": DEFAULT_TARGET,
+        "ip": clean_ip,
+        "changed": changed,
+        "already_banned": already_banned,
+        "count": int(result.get("count", 0)),
+    }
+
+
 async def remove_ban(
     user: dict,
     *,
@@ -834,6 +912,7 @@ __all__ = [
     "STATE_DIR",
     "add_ban",
     "audit_rejected_arguments",
+    "auto_ban_scanner_ip",
     "check_ban",
     "list_bans",
     "normalize_ip_list",

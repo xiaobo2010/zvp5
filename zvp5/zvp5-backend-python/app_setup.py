@@ -29,7 +29,7 @@ import bindings
 import realtime
 from db.system_state import is_enabled_async as maintenance_enabled
 from db.system_state import is_enabled_fresh_async as maintenance_enabled_fresh
-from services import scanner_decoy
+from services import scanner_decoy, scanner_guard
 from services.api_metrics import ApiMetricsMiddleware
 from typings.log import ZVMSLog, client_ip_from, user_agent_from, xuehai_id_from
 from util.object_id import is_admin_token
@@ -197,38 +197,66 @@ async def security_headers_middleware(request: Request, call_next):
 SHIELD_BLOCKED_MESSAGE = "您的请求被服务器判定为非法访问。已经记录您的IP和UA数据，管理员将进行安全追责。"
 
 
+# 只保留判断攻击形态需要的请求头，避免把代理链/内部鉴权头整包落库（旧实现在
+# 每条日志里抄 30 多个 header，既撑大 APP_LOGS，也会把边缘层附加头记进去）。
+_AUDIT_HEADER_ALLOWLIST = (
+    "user-agent",
+    "accept",
+    "accept-language",
+    "content-type",
+    "content-length",
+)
+
+
 def _decoy_audit_payload(
-    request: Request, *, reason: str, match: str | None
+    request: Request,
+    *,
+    reason: str,
+    match: str | None,
+    suppressed: int = 0,
+    auto_ban: str = "",
+    include_query: bool = True,
 ) -> dict:
     """诱捕日志只记请求侧证据，不把 Authorization/Cookie 写进日志。"""
     headers: dict[str, str] = {}
     for name, value in request.headers.items():
-        if name.lower() in {"authorization", "cookie", "set-cookie", "proxy-authorization"}:
+        key = name.lower()
+        if key not in _AUDIT_HEADER_ALLOWLIST:
             continue
-        if len(headers) >= 32:
-            break
-        headers[name] = value[:512]
-    return {
+        headers[key] = value[:256]
+    payload = {
         "reason": reason,
         "match": match,
         "path": request.url.path,
-        "query": request.url.query,
         "method": request.method,
         "referer": request.headers.get("Referer"),
         "origin": request.headers.get("Origin"),
         "xff": request.headers.get("X-Forwarded-For"),
-        "content_type": request.headers.get("Content-Type"),
-        "content_length": request.headers.get("Content-Length"),
-        "accept": request.headers.get("Accept"),
         "accept_language": request.headers.get("Accept-Language"),
         "headers": headers,
     }
+    if include_query:
+        payload["query"] = request.url.query
+    if suppressed > 0:
+        payload["suppressed"] = suppressed
+    if auto_ban:
+        payload["auto_ban"] = auto_ban
+    return payload
 
 
 def _audit_scanner_decoy(
-    request: Request, *, reason: str, match: str | None = None
+    request: Request,
+    *,
+    reason: str,
+    match: str | None = None,
+    include_query: bool = True,
 ) -> None:
-    """把命中诱饵的请求写进安全日志（后台写，不拖响应）。"""
+    """把命中诱饵的请求写进安全日志（限频、后台写，并触发自动封禁）。"""
+    client_ip = client_ip_from(request)
+    write_log, suppressed = scanner_guard.should_log_alert(client_ip, reason)
+    if not write_log:
+        return
+    auto_ban = scanner_guard.schedule_auto_ban(client_ip, reason)
     try:
         log_class = bindings.get("ZVMSLog", ZVMSLog)
         _spawn_security_audit(
@@ -236,7 +264,14 @@ def _audit_scanner_decoy(
                 url=request.url.path,
                 user="",
                 data=json.dumps(
-                    _decoy_audit_payload(request, reason=reason, match=match),
+                    _decoy_audit_payload(
+                        request,
+                        reason=reason,
+                        match=match,
+                        suppressed=suppressed,
+                        auto_ban=auto_ban,
+                        include_query=include_query,
+                    ),
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ),
@@ -244,7 +279,7 @@ def _audit_scanner_decoy(
                 type="security_alert",
                 level="warning",
                 xuehai_id=xuehai_id_from(request),
-                client_ip=client_ip_from(request),
+                client_ip=client_ip,
                 user_agent=user_agent_from(request),
             )
         )
@@ -291,33 +326,16 @@ async def shield_middleware(request: Request, call_next):
         return scanner_decoy.decoy_response()
 
     if pattern_hit or bad_ua or bad_method:
-        payload = {
-            "reason": (
-                "path_pattern"
-                if pattern_hit
-                else ("user_agent" if bad_ua else "method")
-            ),
-            "match": pattern_hit.group(0)[:64] if pattern_hit else None,
-            "method": request.method,
-            "referer": request.headers.get("Referer"),
-            "origin": request.headers.get("Origin"),
-            "xff": request.headers.get("X-Forwarded-For"),
-            "content_length": request.headers.get("Content-Length"),
-            "accept_language": request.headers.get("Accept-Language"),
-        }
-        log_class = bindings.get("ZVMSLog", ZVMSLog)
-        _spawn_security_audit(
-            log_class(
-                url=request.url.path,
-                user="",
-                data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                timestamp=datetime.now().timestamp(),
-                type="security_alert",
-                level="warning",
-                xuehai_id=xuehai_id_from(request),
-                client_ip=client_ip_from(request),
-                user_agent=user_agent_from(request),
-            )
+        reason = (
+            "path_pattern"
+            if pattern_hit
+            else ("user_agent" if bad_ua else "method")
+        )
+        _audit_scanner_decoy(
+            request,
+            reason=reason,
+            match=pattern_hit.group(0)[:64] if pattern_hit else None,
+            include_query=False,
         )
         return JSONResponse(status_code=418, content=SHIELD_BLOCKED_MESSAGE)
     return await call_next(request)

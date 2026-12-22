@@ -22,6 +22,9 @@ ZVP5（镇海中学义工管理平台）的全部源码与随仓文档。仓库�
   `zvp5-frontend/src/assets/styles/yg/`。
 - **AI 能力**对外统一称 **ZVAgent**，端点在 `/api/ai/*`，契约见
   [`docs/AI_GATEWAY_API.md`](docs/AI_GATEWAY_API.md)。
+- **扫描器/诱饵访问会自动封禁来源 IP**（回环 `127.0.0.1` 除外，详见
+  [`zvp5-backend-python/README.md`](zvp5-backend-python/README.md) 的「目录扫描诱饵与自动封禁」）。
+  运维测试请走本机回环，不要从公网 IP 或伪造来源头探测诱饵路径，否则测试出口会被 Nginx 封禁。
 
 ## 历史存档
 
