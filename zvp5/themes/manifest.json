@@ -13,31 +13,6 @@
       }
     },
     {
-      "id": "art",
-      "label": "Art",
-      "description": "艺术展画：全屏画作随义工进度逐像素显影",
-      "status": "experimental",
-      "base": "/themes/art/",
-      "source": {
-        "kind": "local",
-        "path": "zvp5/zvp5-frontend-art"
-      },
-      "build": {
-        "kind": "vite",
-        "install": [
-          "pnpm",
-          "install",
-          "--frozen-lockfile"
-        ],
-        "command": [
-          "pnpm",
-          "exec",
-          "vite",
-          "build"
-        ]
-      }
-    },
-    {
       "id": "canary-pro",
       "label": "Canary Pro",
       "description": "Pro 工作台：独立左侧导航、液态玻璃卡片与工作台布局",
@@ -64,9 +39,9 @@
     },
     {
       "id": "astra-alpha",
-      "label": "Astra-Alpha",
+      "label": "Astra",
       "description": "3D 空间：星系工作台、立体卡片与沉浸式模块布局",
-      "status": "experimental",
+      "status": "stable",
       "base": "/themes/astra-alpha/",
       "source": {
         "kind": "local",

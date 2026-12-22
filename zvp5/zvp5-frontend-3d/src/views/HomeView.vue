@@ -103,7 +103,7 @@ onMounted(load)
 <template>
   <div class="home">
     <header class="home__bar">
-      <a class="home__brand" href="./" aria-label="ZVMS Astra-Alpha 首页">
+      <a class="home__brand" href="./" aria-label="ZVMS Astra 首页">
         <span class="home__logo">ZVMS</span>
         <span class="home__badge">ASTRA</span>
       </a>
@@ -128,7 +128,7 @@ onMounted(load)
         <p class="home__state-kicker">需要登录</p>
         <p class="home__state-title">登录后进入 3D 工作台</p>
         <p class="home__state-text">
-          使用 ZVMS 账号登录后回到这里刷新，即可进入 Astra-Alpha 空间。
+          使用 ZVMS 账号登录后回到这里刷新，即可进入 Astra 空间。
         </p>
         <div class="home__state-actions">
           <a class="home__button home__button--primary" href="/#/login">前往登录</a>

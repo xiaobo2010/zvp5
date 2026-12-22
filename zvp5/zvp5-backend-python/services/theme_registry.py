@@ -44,12 +44,6 @@ THEMES: tuple[Theme, ...] = (
         status="stable",
     ),
     Theme(
-        id="art",
-        label="Art",
-        description="艺术展画：全屏画作随义工进度逐像素显影",
-        status="experimental",
-    ),
-    Theme(
         id="canary-pro",
         label="Canary Pro",
         description="Pro 工作台：独立左侧导航、液态玻璃卡片与工作台布局",
@@ -57,9 +51,9 @@ THEMES: tuple[Theme, ...] = (
     ),
     Theme(
         id="astra-alpha",
-        label="Astra-Alpha",
+        label="Astra",
         description="3D 空间：星系工作台、立体卡片与沉浸式模块布局",
-        status="experimental",
+        status="stable",
     ),
 )
 
