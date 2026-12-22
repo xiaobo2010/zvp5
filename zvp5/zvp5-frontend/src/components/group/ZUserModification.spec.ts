@@ -253,6 +253,19 @@ describe('用户建号 / 修改的学号字段', () => {
     wrapper.unmount()
   })
 
+  it('角色选项不包含管理员（只能走 CLI / 数据库）', async () => {
+    apiMock.user.readOne_v3.mockResolvedValue(userRow())
+    const wrapper = mount(ZUserModification, {
+      props: { id: 'user-oid', mode: 'modify', cid: CLASS_ID }
+    })
+    await flushPromises()
+
+    const labels = wrapper.findAll('.el-checkbox-stub').map((node) => node.text())
+    expect(labels).toEqual(['secretary', 'department'])
+    expect(labels).not.toContain('admin')
+    wrapper.unmount()
+  })
+
   it('学号超长时不提交，只提示校验文案', async () => {
     apiMock.user.readOne_v3.mockResolvedValue(userRow())
     const wrapper = mount(ZUserModification, {

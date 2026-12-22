@@ -115,13 +115,17 @@ export async function fetchAdminGroupName(groupId: string): Promise<string> {
 /* Admin edits                                                                 */
 /* -------------------------------------------------------------------------- */
 
-/** Roles accepted by `PUT /v1/users/{id}/roles` (backend Literal allowlist). */
-export const ADMIN_EDITABLE_ROLES = ['student', 'secretary', 'department', 'admin'] as const
+/**
+ * Roles editable through `PUT /v1/users/{id}/roles`.
+ * The `admin` role is intentionally absent: administrators can only be
+ * changed through the backend CLI or database.
+ */
+export const ADMIN_EDITABLE_ROLES = ['student', 'secretary', 'department'] as const
 export type AdminEditableRole = (typeof ADMIN_EDITABLE_ROLES)[number]
 
 /**
  * `PUT /v1/users/{oid}/roles` (admin only). The backend rejects changing
- * another admin or the operator's own roles with 403.
+ * another admin, the operator's own roles, or granting `admin` with 403.
  */
 export function updateUserRoles(oid: string, roles: string[]): Promise<void> {
   return apiVoid(`/v1/users/${encodeURIComponent(oid)}/roles`, {

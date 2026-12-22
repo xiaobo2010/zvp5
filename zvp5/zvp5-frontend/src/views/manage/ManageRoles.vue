@@ -46,7 +46,9 @@ const { t } = useI18n()
 const userStore = useUserStore()
 
 const isAdmin = computed(() => userStore.position.includes('admin'))
-const editableRoles: UserPosition[] = ['secretary', 'department', 'admin']
+// 管理员角色只能通过 CLI 或数据库修改，前端不提供勾选入口；筛选仍保留管理员。
+const editableRoles: UserPosition[] = ['secretary', 'department']
+const filterRoles: UserPosition[] = ['secretary', 'department', 'admin']
 
 /* ------------------------------------------------------------------ *
  * 二级导航：角色策略（新）/ 用户角色（原有表格）
@@ -441,7 +443,7 @@ watch(narrow, () => {
 
 const roleOptions = computed(() => [
   { value: '', label: t('manage.roleManagement.filterAll') },
-  ...editableRoles.map((role) => ({
+  ...filterRoles.map((role) => ({
     value: role,
     label: t(`manage.roleManagement.roles.${role}`)
   }))

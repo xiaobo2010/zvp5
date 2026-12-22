@@ -211,6 +211,19 @@ def test_unknown_role_is_rejected_by_whitelist(env):
     assert env.repo.set_roles_calls == []
 
 
+def test_admin_cannot_grant_admin_role_via_api(env):
+    """管理员角色只能通过 CLI / 数据库变更，HTTP 接口不得授予。"""
+    for roles in (["admin"], ["student", "admin"], ["secretary", "admin"]):
+        response = env.client.put(f"/api/v1/users/{OTHER}/roles", json={"roles": roles})
+        assert response.status_code == 403
+        assert (
+            response.json()["detail"]
+            == "不能通过接口授予管理员角色，请使用 CLI 或直接修改数据库"
+        )
+    assert env.repo.set_roles_calls == []
+    assert env.log.calls == []
+
+
 def test_admin_can_change_other_non_admin_roles(env):
     response = env.client.put(f"/api/v1/users/{OTHER}/roles", json={"roles": ["secretary"]})
     assert response.status_code == 204

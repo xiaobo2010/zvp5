@@ -174,7 +174,7 @@ const studentIdEditable = computed(() => isAdminUser && !isSelf.value)
 const roleEditingBlockedReason = computed(() => {
   if (!isAdminUser || rolesEditable.value) return ''
   if (isSelf.value) return '不能修改自己的角色。'
-  if (targetIsAdmin.value) return '后端禁止修改管理员账号的角色。'
+  if (targetIsAdmin.value) return '管理员角色只能通过 CLI 或数据库修改，不能在页面变更。'
   if (unsupportedRoles.value.length) {
     return `该账号包含本页不可提交的角色（${unsupportedRoles.value.join('、')}），请到主站处理。`
   }
@@ -1215,6 +1215,7 @@ watch(userId, (next, previous) => {
                     <span class="role-option__code">{{ role }}</span>
                   </label>
                 </div>
+                <p class="field__hint">管理员角色只能通过 CLI 或数据库修改。</p>
                 <p v-if="roleChanged" class="field__hint field__hint--warn">
                   角色变更会覆盖现有角色，并使目标用户重新登录。
                 </p>

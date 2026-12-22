@@ -1594,6 +1594,9 @@ async def modify_user_roles_v3(
     改别人的 admin 角色、改自己的角色都被 :func:`role_change_forbidden` 拦下
     （细节与理由见该函数）。目标账号的 `admin` 级判定用**实时**角色（与
     密码重置端点同源，``get_user_permissions``），不使用 JWT 快照。
+
+    **管理员角色只能走 CLI / 数据库**：本端点拒绝任何包含 ``admin`` 的提交，
+    防止前端（或持有 admin token 的调用方）把普通账号提升为管理员。
     """
     per = user.get("per") or []
     if "admin" not in per:
@@ -1616,6 +1619,12 @@ async def modify_user_roles_v3(
             else "不能修改管理员账号的角色"
         )
         raise HTTPException(status_code=403, detail=reason)
+
+    if "admin" in payload.roles:
+        raise HTTPException(
+            status_code=403,
+            detail="不能通过接口授予管理员角色，请使用 CLI 或直接修改数据库",
+        )
 
     await repo.set_roles(str(oid), list(payload.roles))
 

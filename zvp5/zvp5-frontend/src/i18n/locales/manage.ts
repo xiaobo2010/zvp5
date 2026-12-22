@@ -306,7 +306,7 @@ export const zhCN = {
     edit: '修改角色',
     cannotEdit: '不能修改自己或管理员账号的角色',
     dialogTitle: '修改角色{name}',
-    dialogHint: '不勾选任何角色则为普通学生。',
+    dialogHint: '不勾选任何角色则为普通学生。管理员角色需通过 CLI 或数据库修改。',
     save: '保存',
     saving: '保存中',
     cancel: '取消',

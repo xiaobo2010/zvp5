@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resetUserPassword } from './admin-user-detail'
+import { ADMIN_EDITABLE_ROLES, resetUserPassword } from './admin-user-detail'
 
 const OID = '64b7f0c2e1a3b4c5d6e7b010'
 
@@ -11,6 +11,13 @@ afterEach(() => {
   localStorage.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('ADMIN_EDITABLE_ROLES', () => {
+  it('管理员角色不在前端可编辑白名单内', () => {
+    expect(ADMIN_EDITABLE_ROLES).toEqual(['student', 'secretary', 'department'])
+    expect(ADMIN_EDITABLE_ROLES).not.toContain('admin')
+  })
 })
 
 describe('resetUserPassword', () => {

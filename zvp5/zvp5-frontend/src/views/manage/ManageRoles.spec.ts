@@ -739,6 +739,8 @@ describe('用户角色', () => {
     await flushPromises()
 
     expect(wrapper.find('.el-dialog-stub').exists()).toBe(true)
+    // 管理员角色不提供前端勾选，只能走 CLI / 数据库
+    expect(wrapper.find('.el-dialog-stub input[data-value="admin"]').exists()).toBe(false)
 
     // 追加「学生会」：角色按勾选顺序回传
     await wrapper.find('.el-dialog-stub input[data-value="department"]').trigger('change')
