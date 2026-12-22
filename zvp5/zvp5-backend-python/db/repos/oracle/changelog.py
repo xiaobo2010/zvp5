@@ -36,6 +36,7 @@ Nothing here opens a connection at import time.
 from __future__ import annotations
 
 import random
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator
@@ -84,6 +85,25 @@ def _list_all_stmt():
     return select(*_changelog_columns()).order_by(
         changelog_tbl.c.release_date.desc(),
         changelog_tbl.c.version.desc(),
+    )
+
+
+def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
+    """Split a version into numeric/text tokens so ``v5.0.10`` > ``v5.0.7``."""
+    return tuple(
+        (1, int(token)) if token.isdigit() else (0, token)
+        for token in re.findall(r"\d+|[^\d]+", version)
+    )
+
+
+def _sort_entries(rows: list[Row]) -> list[Row]:
+    return sorted(
+        rows,
+        key=lambda row: (
+            str(row.get("date") or ""),
+            _version_sort_key(str(row.get("version") or "")),
+        ),
+        reverse=True,
     )
 
 
@@ -151,7 +171,7 @@ class OracleChangelogRepo:
         stmt = _list_all_stmt()
         async with _session_for(self._session) as (session, _owns):
             rows = (await session.execute(stmt)).all()
-        return [_entry_doc(row._mapping) for row in rows]
+        return _sort_entries([_entry_doc(row._mapping) for row in rows])
 
     async def list_all(self) -> list[Row]:
         if not self._use_cache:
