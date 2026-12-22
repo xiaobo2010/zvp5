@@ -856,6 +856,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       clientMsgId?: string
       streaming?: boolean
       attachmentOids?: string[]
+      inlineImages?: import('@/api/ai/provider').InlineAgentImagePayload[]
       provider?: string | null
     } = {}
   ): Promise<void> {

@@ -4,7 +4,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import ZAiChat from './ZAiChat.vue'
 import { useUserStore } from '@/stores/user'
 import { POLL_FAST_INTERVAL_MS, POLL_INTERVAL_MS, useAiConversationsStore } from '@/stores/aiConversations'
-import { upload as uploadAttachment } from '@/api/attachment/upload'
 import {
   ackAgentRisk,
   cancelRun,
@@ -37,8 +36,27 @@ import { AiRequestError } from '@/api/ai'
  * 提案确认与双人动态码的既有行为一并守住。
  */
 
-vi.mock('@/api/attachment/upload', () => ({
-  upload: vi.fn()
+const mediaMocks = vi.hoisted(() => ({
+  computeAgentImageTargetBytes: vi.fn(),
+  storeAgentImage: vi.fn(),
+  loadAgentImage: vi.fn(),
+  deleteAgentImage: vi.fn(),
+  prepareAgentImage: vi.fn(),
+  blobToDataUrl: vi.fn(),
+  newAgentImageId: vi.fn()
+}))
+
+vi.mock('@/utils/mediaCache', () => ({
+  computeAgentImageTargetBytes: mediaMocks.computeAgentImageTargetBytes,
+  storeAgentImage: mediaMocks.storeAgentImage,
+  loadAgentImage: mediaMocks.loadAgentImage,
+  deleteAgentImage: mediaMocks.deleteAgentImage
+}))
+
+vi.mock('@/utils/agentImageCompression', () => ({
+  prepareAgentImage: mediaMocks.prepareAgentImage,
+  blobToDataUrl: mediaMocks.blobToDataUrl,
+  newAgentImageId: mediaMocks.newAgentImageId
 }))
 
 vi.mock('@/api/ai', async (importOriginal) => {
@@ -473,6 +491,27 @@ beforeEach(() => {
   elMessageSuccessSpy.mockReset()
   elMessageErrorSpy.mockReset()
   elMessageWarningSpy.mockReset()
+  mediaMocks.computeAgentImageTargetBytes.mockReset()
+  mediaMocks.computeAgentImageTargetBytes.mockResolvedValue(300 * 1024)
+  mediaMocks.prepareAgentImage.mockReset()
+  mediaMocks.prepareAgentImage.mockImplementation(async (file: File) => ({
+    blob: file,
+    mime: file.type || 'image/jpeg',
+    width: 800,
+    height: 600,
+    compressed: true
+  }))
+  mediaMocks.storeAgentImage.mockReset()
+  mediaMocks.storeAgentImage.mockResolvedValue(true)
+  mediaMocks.loadAgentImage.mockReset()
+  mediaMocks.loadAgentImage.mockResolvedValue(null)
+  mediaMocks.deleteAgentImage.mockReset()
+  mediaMocks.deleteAgentImage.mockResolvedValue(undefined)
+  mediaMocks.blobToDataUrl.mockReset()
+  mediaMocks.blobToDataUrl.mockResolvedValue('data:image/png;base64,AAAA')
+  mediaMocks.newAgentImageId.mockReset()
+  let nextMediaId = 1
+  mediaMocks.newAgentImageId.mockImplementation(() => `img-${String(nextMediaId++).padStart(4, '0')}`)
 
   vi.mocked(listModels).mockResolvedValue({
     object: 'list',
@@ -1935,9 +1974,6 @@ describe('跨会话图片附件隔离', () => {
           message_oid: 'm2',
           status: 'queued'
         })
-      vi.mocked(uploadAttachment)
-        .mockResolvedValueOnce([{ _id: 'img-a' }] as never)
-        .mockResolvedValueOnce([{ _id: 'img-b' }] as never)
 
       const wrapper = mount(ZAiChat, { global: { plugins: [pinia] } })
       await settle()
@@ -1975,7 +2011,7 @@ describe('跨会话图片附件隔离', () => {
 
       await sendText(wrapper, '带图提问B')
       expect(vi.mocked(submitRun).mock.calls[1]![2]).toMatchObject({
-        attachmentOids: ['img-b']
+        inlineImages: [{ id: 'img-0002', dataUrl: 'data:image/png;base64,AAAA' }]
       })
 
       wrapper.unmount()

@@ -2,33 +2,28 @@ import { createApp, nextTick } from 'vue'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import AiChatPanel from './AiChatPanel.vue'
 
-const mocks = vi.hoisted(() => {
-  class DeviceUnlockCancelledError extends Error {
-    constructor() {
-      super('已取消设备验证')
-      this.name = 'DeviceUnlockCancelledError'
-    }
-  }
-  return {
-    DeviceUnlockCancelledError,
-    ensureDeviceUnlock: vi.fn(),
-    clearDeviceUnlock: vi.fn(),
-    uploadAgentImages: vi.fn(),
-    getAttachmentThumb: vi.fn(),
-    listModels: vi.fn(),
-    listConversations: vi.fn(),
-    createConversation: vi.fn(),
-    getConversation: vi.fn(),
-    listMessages: vi.fn(),
-    submitRun: vi.fn(),
-    fetchRunDetail: vi.fn(),
-    fetchActiveRuns: vi.fn(),
-    fetchPendingProposals: vi.fn(),
-    cancelRun: vi.fn(),
-    confirmProposal: vi.fn(),
-    rejectProposal: vi.fn()
-  }
-})
+const mocks = vi.hoisted(() => ({
+  getAttachmentThumb: vi.fn(),
+  computeAgentImageTargetBytes: vi.fn(),
+  storeAgentImage: vi.fn(),
+  loadAgentImage: vi.fn(),
+  deleteAgentImage: vi.fn(),
+  prepareAgentImage: vi.fn(),
+  blobToDataUrl: vi.fn(),
+  newAgentImageId: vi.fn(),
+  listModels: vi.fn(),
+  listConversations: vi.fn(),
+  createConversation: vi.fn(),
+  getConversation: vi.fn(),
+  listMessages: vi.fn(),
+  submitRun: vi.fn(),
+  fetchRunDetail: vi.fn(),
+  fetchActiveRuns: vi.fn(),
+  fetchPendingProposals: vi.fn(),
+  cancelRun: vi.fn(),
+  confirmProposal: vi.fn(),
+  rejectProposal: vi.fn()
+}))
 
 vi.mock('@/api/ai-chat', () => ({
   listModels: mocks.listModels,
@@ -51,17 +46,20 @@ vi.mock('@/api/permissions', () => ({
 }))
 
 vi.mock('@/api/attachment', () => ({
-  uploadAgentImages: mocks.uploadAgentImages,
   getAttachmentThumb: mocks.getAttachmentThumb
 }))
 
-vi.mock('@/utils/deviceUnlock', () => ({
-  DEVICE_UNLOCK_REASON: '平板访问附件需要验证密码，解锁后 5 分钟内有效',
-  DeviceUnlockCancelledError: mocks.DeviceUnlockCancelledError,
-  clearDeviceUnlock: mocks.clearDeviceUnlock,
-  ensureDeviceUnlock: mocks.ensureDeviceUnlock,
-  isDeviceLockedError: (reason: unknown) =>
-    Boolean(reason && typeof reason === 'object' && (reason as { status?: number }).status === 403)
+vi.mock('@/utils/mediaCache', () => ({
+  computeAgentImageTargetBytes: mocks.computeAgentImageTargetBytes,
+  storeAgentImage: mocks.storeAgentImage,
+  loadAgentImage: mocks.loadAgentImage,
+  deleteAgentImage: mocks.deleteAgentImage
+}))
+
+vi.mock('@/utils/agentImageCompression', () => ({
+  prepareAgentImage: mocks.prepareAgentImage,
+  blobToDataUrl: mocks.blobToDataUrl,
+  newAgentImageId: mocks.newAgentImageId
 }))
 
 function conversation(oid: string, title = `会话 ${oid}`) {
@@ -128,13 +126,28 @@ beforeEach(() => {
     (value: Blob | MediaSource) => `blob:${(value as File).name ?? 'blob'}`
   )
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-  mocks.ensureDeviceUnlock.mockReset()
-  mocks.ensureDeviceUnlock.mockResolvedValue('unlock-token')
-  mocks.clearDeviceUnlock.mockReset()
-  mocks.uploadAgentImages.mockReset()
-  mocks.uploadAgentImages.mockResolvedValue([])
   mocks.getAttachmentThumb.mockReset()
   mocks.getAttachmentThumb.mockRejectedValue(new Error('no thumb'))
+  mocks.computeAgentImageTargetBytes.mockReset()
+  mocks.computeAgentImageTargetBytes.mockResolvedValue(300 * 1024)
+  mocks.prepareAgentImage.mockReset()
+  mocks.prepareAgentImage.mockImplementation(async (file: File) => ({
+    blob: file,
+    mime: file.type || 'image/jpeg',
+    width: 800,
+    height: 600,
+    compressed: true
+  }))
+  mocks.storeAgentImage.mockReset()
+  mocks.storeAgentImage.mockResolvedValue(true)
+  mocks.loadAgentImage.mockReset()
+  mocks.loadAgentImage.mockResolvedValue(null)
+  mocks.deleteAgentImage.mockReset()
+  mocks.deleteAgentImage.mockResolvedValue(undefined)
+  mocks.blobToDataUrl.mockReset()
+  mocks.blobToDataUrl.mockResolvedValue('data:image/png;base64,AAAA')
+  mocks.newAgentImageId.mockReset()
+  mocks.newAgentImageId.mockReturnValue('img-0001')
   mocks.listModels.mockReset()
   mocks.listModels.mockResolvedValue({ data: [{ id: 'model-a' }] })
   mocks.listConversations.mockReset()
@@ -174,7 +187,7 @@ afterEach(() => {
 })
 
 describe('AiChatPanel 管理员图片附件', () => {
-  it('拍照前先验证附件库设备密码，取消则不打开相机', async () => {
+  it('拍照直接打开选择器，不再要求附件库设备密码', async () => {
     const target = await mountPanel()
     await selectFirstSession(target)
 
@@ -186,14 +199,7 @@ describe('AiChatPanel 管理员图片附件', () => {
     expect(cameraInput!.accept).toContain('image/png')
     expect(cameraInput!.accept).toContain('image/webp')
 
-    const order: string[] = []
-    mocks.ensureDeviceUnlock.mockImplementation(async () => {
-      order.push('unlock')
-      return 'unlock-token'
-    })
-    const clickSpy = vi
-      .spyOn(cameraInput!, 'click')
-      .mockImplementation(() => order.push('click'))
+    const clickSpy = vi.spyOn(cameraInput!, 'click').mockImplementation(() => {})
     const photoButton = target.querySelector<HTMLButtonElement>('button[aria-label="拍照"]')
     expect(photoButton).not.toBeNull()
     expect(photoButton!.disabled).toBe(false)
@@ -201,25 +207,15 @@ describe('AiChatPanel 管理员图片附件', () => {
     photoButton!.click()
     await flush()
 
-    expect(order).toEqual(['unlock', 'click'])
-    expect(mocks.ensureDeviceUnlock).toHaveBeenCalledWith({
-      reason: '平板访问附件需要验证密码，解锁后 5 分钟内有效'
-    })
-
-    clickSpy.mockClear()
-    mocks.ensureDeviceUnlock.mockRejectedValueOnce(new mocks.DeviceUnlockCancelledError())
-    photoButton!.click()
-    await flush()
-    expect(clickSpy).not.toHaveBeenCalled()
-    expect(target.querySelector('.image-error')?.textContent).toContain('已取消设备验证')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(mocks.prepareAgentImage).not.toHaveBeenCalled()
   })
 
-  it('上传照片显示待发预览，发送带 attachment_oids，成功后清空', async () => {
+  it('压缩后缓存并显示预览，发送时内联提交，成功后清空待发但保留缓存', async () => {
     const target = await mountPanel()
     await selectFirstSession(target)
+    mocks.newAgentImageId.mockReturnValue('img-0001')
 
-    const oid = 'a'.repeat(24)
-    mocks.uploadAgentImages.mockResolvedValueOnce([{ _id: oid, mime: 'image/png', size: 3 }])
     const cameraInput = target.querySelector<HTMLInputElement>(
       'input[type="file"][capture="environment"]'
     )!
@@ -232,7 +228,12 @@ describe('AiChatPanel 管理员图片附件', () => {
     await flush()
     await flush()
 
-    expect(mocks.uploadAgentImages).toHaveBeenCalledWith([file])
+    expect(mocks.prepareAgentImage).toHaveBeenCalledWith(file, { targetBytes: 300 * 1024 })
+    expect(mocks.storeAgentImage).toHaveBeenCalledWith(
+      'img-0001',
+      file,
+      expect.objectContaining({ mime: 'image/png', originalSize: 3 })
+    )
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(1)
     expect(target.querySelector('.chat-pending-image img')?.getAttribute('src')).toContain('blob:')
 
@@ -248,17 +249,19 @@ describe('AiChatPanel 管理员图片附件', () => {
     expect(mocks.submitRun).toHaveBeenCalledWith(
       'c1',
       '看看这张图',
-      expect.objectContaining({ attachmentOids: [oid] })
+      expect.objectContaining({
+        inlineImages: [{ id: 'img-0001', dataUrl: 'data:image/png;base64,AAAA' }]
+      })
     )
+    expect(mocks.deleteAgentImage).not.toHaveBeenCalled()
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(0)
   })
 
-  it('切换会话会清空待发图片', async () => {
+  it('切换会话会清空待发图片并删除未发送缓存', async () => {
     const target = await mountPanel()
     await selectFirstSession(target)
+    mocks.newAgentImageId.mockReturnValue('img-0002')
 
-    const oid = 'c'.repeat(24)
-    mocks.uploadAgentImages.mockResolvedValueOnce([{ _id: oid, mime: 'image/png', size: 3 }])
     const cameraInput = target.querySelector<HTMLInputElement>(
       'input[type="file"][capture="environment"]'
     )!
@@ -276,10 +279,11 @@ describe('AiChatPanel 管理员图片附件', () => {
     await flush()
     await flush()
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(0)
+    expect(mocks.deleteAgentImage).toHaveBeenCalledWith('img-0002')
   })
 
-  it('解析历史消息中的图片 part 并加载缩略图', async () => {
-    const oid = 'b'.repeat(24)
+  it('解析历史消息中的 inline_image part 并从本地媒体缓存加载', async () => {
+    const id = 'img-history-0001'
     mocks.listMessages.mockResolvedValue({
       messages: [
         {
@@ -288,6 +292,39 @@ describe('AiChatPanel 管理员图片附件', () => {
           role: 'user',
           content: JSON.stringify([
             { type: 'text', text: '之前发的图' },
+            { type: 'inline_image', id, mime: 'image/jpeg', width: 800, height: 600 }
+          ]),
+          created_at: '2026-12-22 10:00:00'
+        }
+      ],
+      has_more: false,
+      total: 1
+    })
+    mocks.loadAgentImage.mockResolvedValue(new Blob(['x'], { type: 'image/jpeg' }))
+
+    const target = await mountPanel()
+    await selectFirstSession(target)
+    await flush()
+    await flush()
+
+    expect(mocks.loadAgentImage).toHaveBeenCalledWith(id)
+    expect(mocks.getAttachmentThumb).not.toHaveBeenCalled()
+    const image = target.querySelector('.turn-image')
+    expect(image).not.toBeNull()
+    expect(image?.getAttribute('src')).toContain('blob:')
+    expect(target.textContent).toContain('之前发的图')
+  })
+
+  it('兼容旧历史消息中的 attachment oid 缩略图', async () => {
+    const oid = 'b'.repeat(24)
+    mocks.listMessages.mockResolvedValue({
+      messages: [
+        {
+          oid: 'm1',
+          seq: 1,
+          role: 'user',
+          content: JSON.stringify([
+            { type: 'text', text: '旧图' },
             { type: 'attachment', oid }
           ]),
           created_at: '2026-12-22 10:00:00'
@@ -304,9 +341,6 @@ describe('AiChatPanel 管理员图片附件', () => {
     await flush()
 
     expect(mocks.getAttachmentThumb).toHaveBeenCalledWith(oid)
-    const image = target.querySelector('.turn-image')
-    expect(image).not.toBeNull()
-    expect(image?.getAttribute('src')).toContain('blob:')
-    expect(target.textContent).toContain('之前发的图')
+    expect(target.querySelector('.turn-image')).not.toBeNull()
   })
 })

@@ -40,8 +40,18 @@ import { useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import ZSystemAuthDialog from '@/components/system/ZSystemAuthDialog.vue'
-import { upload as uploadAttachment } from '@/api/attachment/upload'
 import { getThumb } from '@/api/attachment/read'
+import {
+  computeAgentImageTargetBytes,
+  deleteAgentImage,
+  loadAgentImage,
+  storeAgentImage
+} from '@/utils/mediaCache'
+import {
+  blobToDataUrl,
+  newAgentImageId,
+  prepareAgentImage
+} from '@/utils/agentImageCompression'
 import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
 import type { AiConversation, AiMessage, AiModelItem, AiThinkingLevel } from '@/../types/ai'
 import type { AiConversationCompactResult } from '@/api/ai'
@@ -364,59 +374,91 @@ const pendingUser = ref('')
 
 /** 待上传图片配置。 */
 
-/** 待发送图片：oid → 本地预览 URL（预览 URL 仅保存在内存中）。 */
+/** 待发送图片：本地缓存 id → 预览 URL 与压缩后的 Blob。 */
 const pendingImageOids = ref<string[]>([])
 const pendingImagePreviews = ref<Record<string, string>>({})
+const pendingImageBlobs = new Map<
+  string,
+  { blob: Blob; mime: string; width: number; height: number }
+>()
 const imageInput = ref<HTMLInputElement>()
 const uploadingImages = ref(false)
 
-/** 已落库消息的缩略图：oid → Blob URL（按需拉取，卸载时释放）。 */
+/** 已落库消息的缩略图：旧附件 oid → Blob URL（按需拉取，卸载时释放）。 */
 const messageThumbs = ref<Record<string, string>>({})
 const thumbLoading = new Set<string>()
+/** 已落库消息的前端缓存图片：缓存 id → Blob URL。 */
+const messageImageUrls = ref<Record<string, string>>({})
+const imageLoading = new Set<string>()
 
 const MAX_AGENT_IMAGES = 4
-const MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_AGENT_IMAGE_INPUT_BYTES = 20 * 1024 * 1024
 const AGENT_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp']
 
 /**
  * 后端把带图消息存成 JSON 数组文本（`[text, attachment...]`）。
  * 展示层只认这两种 part：文本与附件 oid。
  */
-function parseUserContent(content: string): { text: string; oids: string[] } {
+function parseUserContent(content: string): {
+  text: string
+  oids: string[]
+  images: Array<{ id: string; mime: string; width?: number; height?: number }>
+} {
   const raw = String(content || '')
   if (!raw.startsWith('[')) {
-    return { text: raw, oids: [] }
+    return { text: raw, oids: [], images: [] }
   }
   try {
     const parts = JSON.parse(raw)
     if (!Array.isArray(parts)) {
-      return { text: raw, oids: [] }
+      return { text: raw, oids: [], images: [] }
     }
-    // 只有「后端约定的 part 数组」才按附件消息解析；用户手打的普通文本
-    // （哪怕恰好是合法 JSON 数组，例如 ``["hello"]``）必须原样显示。
     if (
       !parts.every(
         (part) =>
           part &&
           typeof part === 'object' &&
-          (part.type === 'text' || part.type === 'attachment')
+          (part.type === 'text' ||
+            part.type === 'attachment' ||
+            part.type === 'inline_image')
       )
     ) {
-      return { text: raw, oids: [] }
+      return { text: raw, oids: [], images: [] }
     }
     const texts: string[] = []
     const oids: string[] = []
-    for (const part of parts) {
+    const images: Array<{ id: string; mime: string; width?: number; height?: number }> = []
+    for (const part of parts as Array<{
+      type?: unknown
+      text?: unknown
+      oid?: unknown
+      id?: unknown
+      mime?: unknown
+      width?: unknown
+      height?: unknown
+    }>) {
       if (part.type === 'text' && typeof part.text === 'string') texts.push(part.text)
       if (part.type === 'attachment' && typeof part.oid === 'string') oids.push(part.oid)
+      if (part.type === 'inline_image' && typeof part.id === 'string') {
+        images.push({
+          id: part.id,
+          mime: typeof part.mime === 'string' ? part.mime : 'image/jpeg',
+          ...(typeof part.width === 'number' ? { width: part.width } : {}),
+          ...(typeof part.height === 'number' ? { height: part.height } : {})
+        })
+      }
     }
-    return { text: texts.join('\n').trim(), oids }
+    return { text: texts.join('\n').trim(), oids, images }
   } catch {
-    return { text: raw, oids: [] }
+    return { text: raw, oids: [], images: [] }
   }
 }
 
-function userContentOf(message: AiMessage): { text: string; oids: string[] } {
+function userContentOf(message: AiMessage): {
+  text: string
+  oids: string[]
+  images: Array<{ id: string; mime: string; width?: number; height?: number }>
+} {
   return parseUserContent(message.content)
 }
 
@@ -440,10 +482,31 @@ async function ensureThumb(oid: string) {
   }
 }
 
+async function ensureImage(imageId: string) {
+  if (!imageId || messageImageUrls.value[imageId] || imageLoading.has(imageId)) return
+  imageLoading.add(imageId)
+  try {
+    const blob = await loadAgentImage(imageId)
+    if (!blob) return
+    const url = URL.createObjectURL(blob)
+    if (unmounted) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    messageImageUrls.value = { ...messageImageUrls.value, [imageId]: url }
+  } catch {
+    // 本机缓存缺失（换设备或清过缓存）时省略图片，正文照常。
+  } finally {
+    imageLoading.delete(imageId)
+  }
+}
+
 function scanMessageThumbs(list: AiMessage[]) {
   for (const message of list) {
     if (message.role !== 'user') continue
-    for (const oid of userContentOf(message).oids) void ensureThumb(oid)
+    const content = userContentOf(message)
+    for (const oid of content.oids) void ensureThumb(oid)
+    for (const image of content.images) void ensureImage(image.id)
   }
 }
 
@@ -467,7 +530,7 @@ async function onImagesPicked(event: Event) {
       ElMessage.warning(t('ai.agent.images.unsupported'))
       return
     }
-    if (file.size > MAX_AGENT_IMAGE_BYTES) {
+    if (file.size > MAX_AGENT_IMAGE_INPUT_BYTES) {
       ElMessage.warning(t('ai.agent.images.tooLarge'))
       return
     }
@@ -475,15 +538,25 @@ async function onImagesPicked(event: Event) {
   const originOid = store.currentOid
   uploadingImages.value = true
   try {
-    const results = await uploadAttachment(files, 'agent')
-    if (unmounted || store.currentOid !== originOid) {
-      return
-    }
-    for (let index = 0; index < results.length; index += 1) {
-      const oid = results[index]._id
-      const preview = URL.createObjectURL(files[index])
-      pendingImageOids.value = [...pendingImageOids.value, oid]
-      pendingImagePreviews.value = { ...pendingImagePreviews.value, [oid]: preview }
+    const targetBytes = await computeAgentImageTargetBytes().catch(() => 600 * 1024)
+    for (const file of files) {
+      if (unmounted || store.currentOid !== originOid) break
+      const prepared = await prepareAgentImage(file, { targetBytes })
+      if (!prepared.blob.size) continue
+      const id = newAgentImageId()
+      const mime = prepared.mime || 'image/jpeg'
+      const width = prepared.width > 0 ? prepared.width : undefined
+      const height = prepared.height > 0 ? prepared.height : undefined
+      await storeAgentImage(id, prepared.blob, {
+        mime,
+        width,
+        height,
+        originalSize: file.size
+      })
+      pendingImageBlobs.set(id, { blob: prepared.blob, mime, width: width ?? 0, height: height ?? 0 })
+      const preview = URL.createObjectURL(prepared.blob)
+      pendingImageOids.value = [...pendingImageOids.value, id]
+      pendingImagePreviews.value = { ...pendingImagePreviews.value, [id]: preview }
     }
   } catch (error) {
     ElMessage.error(resolveErrorMessage(error, 'ai.agent.images.uploadFailed'))
@@ -492,20 +565,24 @@ async function onImagesPicked(event: Event) {
   }
 }
 
-function removePendingImage(oid: string) {
-  const preview = pendingImagePreviews.value[oid]
+function removePendingImage(id: string) {
+  const preview = pendingImagePreviews.value[id]
   if (preview) URL.revokeObjectURL(preview)
-  const { [oid]: _removed, ...rest } = pendingImagePreviews.value
+  const { [id]: _removed, ...rest } = pendingImagePreviews.value
   pendingImagePreviews.value = rest
-  pendingImageOids.value = pendingImageOids.value.filter((item) => item !== oid)
+  pendingImageOids.value = pendingImageOids.value.filter((item) => item !== id)
+  pendingImageBlobs.delete(id)
+  void deleteAgentImage(id)
 }
 
 function clearPendingImages() {
+  for (const id of pendingImageOids.value) void deleteAgentImage(id)
   for (const preview of Object.values(pendingImagePreviews.value)) {
     URL.revokeObjectURL(preview)
   }
   pendingImagePreviews.value = {}
   pendingImageOids.value = []
+  pendingImageBlobs.clear()
 }
 
 /** 中文输入法组字中：候选确认那一下不能当发送。 */
@@ -762,7 +839,12 @@ function rowMemo(row: MessageRow) {
     message.request_id ? replayLoading.value[message.request_id] : false,
     message.request_id ? replayFailed.value[message.request_id] : false,
     message.role === 'user'
-      ? userContentOf(message).oids.map((oid) => messageThumbs.value[oid] ?? '')
+      ? [
+          ...userContentOf(message).images.map(
+            (image) => messageImageUrls.value[image.id] ?? ''
+          ),
+          ...userContentOf(message).oids.map((oid) => messageThumbs.value[oid] ?? '')
+        ]
       : null,
     currentLocale
   ]
@@ -1794,9 +1876,14 @@ async function send() {
   void nextTick(scrollToBottom)
 }
 
-/** 发送成功后清空待发图片（预览 URL 一并释放）。 */
+/** 发送成功后清空待发图片（缓存保留，历史消息还能显示）。 */
 function resetComposerImages() {
-  clearPendingImages()
+  for (const preview of Object.values(pendingImagePreviews.value)) {
+    URL.revokeObjectURL(preview)
+  }
+  pendingImagePreviews.value = {}
+  pendingImageOids.value = []
+  pendingImageBlobs.clear()
 }
 
 /**
@@ -1807,13 +1894,26 @@ function resetComposerImages() {
  */
 async function sendAgentTurn(conversation: AiConversation, text: string, msgId: string) {
   pendingUser.value = text
-  const attachmentOids = [...pendingImageOids.value]
+  const pendingIds = [...pendingImageOids.value]
+  const inlineImages: Array<{ id: string; dataUrl: string }> = []
+  try {
+    for (const id of pendingIds) {
+      const entry = pendingImageBlobs.get(id)
+      const blob = entry?.blob ?? (await loadAgentImage(id))
+      if (!blob) throw new Error(t('ai.agent.images.uploadFailed'))
+      inlineImages.push({ id, dataUrl: await blobToDataUrl(blob) })
+    }
+  } catch (error) {
+    pendingUser.value = ''
+    ElMessage.error(resolveErrorMessage(error, 'ai.agent.images.uploadFailed'))
+    return
+  }
   try {
     await withUnlockRetry(() =>
       store.submitRun(conversation.oid, text, {
         clientMsgId: msgId,
         streaming: streamingEnabled.value,
-        attachmentOids,
+        ...(inlineImages.length ? { inlineImages } : {}),
         ...(isAdmin.value && selectedProvider.value ? { provider: selectedProvider.value } : {})
       })
     )
@@ -1994,6 +2094,10 @@ onUnmounted(() => {
     URL.revokeObjectURL(url)
   }
   messageThumbs.value = {}
+  for (const url of Object.values(messageImageUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
+  messageImageUrls.value = {}
   store.stopStreaming()
   store.stopPolling()
 })
@@ -2444,9 +2548,20 @@ onUnmounted(() => {
                   <!-- 用户气泡保持纯文本：用户写的内容不该被当成 Markdown 执行 -->
                   <template v-else-if="row.message!.role === 'user'">
                     <div
-                      v-if="userContentOf(row.message!).oids.length"
+                      v-if="
+                        userContentOf(row.message!).oids.length ||
+                        userContentOf(row.message!).images.length
+                      "
                       class="ai-chat__images"
                     >
+                      <img
+                        v-for="image in userContentOf(row.message!).images"
+                        v-show="messageImageUrls[image.id]"
+                        :key="image.id"
+                        :src="messageImageUrls[image.id]"
+                        class="ai-chat__image"
+                        alt=""
+                      />
                       <img
                         v-for="oid in userContentOf(row.message!).oids"
                         v-show="messageThumbs[oid]"

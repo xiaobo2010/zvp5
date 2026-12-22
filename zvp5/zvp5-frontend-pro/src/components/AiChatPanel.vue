@@ -45,11 +45,18 @@ import {
   type ProProposalCard
 } from '@/api/ai-proposals'
 import { ApiError } from '@/api/http'
+import { getAttachmentThumb } from '@/api/attachment'
 import {
-  getAttachmentThumb,
-  uploadAgentImages,
-  type AgentAttachmentResult
-} from '@/api/attachment'
+  deleteAgentImage,
+  computeAgentImageTargetBytes,
+  loadAgentImage,
+  storeAgentImage
+} from '@/utils/mediaCache'
+import {
+  blobToDataUrl,
+  newAgentImageId,
+  prepareAgentImage
+} from '@/utils/agentImageCompression'
 import {
   DEVICE_UNLOCK_REASON,
   DeviceUnlockCancelledError,
@@ -82,10 +89,10 @@ const TERMINAL_RUN_STATUSES = new Set<AiRun['status']>([
   'interrupted'
 ])
 
-/* Admin image attachments (mirrors the canary ZVAgent contract). */
+/* Admin image attachments: compressed locally, cached in the frontend media
+   cache and submitted inline (no attachment-library upload / device password). */
 const MAX_AGENT_IMAGES = 4
-const MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
-const MAX_AGENT_IMAGES_TOTAL_BYTES = 12 * 1024 * 1024
+const MAX_AGENT_IMAGE_INPUT_BYTES = 20 * 1024 * 1024
 const AGENT_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp']
 
 /* -------------------------------------------------------------------------- */
@@ -154,15 +161,22 @@ const lastFailedClientMsgId = ref('')
 
 const cameraInput = ref<HTMLInputElement>()
 const galleryInput = ref<HTMLInputElement>()
-/** Pending image oid → local preview URL (memory only). */
-const pendingImageOids = ref<string[]>([])
+/** Pending local image cache ids and their object-URL previews. */
+const pendingImageIds = ref<string[]>([])
 const pendingImagePreviews = ref<Record<string, string>>({})
 const pendingImageBytes = ref<Record<string, number>>({})
+const pendingImageBlobs = new Map<
+  string,
+  { blob: Blob; mime: string; width: number; height: number }
+>()
 const uploadingImages = ref(false)
 const imageError = ref('')
-/** Thumbnails for persisted user messages: oid → blob URL. */
+/** Legacy attachment thumbnails for persisted messages: oid → blob URL. */
 const messageThumbs = ref<Record<string, string>>({})
 const thumbLoading = new Set<string>()
+/** Cached inline image previews for persisted messages: id → blob URL. */
+const messageImageUrls = ref<Record<string, string>>({})
+const imageLoading = new Set<string>()
 let thumbEpoch = 0
 let unmounted = false
 
@@ -261,12 +275,12 @@ const canAttachImages = computed(
     !uploadingImages.value &&
     !submitting.value &&
     !runActive.value &&
-    pendingImageOids.value.length < MAX_AGENT_IMAGES
+    pendingImageIds.value.length < MAX_AGENT_IMAGES
 )
 const pendingImageItems = computed(() =>
-  pendingImageOids.value.map((oid) => ({
-    oid,
-    preview: pendingImagePreviews.value[oid] ?? ''
+  pendingImageIds.value.map((id) => ({
+    oid: id,
+    preview: pendingImagePreviews.value[id] ?? ''
   }))
 )
 const isEmpty = computed(
@@ -353,40 +367,67 @@ function renderAssistantMarkdown(content: string): string {
  * `[{"type":"text","text":"..."},{"type":"attachment","oid":"..."}]`.
  * Plain user text must always render as-is, even when it looks like JSON.
  */
-function parseUserContent(content: string): { text: string; oids: string[] } {
+function parseUserContent(content: string): {
+  text: string
+  oids: string[]
+  images: Array<{ id: string; mime: string; width?: number; height?: number }>
+} {
   const raw = String(content || '')
-  if (!raw.startsWith('[')) return { text: raw, oids: [] }
+  if (!raw.startsWith('[')) return { text: raw, oids: [], images: [] }
   try {
     const parts = JSON.parse(raw)
-    if (!Array.isArray(parts)) return { text: raw, oids: [] }
+    if (!Array.isArray(parts)) return { text: raw, oids: [], images: [] }
     if (
       !parts.every(
         (part) =>
           part &&
           typeof part === 'object' &&
-          (part.type === 'text' || part.type === 'attachment')
+          (part.type === 'text' ||
+            part.type === 'attachment' ||
+            part.type === 'inline_image')
       )
     ) {
-      return { text: raw, oids: [] }
+      return { text: raw, oids: [], images: [] }
     }
     const texts: string[] = []
     const oids: string[] = []
-    for (const part of parts as Array<{ type?: unknown; text?: unknown; oid?: unknown }>) {
+    const images: Array<{ id: string; mime: string; width?: number; height?: number }> = []
+    for (const part of parts as Array<{
+      type?: unknown
+      text?: unknown
+      oid?: unknown
+      id?: unknown
+      mime?: unknown
+      width?: unknown
+      height?: unknown
+    }>) {
       if (part.type === 'text' && typeof part.text === 'string') texts.push(part.text)
       if (part.type === 'attachment' && typeof part.oid === 'string') oids.push(part.oid)
+      if (part.type === 'inline_image' && typeof part.id === 'string') {
+        images.push({
+          id: part.id,
+          mime: typeof part.mime === 'string' ? part.mime : 'image/jpeg',
+          ...(typeof part.width === 'number' ? { width: part.width } : {}),
+          ...(typeof part.height === 'number' ? { height: part.height } : {})
+        })
+      }
     }
-    return { text: texts.join('\n').trim(), oids }
+    return { text: texts.join('\n').trim(), oids, images }
   } catch {
-    return { text: raw, oids: [] }
+    return { text: raw, oids: [], images: [] }
   }
 }
 
-function userContentOf(message: AiMessage): { text: string; oids: string[] } {
+function userContentOf(message: AiMessage): {
+  text: string
+  oids: string[]
+  images: Array<{ id: string; mime: string; width?: number; height?: number }>
+} {
   return parseUserContent(message.content)
 }
 
 function imageErrorMessage(reason: unknown, fallback: string): string {
-  if (reason instanceof DeviceUnlockCancelledError) return '已取消设备验证，照片未上传。'
+  if (reason instanceof DeviceUnlockCancelledError) return '已取消设备验证。'
   if (reason && typeof reason === 'object' && 'message' in reason) {
     const message = (reason as { message?: unknown }).message
     if (typeof message === 'string' && message) return message
@@ -395,10 +436,8 @@ function imageErrorMessage(reason: unknown, fallback: string): string {
 }
 
 /**
- * Attachment library requests need the device unlock token on Xuehai tablets.
- * The unlock prompt normally happens before the camera opens; if the 5-minute
- * token expires between capture and upload (or while loading history), clear
- * the stale cache and ask once more before replaying the request.
+ * Legacy attachment-library requests need the device unlock token on Xuehai
+ * tablets. New agent images are cached locally and never hit this path.
  */
 async function withAttachmentUnlockRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -411,31 +450,44 @@ async function withAttachmentUnlockRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function revokePendingImage(oid: string) {
-  const preview = pendingImagePreviews.value[oid]
+function revokePendingImage(id: string) {
+  const preview = pendingImagePreviews.value[id]
   if (preview) URL.revokeObjectURL(preview)
 }
 
-function removePendingImage(oid: string) {
-  revokePendingImage(oid)
-  const { [oid]: _preview, ...previews } = pendingImagePreviews.value
-  const { [oid]: _bytes, ...bytes } = pendingImageBytes.value
+function removePendingImage(id: string) {
+  revokePendingImage(id)
+  const { [id]: _preview, ...previews } = pendingImagePreviews.value
+  const { [id]: _bytes, ...bytes } = pendingImageBytes.value
   pendingImagePreviews.value = previews
   pendingImageBytes.value = bytes
-  pendingImageOids.value = pendingImageOids.value.filter((item) => item !== oid)
+  pendingImageIds.value = pendingImageIds.value.filter((item) => item !== id)
+  pendingImageBlobs.delete(id)
+  void deleteAgentImage(id)
 }
 
+/** Drop unsent pending images and their cached blobs (session switch/unmount). */
 function clearPendingImages() {
+  for (const id of pendingImageIds.value) void deleteAgentImage(id)
   for (const preview of Object.values(pendingImagePreviews.value)) {
     URL.revokeObjectURL(preview)
   }
   pendingImagePreviews.value = {}
   pendingImageBytes.value = {}
-  pendingImageOids.value = []
+  pendingImageIds.value = []
+  pendingImageBlobs.clear()
+  imageError.value = ''
 }
 
+/** Clear pending composer state after a successful send; keep cached blobs for history. */
 function resetComposerImages() {
-  clearPendingImages()
+  for (const preview of Object.values(pendingImagePreviews.value)) {
+    URL.revokeObjectURL(preview)
+  }
+  pendingImagePreviews.value = {}
+  pendingImageBytes.value = {}
+  pendingImageIds.value = []
+  pendingImageBlobs.clear()
   imageError.value = ''
 }
 
@@ -444,8 +496,13 @@ function clearMessageThumbs() {
   for (const url of Object.values(messageThumbs.value)) {
     URL.revokeObjectURL(url)
   }
+  for (const url of Object.values(messageImageUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
   messageThumbs.value = {}
+  messageImageUrls.value = {}
   thumbLoading.clear()
+  imageLoading.clear()
 }
 
 async function ensureThumb(oid: string) {
@@ -469,28 +526,43 @@ async function ensureThumb(oid: string) {
   }
 }
 
+async function ensureImage(imageId: string) {
+  if (!imageId || messageImageUrls.value[imageId]) return
+  const epoch = thumbEpoch
+  const loadingKey = `${epoch}:image:${imageId}`
+  if (imageLoading.has(loadingKey)) return
+  imageLoading.add(loadingKey)
+  try {
+    const blob = await loadAgentImage(imageId)
+    if (!blob) return
+    const url = URL.createObjectURL(blob)
+    if (unmounted || epoch !== thumbEpoch) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    messageImageUrls.value = { ...messageImageUrls.value, [imageId]: url }
+  } catch {
+    // Cache miss (another device or cleared storage): omit the image, keep text.
+  } finally {
+    imageLoading.delete(loadingKey)
+  }
+}
+
 function scanMessageThumbs(list: AiMessage[]) {
   for (const message of list) {
     if (message.role !== 'user') continue
-    for (const oid of userContentOf(message).oids) void ensureThumb(oid)
+    const content = userContentOf(message)
+    for (const oid of content.oids) void ensureThumb(oid)
+    for (const image of content.images) void ensureImage(image.id)
   }
 }
 
 watch(historyMessages, scanMessageThumbs, { immediate: true })
 
-/** Camera/gallery pickers authenticate against the attachment library first. */
-async function openImagePicker(kind: 'camera' | 'gallery') {
+/** Camera/gallery pickers are local-only (no attachment library password). */
+function openImagePicker(kind: 'camera' | 'gallery') {
   if (!canAttachImages.value) return
   imageError.value = ''
-  try {
-    await ensureDeviceUnlock({ reason: DEVICE_UNLOCK_REASON })
-  } catch (reason) {
-    imageError.value =
-      reason instanceof DeviceUnlockCancelledError
-        ? '已取消设备验证，未打开拍照。'
-        : imageErrorMessage(reason, '设备验证失败，请重试。')
-    return
-  }
   const input = kind === 'camera' ? cameraInput.value : galleryInput.value
   input?.click()
 }
@@ -501,56 +573,48 @@ async function onImagesPicked(event: Event) {
   target.value = ''
   if (!files.length) return
   imageError.value = ''
-  if (pendingImageOids.value.length + files.length > MAX_AGENT_IMAGES) {
+  if (pendingImageIds.value.length + files.length > MAX_AGENT_IMAGES) {
     imageError.value = `一次最多上传 ${MAX_AGENT_IMAGES} 张图片。`
     return
   }
-  let addedBytes = 0
   for (const file of files) {
     if (!AGENT_IMAGE_MIMES.includes(file.type)) {
       imageError.value = '仅支持 jpeg、png、webp 图片。'
       return
     }
-    if (file.size > MAX_AGENT_IMAGE_BYTES) {
-      imageError.value = '单张图片不能超过 5MB。'
+    if (file.size > MAX_AGENT_IMAGE_INPUT_BYTES) {
+      imageError.value = '单张图片不能超过 20MB。'
       return
     }
-    addedBytes += file.size
-  }
-  const existingBytes = Object.values(pendingImageBytes.value).reduce(
-    (total, size) => total + size,
-    0
-  )
-  if (existingBytes + addedBytes > MAX_AGENT_IMAGES_TOTAL_BYTES) {
-    imageError.value = '图片总大小不能超过 12MB。'
-    return
   }
 
   const originOid = activeOid.value
   uploadingImages.value = true
   try {
-    const results = await withAttachmentUnlockRetry(() => uploadAgentImages(files))
-    if (unmounted || activeOid.value !== originOid) return
-    const nextOids = [...pendingImageOids.value]
-    const nextPreviews = { ...pendingImagePreviews.value }
-    const nextBytes = { ...pendingImageBytes.value }
-    results.forEach((result: AgentAttachmentResult, index: number) => {
-      const file = files[index]
-      if (!result?._id || !file) return
-      if (nextOids.includes(result._id)) return
-      nextOids.push(result._id)
-      nextPreviews[result._id] = URL.createObjectURL(file)
-      nextBytes[result._id] =
-        typeof result.size === 'number' && Number.isFinite(result.size)
-          ? result.size
-          : file.size
-    })
-    pendingImageOids.value = nextOids
-    pendingImagePreviews.value = nextPreviews
-    pendingImageBytes.value = nextBytes
+    const targetBytes = await computeAgentImageTargetBytes().catch(() => 600 * 1024)
+    for (const file of files) {
+      if (unmounted || activeOid.value !== originOid) break
+      const prepared = await prepareAgentImage(file, { targetBytes })
+      if (!prepared.blob.size) continue
+      const id = newAgentImageId()
+      const mime = prepared.mime || 'image/jpeg'
+      const width = prepared.width > 0 ? prepared.width : undefined
+      const height = prepared.height > 0 ? prepared.height : undefined
+      await storeAgentImage(id, prepared.blob, {
+        mime,
+        width,
+        height,
+        originalSize: file.size
+      })
+      pendingImageBlobs.set(id, { blob: prepared.blob, mime, width: width ?? 0, height: height ?? 0 })
+      const preview = URL.createObjectURL(prepared.blob)
+      pendingImageIds.value = [...pendingImageIds.value, id]
+      pendingImagePreviews.value = { ...pendingImagePreviews.value, [id]: preview }
+      pendingImageBytes.value = { ...pendingImageBytes.value, [id]: prepared.blob.size }
+    }
   } catch (reason) {
     if (!unmounted && activeOid.value === originOid) {
-      imageError.value = imageErrorMessage(reason, '照片上传失败，请重试。')
+      imageError.value = imageErrorMessage(reason, '照片处理失败，请重试。')
     }
   } finally {
     uploadingImages.value = false
@@ -806,7 +870,7 @@ function resetRunState() {
   lastFailedPrompt.value = ''
   lastFailedClientMsgId.value = ''
   runProposals.value = []
-  resetComposerImages()
+  clearPendingImages()
   clearMessageThumbs()
 }
 
@@ -1309,7 +1373,7 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
     return
   }
   if (uploadingImages.value) {
-    imageError.value = '照片还在上传，请稍候。'
+    imageError.value = '照片还在处理，请稍候。'
     return
   }
 
@@ -1332,11 +1396,24 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
 
   const activeProvider =
     adminUser.value && selectedProvider.value ? selectedProvider.value : null
-  const attachmentOids = [...pendingImageOids.value]
+  const pendingIds = [...pendingImageIds.value]
+  const inlineImages: Array<{ id: string; dataUrl: string }> = []
+  try {
+    for (const id of pendingIds) {
+      const entry = pendingImageBlobs.get(id)
+      const blob = entry?.blob ?? (await loadAgentImage(id))
+      if (!blob) throw new Error('图片缓存已失效，请重新选择。')
+      inlineImages.push({ id, dataUrl: await blobToDataUrl(blob) })
+    }
+  } catch (error) {
+    submitting.value = false
+    runError.value = errorText(error, '图片读取失败，请重试。')
+    return
+  }
   const submit = () =>
     submitRun(oid, text, {
       clientMsgId,
-      ...(attachmentOids.length ? { attachmentOids } : {}),
+      ...(inlineImages.length ? { inlineImages } : {}),
       ...(activeProvider ? { provider: activeProvider } : {})
     })
 
@@ -1924,7 +2001,19 @@ onUnmounted(() => {
                 <p v-else class="turn-text">（无文本内容）</p>
               </template>
               <template v-else>
-                <div v-if="userContentOf(message).oids.length" class="turn-images">
+                <div
+                  v-if="userContentOf(message).oids.length || userContentOf(message).images.length"
+                  class="turn-images"
+                >
+                  <img
+                    v-for="image in userContentOf(message).images"
+                    v-show="messageImageUrls[image.id]"
+                    :key="image.id"
+                    :src="messageImageUrls[image.id]"
+                    class="turn-image"
+                    alt="用户上传的图片"
+                    loading="lazy"
+                  />
                   <img
                     v-for="oid in userContentOf(message).oids"
                     v-show="messageThumbs[oid]"
@@ -1938,7 +2027,13 @@ onUnmounted(() => {
                 <p v-if="userContentOf(message).text" class="turn-text">
                   {{ userContentOf(message).text }}
                 </p>
-                <p v-else-if="!userContentOf(message).oids.length" class="turn-text">
+                <p
+                  v-else-if="
+                    !userContentOf(message).oids.length &&
+                    !userContentOf(message).images.length
+                  "
+                  class="turn-text"
+                >
                   （无文本内容）
                 </p>
               </template>
@@ -2045,10 +2140,10 @@ onUnmounted(() => {
             </div>
             <span v-if="uploadingImages" class="chat-pending-status" role="status">
               <span class="spinner" aria-hidden="true"></span>
-              照片上传中…
+              照片处理中…
             </span>
             <span v-else class="chat-pending-count">
-              待发送 {{ pendingImageOids.length }}/{{ MAX_AGENT_IMAGES }}
+              待发送 {{ pendingImageIds.length }}/{{ MAX_AGENT_IMAGES }}
             </span>
           </div>
           <BubbleFeedback
@@ -2076,7 +2171,7 @@ onUnmounted(() => {
                   : sessionIsLegacyChat
                     ? '历史 chat 会话只读'
                     : uploadingImages
-                      ? '照片上传中…'
+                      ? '照片处理中…'
                       : runActive
                         ? '正在生成，可停止或等待完成'
                         : submitting
@@ -2105,7 +2200,7 @@ onUnmounted(() => {
                 type="button"
                 class="ghost-button ghost-button--small"
                 aria-label="拍照"
-                title="拍照（学海平板会先验证设备密码）"
+                title="拍照（压缩后缓存到本机）"
                 :disabled="!canAttachImages"
                 @click="openImagePicker('camera')"
               >
@@ -2118,7 +2213,7 @@ onUnmounted(() => {
                   />
                   <circle cx="12" cy="13" r="3.2" stroke="currentColor" stroke-width="1.7" />
                 </svg>
-                {{ uploadingImages ? '上传中…' : '拍照' }}
+                {{ uploadingImages ? '处理中…' : '拍照' }}
               </button>
               <button
                 type="button"

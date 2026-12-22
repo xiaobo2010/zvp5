@@ -631,18 +631,34 @@ export interface AiRunDetail {
  * `clientMsgId` is the idempotency key: retrying the same key (for example
  * after the unlock prompt) never writes or bills twice.
  */
+export interface InlineAgentImagePayload {
+  id: string
+  dataUrl: string
+}
+
 export async function submitRun(
   conversationOid: string,
   content: string,
   options: {
     clientMsgId?: string
     attachmentOids?: string[]
+    inlineImages?: InlineAgentImagePayload[]
     provider?: string | null
   } = {}
 ): Promise<AiRunSubmitResult> {
   const provider = typeof options.provider === 'string' ? options.provider.trim() : ''
   const attachmentOids = Array.isArray(options.attachmentOids)
     ? options.attachmentOids.filter((oid) => typeof oid === 'string' && oid.trim())
+    : []
+  const inlineImages = Array.isArray(options.inlineImages)
+    ? options.inlineImages.filter(
+        (image) =>
+          image &&
+          typeof image.id === 'string' &&
+          image.id.trim() &&
+          typeof image.dataUrl === 'string' &&
+          image.dataUrl
+      )
     : []
   const { data } = await aiEnvelopeRequest<AiRunSubmitResult>(
     `/ai/conversations/${oidPath(conversationOid)}/runs`,
@@ -652,6 +668,14 @@ export async function submitRun(
         content,
         ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
         ...(attachmentOids.length ? { attachment_oids: attachmentOids } : {}),
+        ...(inlineImages.length
+          ? {
+              inline_images: inlineImages.map((image) => ({
+                id: image.id.trim(),
+                data_url: image.dataUrl
+              }))
+            }
+          : {}),
         ...(provider ? { provider } : {})
       })
     }

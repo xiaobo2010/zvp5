@@ -73,6 +73,13 @@ class ConversationUpdate(BaseModel):
     thinking: str | None = Field(default=None, max_length=16)
 
 
+class InlineImagePayload(BaseModel):
+    """前端本地缓存的压缩图：id 是客户端缓存键，data_url 是本次执行用的图片字节。"""
+
+    id: str = Field(min_length=8, max_length=64)
+    data_url: str = Field(min_length=32, max_length=8_000_000)
+
+
 class RunCreate(BaseModel):
     """提交一次后台执行。
 
@@ -86,8 +93,10 @@ class RunCreate(BaseModel):
 
     content: str = Field(min_length=1, max_length=20000)
     client_msg_id: str | None = Field(default=None, max_length=64)
-    # 管理员图片附件：只传附件 oid，图片本体留在 FILES 表；默认对学生会隐藏。
+    # 旧版管理员图片附件（附件库 oid）；保留以兼容旧客户端，新前端改用 inline_images。
     attachment_oids: list[str] = Field(default_factory=list, max_length=4)
+    # 前端缓存并动态压缩后的内联图片；不写 FILES 附件表，也不需要设备密码。
+    inline_images: list[InlineImagePayload] = Field(default_factory=list, max_length=4)
     # 管理员显式指定 provider（缺省/空 = 自动路由；普通用户传入由服务层 403 拒绝）。
     provider: str | None = Field(default=None, max_length=64)
 
@@ -440,6 +449,7 @@ async def submit_run(
             content=payload.content,
             client_msg_id=payload.client_msg_id,
             attachment_oids=payload.attachment_oids,
+            inline_images=[image.model_dump() for image in payload.inline_images],
             provider=payload.provider,
             xuehai_id=xuehai_id_from(request),
             # 刚读过的行直接交下去：submit 不必再查一遍同一条会话。

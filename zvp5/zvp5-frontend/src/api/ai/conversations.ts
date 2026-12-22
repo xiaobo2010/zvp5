@@ -12,7 +12,7 @@ import type {
   AiThinkingLevel
 } from '@/../types/ai'
 import { aiRequest, aiRequestList } from './http'
-import { buildSubmitRunPayload } from './provider'
+import { buildSubmitRunPayload, type InlineAgentImagePayload } from './provider'
 
 /**
  * 持久会话面（/ai/conversations、/ai/runs）。
@@ -230,7 +230,12 @@ export async function listMessages(
 export async function submitRun(
   conversationOid: string,
   content: string,
-  options: { clientMsgId?: string; attachmentOids?: string[]; provider?: string | null } = {}
+  options: {
+    clientMsgId?: string
+    attachmentOids?: string[]
+    inlineImages?: InlineAgentImagePayload[]
+    provider?: string | null
+  } = {}
 ): Promise<AiRunSubmitResult> {
   return aiRequest<AiRunSubmitResult>({
     method: 'post',

@@ -23,11 +23,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
+import io
 import json
 import logging
+import re
+import time
+import warnings
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
+
+import anyio
+from PIL import Image, UnidentifiedImageError
 
 import settings
 
@@ -87,9 +96,9 @@ MAX_TOOL_CONTENT_CHARS = executor.MAX_TOOL_ERROR_CHARS
 # ``ai_runs.error_message`` 是 VARCHAR2(500)，超了是 ORA-12899。
 MAX_ERROR_MESSAGE_CHARS = 500
 
-# 管理员 ZVAgent 的图片上传：附件只存 FILES 表，消息里只留 oid；实际转成
-# ``image_url`` 是在执行前一刻（见 ``_expand_agent_images``），所以图片内容永远
-# 不会进 AI_MESSAGES / 审计日志。
+# 管理员 ZVAgent 的图片上传：新路径由前端压缩并缓存在本地，提交时用内联图片，
+# 字节只在进程内存保留到本轮执行（不写 FILES / AI_MESSAGES）；旧路径的附件 oid
+# 继续兼容。两者都只在执行前一刻展开成 ``image_url``（见 ``_expand_agent_images``）。
 MAX_AGENT_ATTACHMENTS = 4
 MAX_AGENT_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_AGENT_IMAGES_TOTAL_BYTES = 12 * 1024 * 1024
@@ -97,6 +106,23 @@ AGENT_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 AGENT_IMAGE_PURPOSE = "agent"
 IMAGE_OMITTED_TEXT = "[图片已省略]"
 _ATTACHMENT_PART = "attachment"
+_INLINE_IMAGE_PART = "inline_image"
+_INLINE_IMAGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_INLINE_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$", re.IGNORECASE
+)
+# 内联图片只用于本轮 run 执行：字节留在进程内存（TTL + LRU 上限），不写 FILES
+# 附件表，也不写 AI_MESSAGES（消息里只留客户端缓存 id 与尺寸元数据）。
+INLINE_IMAGE_TTL_SECONDS = 30 * 60
+INLINE_IMAGE_MAX_ENTRIES = 64
+INLINE_IMAGE_MAX_BYTES = 64 * 1024 * 1024
+_PIL_FORMAT_TO_MIME = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
+_inline_images: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_inline_image_bytes = 0
 
 TERMINAL_STOP_REASONS = frozenset(
     {"completed", "max_iterations", "token_budget", "timeout", "cancelled", "error"}
@@ -330,15 +356,209 @@ def _is_admin(user: Mapping[str, Any]) -> bool:
     return "admin" in set(user.get("per") or [])
 
 
-def _agent_content(text: str, attachment_oids: Sequence[str]) -> str:
-    """用户消息落库形态：纯文本，或 ``[text, attachment...]`` 的 JSON 数组。"""
-    if not attachment_oids:
+def _agent_content(
+    text: str,
+    attachment_oids: Sequence[str],
+    inline_images: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """用户消息落库形态：纯文本，或 ``[text, attachment..., inline_image...]``。"""
+    if not attachment_oids and not inline_images:
         return text
     parts: list[dict] = [{"type": "text", "text": text}]
     parts.extend(
         {"type": _ATTACHMENT_PART, "oid": str(oid)} for oid in attachment_oids
     )
+    for image in inline_images:
+        part: dict[str, Any] = {
+            "type": _INLINE_IMAGE_PART,
+            "id": str(image.get("id") or ""),
+            "mime": str(image.get("mime") or ""),
+        }
+        width = image.get("width")
+        height = image.get("height")
+        if isinstance(width, int) and width > 0:
+            part["width"] = width
+        if isinstance(height, int) and height > 0:
+            part["height"] = height
+        parts.append(part)
     return json.dumps(parts, ensure_ascii=False)
+
+
+def _inline_field(item: Any, name: str) -> Any:
+    if isinstance(item, Mapping):
+        return item.get(name)
+    return getattr(item, name, None)
+
+
+def _verify_inline_image_sync(raw: bytes, declared_mime: str) -> tuple[str, int, int]:
+    """解码后的字节 → ``(canonical_mime, width, height)``；坏图统一抛 ValueError。"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        try:
+            with Image.open(io.BytesIO(raw)) as probe:
+                fmt = str(probe.format or "")
+                probe.verify()
+            if fmt not in _PIL_FORMAT_TO_MIME:
+                raise ValueError("unsupported image format")
+            with Image.open(io.BytesIO(raw)) as reopened:
+                width, height = reopened.size
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ValueError("invalid image payload") from exc
+        except Image.DecompressionBombWarning as exc:
+            raise ValueError("image dimensions exceed the safe limit") from exc
+    canonical = _PIL_FORMAT_TO_MIME[fmt]
+    if canonical != declared_mime:
+        raise ValueError("image mime does not match payload")
+    if width <= 0 or height <= 0 or width > 10000 or height > 10000:
+        raise ValueError("image dimensions exceed the safe limit")
+    return canonical, int(width), int(height)
+
+
+async def _validate_agent_inline_images(
+    user: Mapping[str, Any], images: Sequence[Any] | None
+) -> list[dict[str, Any]]:
+    """校验前端缓存的压缩图（内联 data URL）；不写附件库，不需要设备密码。"""
+    if not images:
+        return []
+    if not _is_admin(user):
+        raise AgentError(
+            "AI_AGENT_FORBIDDEN", "image attachments require an administrator", 403
+        )
+    if len(images) > MAX_AGENT_ATTACHMENTS:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENTS",
+            f"at most {MAX_AGENT_ATTACHMENTS} images per message",
+            400,
+        )
+    prepared: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    total = 0
+    for item in images:
+        image_id = str(_inline_field(item, "id") or "").strip()
+        if not _INLINE_IMAGE_ID_RE.match(image_id):
+            raise AgentError("AI_AGENT_BAD_ARGUMENTS", "invalid image id", 400)
+        if image_id in seen_ids:
+            raise AgentError("AI_AGENT_BAD_ARGUMENTS", "duplicate image id", 400)
+        seen_ids.add(image_id)
+
+        data_url = str(_inline_field(item, "data_url") or "").strip()
+        match = _INLINE_DATA_URL_RE.match(data_url)
+        if match is None:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS",
+                "images must be jpeg/png/webp data URLs",
+                400,
+            )
+        declared_mime = match.group(1).lower()
+        try:
+            raw = base64.b64decode(match.group(2), validate=True)
+        except (binascii.Error, ValueError):
+            raise AgentError("AI_AGENT_BAD_ARGUMENTS", "invalid image encoding", 400) from None
+        if not raw:
+            raise AgentError("AI_AGENT_BAD_ARGUMENTS", "empty image", 400)
+        if len(raw) > MAX_AGENT_IMAGE_BYTES:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS",
+                f"each image must be <= {MAX_AGENT_IMAGE_BYTES // (1024 * 1024)}MB",
+                400,
+            )
+        total += len(raw)
+        if total > MAX_AGENT_IMAGES_TOTAL_BYTES:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENTS",
+                f"images must total <= {MAX_AGENT_IMAGES_TOTAL_BYTES // (1024 * 1024)}MB",
+                400,
+            )
+        try:
+            mime, width, height = await anyio.to_thread.run_sync(
+                _verify_inline_image_sync, raw, declared_mime
+            )
+        except ValueError as exc:
+            raise AgentError("AI_AGENT_BAD_ARGUMENTS", str(exc), 400) from None
+        normalized = base64.b64encode(raw).decode("ascii")
+        prepared.append(
+            {
+                "id": image_id,
+                "mime": mime,
+                "width": width,
+                "height": height,
+                "size": len(raw),
+                "data_url": f"data:{mime};base64,{normalized}",
+            }
+        )
+    return prepared
+
+
+def _inline_image_key(owner_oid: str, image_id: str) -> str:
+    return f"{owner_oid}:{image_id}"
+
+
+def _prune_inline_images() -> None:
+    global _inline_image_bytes
+    now = time.monotonic()
+    stale = [
+        key
+        for key, entry in _inline_images.items()
+        if float(entry.get("expires_at") or 0) <= now
+    ]
+    for key in stale:
+        entry = _inline_images.pop(key, None)
+        if entry is not None:
+            _inline_image_bytes -= int(entry.get("size") or 0)
+    while _inline_images and (
+        len(_inline_images) > INLINE_IMAGE_MAX_ENTRIES
+        or _inline_image_bytes > INLINE_IMAGE_MAX_BYTES
+    ):
+        _key, entry = _inline_images.popitem(last=False)
+        _inline_image_bytes -= int(entry.get("size") or 0)
+
+
+def _remember_inline_images(owner_oid: str, images: Sequence[Mapping[str, Any]]) -> None:
+    global _inline_image_bytes
+    if not images:
+        return
+    _prune_inline_images()
+    expires_at = time.monotonic() + INLINE_IMAGE_TTL_SECONDS
+    for image in images:
+        key = _inline_image_key(owner_oid, str(image["id"]))
+        previous = _inline_images.pop(key, None)
+        if previous is not None:
+            _inline_image_bytes -= int(previous.get("size") or 0)
+        entry = {
+            "owner_oid": owner_oid,
+            "data_url": str(image["data_url"]),
+            "size": int(image.get("size") or 0),
+            "expires_at": expires_at,
+        }
+        _inline_images[key] = entry
+        _inline_image_bytes += entry["size"]
+    _prune_inline_images()
+
+
+def _forget_inline_images(owner_oid: str, images: Sequence[Mapping[str, Any]]) -> None:
+    global _inline_image_bytes
+    for image in images:
+        entry = _inline_images.pop(
+            _inline_image_key(owner_oid, str(image.get("id") or "")), None
+        )
+        if entry is not None:
+            _inline_image_bytes -= int(entry.get("size") or 0)
+
+
+def _inline_image_data_url(user: Mapping[str, Any], image_id: str) -> str | None:
+    owner_oid = str(user.get("id") or "")
+    key = _inline_image_key(owner_oid, image_id)
+    entry = _inline_images.get(key)
+    if entry is None:
+        return None
+    if float(entry.get("expires_at") or 0) <= time.monotonic():
+        _forget_inline_images(owner_oid, [{"id": image_id}])
+        return None
+    if str(entry.get("owner_oid") or "") != owner_oid:
+        return None
+    _inline_images.move_to_end(key)
+    data_url = entry.get("data_url")
+    return str(data_url) if isinstance(data_url, str) and data_url else None
 
 
 async def _validate_agent_attachments(
@@ -452,13 +672,23 @@ async def _expand_agent_images(
             continue
         parts: list[dict] = []
         for part in content:
-            if not isinstance(part, dict) or part.get("type") != _ATTACHMENT_PART:
+            if not isinstance(part, dict) or part.get("type") not in (
+                _ATTACHMENT_PART,
+                _INLINE_IMAGE_PART,
+            ):
                 parts.append(part if isinstance(part, dict) else {"type": "text", "text": str(part)})
                 continue
-            oid = str(part.get("oid") or "")
+            part_type = part.get("type")
             url = None
-            if index == last_user and oid:
-                url = await _load_agent_image(user, oid)
+            if index == last_user:
+                if part_type == _ATTACHMENT_PART:
+                    oid = str(part.get("oid") or "")
+                    if oid:
+                        url = await _load_agent_image(user, oid)
+                elif part_type == _INLINE_IMAGE_PART:
+                    image_id = str(part.get("id") or "")
+                    if image_id:
+                        url = _inline_image_data_url(user, image_id)
                 if url is not None and total + len(url) > MAX_AGENT_IMAGES_TOTAL_BYTES:
                     url = None
                 if url is not None:
@@ -531,6 +761,7 @@ async def submit(
     reference: str | None = None,
     overrides: Mapping[str, Any] | None = None,
     attachment_oids: Sequence[str] | None = None,
+    inline_images: Sequence[Any] | None = None,
 ) -> dict:
     """把一条用户消息 + 一个 ``queued`` run 原子落库。
 
@@ -640,6 +871,13 @@ async def submit(
             )
 
     image_oids = await _validate_agent_attachments(user, attachment_oids)
+    prepared_inline = await _validate_agent_inline_images(user, inline_images)
+    if len(image_oids) + len(prepared_inline) > MAX_AGENT_ATTACHMENTS:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENTS",
+            f"at most {MAX_AGENT_ATTACHMENTS} images per message",
+            400,
+        )
 
     # 密码校验在内容审核之前：未解锁的用户不应有机会进入审核流程，否则审核命中
     # 会把一次未授权的探测写入违规证据，影响处罚依据的准确性。
@@ -719,13 +957,14 @@ async def submit(
     )
     if canonical_provider is not None:
         run_cache.set_provider_meta(run_id, requested_provider=canonical_provider)
+    _remember_inline_images(owner_oid, prepared_inline)
     try:
         row, created = await _runs().insert_queued(
             run_id=run_id,
             conversation_oid=str(conversation_oid),
             owner_oid=owner_oid,
             message_oid=uuid4().hex,
-            content=_agent_content(text, image_oids),
+            content=_agent_content(text, image_oids, prepared_inline),
             client_msg_id=(str(client_msg_id).strip() or None) if client_msg_id else None,
             model=persisted_model,
         )
@@ -733,6 +972,7 @@ async def submit(
         # 未入队就没有 run 会消费这份覆盖：保留会污染同一会话的下一次 run。
         _OVERRIDES.pop(run_id, None)
         run_cache.clear_provider_meta(run_id)
+        _forget_inline_images(owner_oid, prepared_inline)
         raise AgentError(
             RUN_CONFLICT, "an active run already exists", 409
         ) from exc
@@ -741,12 +981,14 @@ async def submit(
         # 对调用方与「一开始就读不到」是同一件事，回同一个 404。
         _OVERRIDES.pop(run_id, None)
         run_cache.clear_provider_meta(run_id)
+        _forget_inline_images(owner_oid, prepared_inline)
         raise AgentError(
             conversations.NOT_FOUND, "conversation not found", 404
         ) from exc
     except BaseException:
         _OVERRIDES.pop(run_id, None)
         run_cache.clear_provider_meta(run_id)
+        _forget_inline_images(owner_oid, prepared_inline)
         raise
 
     # 首条用户消息确定标题（§2.1）。只在「还没有标题」时写一次：后续改名由用户
@@ -2348,7 +2590,7 @@ def _user_content(value: object) -> object:
         return text
     if not isinstance(parsed, list) or not parsed:
         return text
-    allowed = {"text", "image_url", _ATTACHMENT_PART}
+    allowed = {"text", "image_url", _ATTACHMENT_PART, _INLINE_IMAGE_PART}
     if any(
         not isinstance(part, dict) or part.get("type") not in allowed
         for part in parsed

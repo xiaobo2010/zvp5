@@ -1,24 +1,13 @@
-// Admin agent image attachments (purpose=agent) for the standalone Pro app.
+// Legacy attachment-library reads for the standalone Pro app.
 //
-// Mirrors the main frontend's upload/read calls against `/api/attachments`:
-// uploads are multipart and thumbnails are fetched as same-origin blobs with
-// the Bearer token. On Xuehai tablets the attachment library also requires the
-// 5-minute `X-Device-Unlock` token, so every request here carries the device
-// id and the cached unlock token (obtained before the camera/picker opens).
+// New agent photos are compressed and cached in the frontend media cache and
+// submitted inline, so this module only serves historical `attachment://`
+// thumbnails. On Xuehai tablets the attachment library still requires the
+// 5-minute `X-Device-Unlock` token.
 
 import { API_BASE, ApiError } from './http'
 import { currentXuehaiId } from './canary'
 import { cachedUnlockToken } from '@/utils/deviceUnlock'
-
-export interface AgentAttachmentResult {
-  _id: string
-  mime?: string
-  size?: number
-  width?: number
-  height?: number
-  purpose?: string
-  thumb_oid?: string | null
-}
 
 const OID_RE = /^[0-9a-fA-F]{24}$/
 
@@ -75,45 +64,6 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     return text
   }
-}
-
-async function uploadAgentImage(file: File): Promise<AgentAttachmentResult> {
-  const form = new FormData()
-  form.append('file', file)
-  form.append('purpose', 'agent')
-
-  const response = await fetch(`${API_BASE}/attachments`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: form,
-    credentials: 'include'
-  })
-  const payload = await readJson(response)
-  if (!response.ok) {
-    const detail = errorDetail(payload, `照片上传失败（${response.status}）`)
-    throw new ApiError(detail.message, response.status, detail.code)
-  }
-  if (payload && typeof payload === 'object') {
-    const envelope = payload as { status?: unknown; data?: unknown; message?: unknown; code?: unknown }
-    if (envelope.status === 'error') {
-      const message = typeof envelope.message === 'string' ? envelope.message : '照片上传失败'
-      const code = typeof envelope.code === 'string' ? envelope.code : ''
-      throw new ApiError(message, response.status, code)
-    }
-    const data = envelope.data
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      return data as AgentAttachmentResult
-    }
-  }
-  throw new ApiError('照片上传失败', response.status)
-}
-
-export async function uploadAgentImages(files: File[]): Promise<AgentAttachmentResult[]> {
-  const results: AgentAttachmentResult[] = []
-  for (const file of files) {
-    results.push(await uploadAgentImage(file))
-  }
-  return results
 }
 
 export async function getAttachmentThumb(oid: string): Promise<Blob> {

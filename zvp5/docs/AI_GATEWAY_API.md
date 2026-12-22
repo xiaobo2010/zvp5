@@ -1124,7 +1124,7 @@ client = OpenAI(
 | PATCH | `/api/ai/conversations/{oid}` | 本人 | `{title?,status?,thinking?}`；**`model` 不可改** → 409 `AI_CONVERSATION_MODEL_LOCKED` |
 | DELETE | `/api/ai/conversations/{oid}` | 本人 | 硬删；有活跃 run → 409 `AI_RUN_CONFLICT` |
 | GET | `/api/ai/conversations/{oid}/messages?after_seq=&limit=` | 本人 | `seq > after_seq` 的增量消息 |
-| POST | `/api/ai/conversations/{oid}/runs` | 本人 + 解锁 | `{content, client_msg_id?, attachment_oids?, provider?}` → **202** `{run_id,message_oid,status:"queued",provider, provider_locked, deduped?}`；**不收 `model`**；非空 `provider` 仅 admin 可传，按裸名在目标渠道重解析并硬锁（约束落在 `AI_RUNS.MODEL`，跨重启有效；同一幂等键撞不同约束 → 409 `AI_RUN_PROVIDER_CONFLICT`） |
+| POST | `/api/ai/conversations/{oid}/runs` | 本人 + 解锁 | `{content, client_msg_id?, attachment_oids?, inline_images?, provider?}` → **202** `{run_id,message_oid,status:"queued",provider, provider_locked, deduped?}`；**不收 `model`**；非空 `provider` 仅 admin 可传，按裸名在目标渠道重解析并硬锁（约束落在 `AI_RUNS.MODEL`，跨重启有效；同一幂等键撞不同约束 → 409 `AI_RUN_PROVIDER_CONFLICT`） |
 | GET | `/api/ai/runs/{run_id}?after_round=&since_msg_seq=` | 本人 | `{run,events,proposals}`；传 `since_msg_seq` 时额外带 `messages`；`run` 含 `requested_provider`（持久化锁）、`provider_locked` 与实际 `provider`（`run_cache`） |
 | POST | `/api/ai/runs/{run_id}/cancel` | 本人 | 请求中止 |
 | POST | `/api/ai/scenes/{scene}/runs` | admin + `ai.agent` | 见 16.3 |

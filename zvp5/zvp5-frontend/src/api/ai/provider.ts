@@ -183,20 +183,44 @@ export function resolveModelForProvider<T extends ProviderModelLike>(
   return { model: next, changed: next !== current }
 }
 
+export interface InlineAgentImagePayload {
+  id: string
+  dataUrl: string
+}
+
 export function buildSubmitRunPayload(
   content: string,
   options: {
     clientMsgId?: string
     attachmentOids?: string[]
+    inlineImages?: InlineAgentImagePayload[]
     provider?: string | null
     isAdmin?: boolean
   } = {}
 ): Record<string, unknown> {
   const provider = options.isAdmin === false ? '' : normalizeProvider(options.provider)
+  const inlineImages = Array.isArray(options.inlineImages)
+    ? options.inlineImages.filter(
+        (image) =>
+          image &&
+          typeof image.id === 'string' &&
+          image.id.trim() &&
+          typeof image.dataUrl === 'string' &&
+          image.dataUrl
+      )
+    : []
   return {
     content,
     ...(options.clientMsgId ? { client_msg_id: options.clientMsgId } : {}),
     ...(options.attachmentOids?.length ? { attachment_oids: options.attachmentOids } : {}),
+    ...(inlineImages.length
+      ? {
+          inline_images: inlineImages.map((image) => ({
+            id: image.id.trim(),
+            data_url: image.dataUrl
+          }))
+        }
+      : {}),
     ...(provider ? { provider } : {})
   }
 }

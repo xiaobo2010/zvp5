@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 
 import pytest
+from PIL import Image
 
 from services.agent import run_queue
 from services.agent.tool_impl import AgentError
@@ -147,3 +149,112 @@ async def test_agent_images_are_hidden_from_department_but_visible_to_admin() ->
     assert (
         await can_read_attachment({"id": OTHER, "per": ["department"]}, row, None)
     ) is True
+
+
+def _inline_png_data_url() -> tuple[str, bytes]:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 6), (255, 0, 0)).save(buffer, format="PNG")
+    raw = buffer.getvalue()
+    encoded = base64.b64encode(raw).decode("ascii")
+    return f"data:image/png;base64,{encoded}", raw
+
+
+def test_agent_content_inline_image_parts_keep_only_metadata() -> None:
+    data_url, _raw = _inline_png_data_url()
+    prepared = [
+        {
+            "id": "img-0001",
+            "mime": "image/png",
+            "width": 8,
+            "height": 6,
+            "size": 123,
+            "data_url": data_url,
+        }
+    ]
+    raw = run_queue._agent_content("看图", [], prepared)
+    parts = json.loads(raw)
+    assert parts == [
+        {"type": "text", "text": "看图"},
+        {"type": "inline_image", "id": "img-0001", "mime": "image/png", "width": 8, "height": 6},
+    ]
+    assert data_url not in raw
+
+
+@pytest.mark.asyncio
+async def test_validate_agent_inline_images_accepts_compressed_images(files_repo) -> None:
+    data_url, raw = _inline_png_data_url()
+    items = [{"id": "img-0001", "data_url": data_url}]
+
+    with pytest.raises(AgentError) as caught:
+        await run_queue._validate_agent_inline_images(DEPARTMENT, items)
+    assert caught.value.status_code == 403
+
+    prepared = await run_queue._validate_agent_inline_images(ADMIN, items)
+    assert len(prepared) == 1
+    assert prepared[0]["id"] == "img-0001"
+    assert prepared[0]["mime"] == "image/png"
+    assert prepared[0]["width"] == 8
+    assert prepared[0]["height"] == 6
+    assert prepared[0]["size"] == len(raw)
+    assert prepared[0]["data_url"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
+async def test_validate_agent_inline_images_rejects_bad_payloads(files_repo) -> None:
+    data_url, _raw = _inline_png_data_url()
+    bad_cases = [
+        [{"id": "short", "data_url": data_url}],
+        [{"id": "img-0001", "data_url": "data:text/plain;base64,AAAA"}],
+        [{"id": "img-0001", "data_url": "data:image/png;base64,AAAA"}],
+        [{"id": "img-0001", "data_url": data_url}, {"id": "img-0001", "data_url": data_url}],
+        [{"id": f"img-{i:04d}", "data_url": data_url} for i in range(5)],
+    ]
+    for items in bad_cases:
+        with pytest.raises(AgentError) as caught:
+            await run_queue._validate_agent_inline_images(ADMIN, items)
+        assert caught.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_inline_images_expand_only_for_latest_user_and_owner(monkeypatch) -> None:
+    run_queue._inline_images.clear()
+    data_url, raw = _inline_png_data_url()
+    prepared = await run_queue._validate_agent_inline_images(
+        ADMIN, [{"id": "img-0001", "data_url": data_url}]
+    )
+    run_queue._remember_inline_images(OWNER, prepared)
+    try:
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "旧图"},
+                    {"type": "inline_image", "id": "img-old", "mime": "image/png"},
+                ],
+                "seq": 1,
+            },
+            {"role": "assistant", "content": "收到", "seq": 2},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "新图"},
+                    {"type": "inline_image", "id": "img-0001", "mime": "image/png"},
+                ],
+                "seq": 3,
+            },
+        ]
+        out = await run_queue._expand_agent_images(messages, ADMIN)
+        assert out[0]["content"][1] == {"type": "text", "text": run_queue.IMAGE_OMITTED_TEXT}
+        url = out[2]["content"][1]["image_url"]["url"]
+        assert url.startswith("data:image/png;base64,")
+        assert base64.b64decode(url.split(",", 1)[1]) == raw
+
+        # 别人拿到同一个 id 也读不到当前用户的内联图。
+        other_admin = {"id": OTHER, "per": ["admin"]}
+        out_other = await run_queue._expand_agent_images(messages, other_admin)
+        assert out_other[2]["content"][1] == {
+            "type": "text",
+            "text": run_queue.IMAGE_OMITTED_TEXT,
+        }
+    finally:
+        run_queue._inline_images.clear()

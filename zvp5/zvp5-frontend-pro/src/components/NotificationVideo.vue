@@ -8,6 +8,7 @@ import {
   ensureDeviceUnlock,
   isDeviceLockedError
 } from '@/utils/deviceUnlock'
+import { resolveStaticMediaSource } from '@/utils/mediaCache'
 
 const props = withDefaults(
   defineProps<{
@@ -30,7 +31,47 @@ const failed = ref(false)
 const errorText = ref('')
 const playbackFailed = ref(false)
 const directFailed = ref(false)
+const resolvedSrc = ref('')
+const resolvedPoster = ref('')
 let requestSeq = 0
+let directSeq = 0
+let releaseSrc: (() => void) | null = null
+let releasePoster: (() => void) | null = null
+
+function releaseDirectMedia() {
+  releaseSrc?.()
+  releasePoster?.()
+  releaseSrc = null
+  releasePoster = null
+}
+
+async function loadDirectMedia() {
+  const seq = ++directSeq
+  releaseDirectMedia()
+  const rawSrc = props.src
+  const rawPoster = props.poster ?? ''
+  // Without IndexedDB (tests / unsupported browsers) use the direct URL right
+  // away; otherwise wait for the cache/fetch result to avoid a duplicate request.
+  const hasCache = typeof indexedDB !== 'undefined'
+  resolvedSrc.value = hasCache ? '' : rawSrc
+  resolvedPoster.value = hasCache ? '' : rawPoster
+  if (!rawSrc) return
+  const [nextSrc, nextPoster] = await Promise.all([
+    resolveStaticMediaSource(rawSrc),
+    rawPoster
+      ? resolveStaticMediaSource(rawPoster)
+      : Promise.resolve({ src: '', revoke: () => {} })
+  ])
+  if (seq !== directSeq) {
+    nextSrc.revoke()
+    nextPoster.revoke()
+    return
+  }
+  releaseSrc = nextSrc.revoke
+  releasePoster = nextPoster.revoke
+  resolvedSrc.value = nextSrc.src
+  resolvedPoster.value = nextPoster.src
+}
 
 function videoErrorMessage(reason: unknown): string {
   if (isDeviceLockedError(reason)) {
@@ -48,16 +89,22 @@ function videoErrorMessage(reason: unknown): string {
 }
 
 async function load() {
-  const seq = ++requestSeq
   if (props.src) {
+    requestSeq += 1
     loading.value = false
     failed.value = false
     errorText.value = ''
     url.value = ''
     playbackFailed.value = false
     directFailed.value = false
+    await loadDirectMedia()
     return
   }
+  directSeq += 1
+  releaseDirectMedia()
+  resolvedSrc.value = ''
+  resolvedPoster.value = ''
+  const seq = ++requestSeq
   const oid = props.oid
   if (!oid) {
     loading.value = false
@@ -94,8 +141,13 @@ function retryPlayback() {
   void load()
 }
 
+function retryDirect() {
+  directFailed.value = false
+  void load()
+}
+
 watch(
-  [() => props.oid, () => props.src],
+  [() => props.oid, () => props.src, () => props.poster],
   () => {
     void load()
   },
@@ -104,6 +156,8 @@ watch(
 
 onBeforeUnmount(() => {
   requestSeq += 1
+  directSeq += 1
+  releaseDirectMedia()
 })
 </script>
 
@@ -113,8 +167,8 @@ onBeforeUnmount(() => {
       <video
         v-if="!directFailed"
         class="notification-video__player"
-        :src="props.src"
-        :poster="props.poster"
+        :src="resolvedSrc"
+        :poster="resolvedPoster || undefined"
         :aria-label="props.title || '通知视频'"
         controls
         playsinline
@@ -126,7 +180,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="notification-video__retry"
-          @click="directFailed = false"
+          @click="retryDirect"
         >
           重试
         </button>

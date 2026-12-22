@@ -112,6 +112,14 @@ describe('provider 纯逻辑辅助', () => {
       client_msg_id: 'k3',
       provider: 'team'
     })
+
+    const inlinePayload = buildSubmitRunPayload('看图', {
+      inlineImages: [{ id: ' img-1 ', dataUrl: 'data:image/png;base64,AA' }]
+    })
+    expect(inlinePayload).toEqual({
+      content: '看图',
+      inline_images: [{ id: 'img-1', data_url: 'data:image/png;base64,AA' }]
+    })
   })
 
   it('buildStreamChatPayload：仅在显式 provider 时附带字段', () => {

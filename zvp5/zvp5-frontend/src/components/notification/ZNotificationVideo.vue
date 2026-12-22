@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ZVideoPlayer from '@/components/ZVideoPlayer.vue'
 import { getXuehaiId } from '@/plugins/ua'
+import { resolveStaticMediaSource } from '@/utils/mediaCache'
 
 const props = withDefaults(
   defineProps<{
@@ -23,16 +24,62 @@ const { t } = useI18n()
 const url = ref('')
 const loading = ref(false)
 const failed = ref(false)
+const resolvedSrc = ref('')
+const resolvedPoster = ref('')
 let requestSeq = 0
+let directSeq = 0
+let releaseSrc: (() => void) | null = null
+let releasePoster: (() => void) | null = null
+
+function releaseDirectMedia() {
+  releaseSrc?.()
+  releasePoster?.()
+  releaseSrc = null
+  releasePoster = null
+}
+
+async function loadDirectMedia() {
+  const seq = ++directSeq
+  releaseDirectMedia()
+  const rawSrc = props.src
+  const rawPoster = props.poster ?? ''
+  // Without IndexedDB (tests / unsupported browsers) use the direct URL right
+  // away; otherwise wait for the cache/fetch result to avoid a duplicate request.
+  const hasCache = typeof indexedDB !== 'undefined'
+  resolvedSrc.value = hasCache ? '' : rawSrc
+  resolvedPoster.value = hasCache ? '' : rawPoster
+  if (!rawSrc) return
+  const [nextSrc, nextPoster] = await Promise.all([
+    resolveStaticMediaSource(rawSrc),
+    rawPoster
+      ? resolveStaticMediaSource(rawPoster)
+      : Promise.resolve({ src: '', revoke: () => {} })
+  ])
+  if (seq !== directSeq) {
+    nextSrc.revoke()
+    nextPoster.revoke()
+    return
+  }
+  releaseSrc = nextSrc.revoke
+  releasePoster = nextPoster.revoke
+  resolvedSrc.value = nextSrc.src
+  resolvedPoster.value = nextPoster.src
+}
 
 async function load() {
-  const seq = ++requestSeq
   if (props.src) {
+    requestSeq += 1
     loading.value = false
     failed.value = false
     url.value = ''
+    await loadDirectMedia()
     return
   }
+  directSeq += 1
+  releaseDirectMedia()
+  resolvedSrc.value = ''
+  resolvedPoster.value = ''
+  const seq = ++requestSeq
   const oid = props.oid
   if (!oid) {
     loading.value = false
@@ -68,7 +115,7 @@ async function load() {
 }
 
 watch(
-  [() => props.oid, () => props.src],
+  [() => props.oid, () => props.src, () => props.poster],
   () => {
     void load()
   },
@@ -77,6 +124,8 @@ watch(
 
 onBeforeUnmount(() => {
   requestSeq += 1
+  directSeq += 1
+  releaseDirectMedia()
 })
 </script>
 
@@ -84,8 +133,8 @@ onBeforeUnmount(() => {
   <div class="z-notification-video">
     <ZVideoPlayer
       v-if="props.src"
-      :src="props.src"
-      :poster="props.poster"
+      :src="resolvedSrc"
+      :poster="resolvedPoster || undefined"
       :title="props.title"
       @retry="load"
     />
