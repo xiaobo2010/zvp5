@@ -279,6 +279,17 @@ class OracleAIPromptAuditRepo:
                 await session.commit()
         return bool(result.rowcount)
 
+    async def delete_by_oid(self, oid: str) -> bool:
+        """删除单条留存（仅用于个人 key 请求捕获后的撤销）；返回是否命中一行。"""
+        stmt = delete(ai_prompt_audit_tbl).where(
+            ai_prompt_audit_tbl.c.oid == str(oid)
+        )
+        async with _session_for(self._session) as (session, owns):
+            result = await session.execute(stmt)
+            if owns:
+                await session.commit()
+        return bool(result.rowcount)
+
     async def list_page(
         self,
         *,

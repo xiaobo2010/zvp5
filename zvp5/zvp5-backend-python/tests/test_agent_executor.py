@@ -1967,6 +1967,32 @@ async def test_run_records_the_final_answer_and_tool_calls(monkeypatch, env) -> 
 
 
 @pytest.mark.asyncio
+async def test_personal_key_run_skips_audit_and_prompt_capture(monkeypatch, env) -> None:
+    """个人 key 由管理员自付：调用流水与 prompt 留存都不写。"""
+    audit, _events, _quota, _activities, capture = env
+    monkeypatch.setattr(prompt_audit, "capture", REAL_CAPTURE)
+
+    async def personal_catalog(_user_oid):
+        entry = _entry()
+        entry.update(
+            key="personal:" + entry["oid"],
+            scope="personal",
+            owner_oid=USER,
+        )
+        return [entry]
+
+    monkeypatch.setattr(credentials, "catalog", personal_catalog)
+    upstream = ScriptedUpstream([_completion("ok")])
+    monkeypatch.setattr(providers, "chat_completion", upstream)
+
+    result = await _run(model=MODEL)
+
+    assert result["content"] == "ok"
+    assert audit.rows == []
+    assert capture.rows == []
+
+
+@pytest.mark.asyncio
 async def test_select_model_reads_the_catalog_once_per_run(monkeypatch, env) -> None:
     """目录与「可见模型映射」同源：一次 run 只查一次目录（R4 的性能面）。"""
     _audit, _events, _quota, _activities, _capture = env

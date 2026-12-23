@@ -462,6 +462,14 @@ async def chat_completions(
     model = resolved.qualified
     upstream_model = resolved.model
     candidates = route.candidates
+    # 个人 key 由管理员自付，不计入审计留存：路由确定后撤销入口处的 prompt 捕获。
+    if (
+        audit_oid
+        and candidates
+        and candidates[0].get("scope") == credentials.SCOPE_PERSONAL
+    ):
+        await prompt_audit.discard(audit_oid)
+        audit_oid = None
 
     # 分钟级频控：月额度防止长期滥用，这一层防止「一个用户在一分钟内占满单 worker」。
     # 位置在配额预检之前、角色校验之后——被校验拒绝的请求不计数。

@@ -454,6 +454,10 @@ class AIPromptAuditRepo(Protocol):
         """Return one row **including** ``prompt_text``, or ``None``."""
         ...
 
+    async def delete_by_oid(self, oid: str) -> bool:
+        """Delete one row (used when a personal-key request must not be audited)."""
+        ...
+
     async def count_expired(self, cutoff: datetime) -> int:
         """Rows with ``created_at < cutoff`` (read-only; purge predicate)."""
         ...

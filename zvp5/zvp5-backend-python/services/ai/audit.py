@@ -22,6 +22,9 @@ ENDPOINT_OCR = "/api/ai/ocr"
 ENDPOINT_CHAT = "/api/ai/v1/chat/completions"
 ENDPOINT_AGENT = "/api/ai/agent/run"
 
+#: 个人 key（``scope=personal``）的调用由管理员自付，不计入审计记录。
+PERSONAL_SCOPE = "personal"
+
 # ``ROLES_SNAPSHOT`` 的列宽（V033）。角色快照是**事实**：事后改角色不该改变
 # 「当时凭什么放行」，所以每次调用都冻结一份，而不是事后回查用户表。
 ROLES_SNAPSHOT_MAX = 64
@@ -108,7 +111,8 @@ async def record(
     """``key_scope`` 记的是这次调用花的谁的钱（personal/shared/server）。
 
     它不参与鉴权，只用于事后对账：同一份额度报表里，「平台出资」与「管理员自付」
-    必须能分开统计，否则个人 key 的调用会被误读成平台成本。
+    必须能分开统计，否则个人 key 的调用会被误读成平台成本。``personal`` 调用
+    直接跳过——个人 key 由管理员自付，不写入审计流水。
 
     ``attempt_no`` 从 1 起：一次请求的第几次上游尝试。``request_id`` 把同一次
     请求的所有尝试串成一条链（chat 的多 provider 重试、OCR 的多引擎回退）。
@@ -121,6 +125,8 @@ async def record(
     是我们自己算的前缀哈希（model + tools + 开头 system 段的哈希，见
     ``services.ai.prompt_cache``），**不含**任何用户正文；NULL = 这次没参与缓存路由。
     """
+    if key_scope == PERSONAL_SCOPE:
+        return
     try:
         await backends.get_ai_call_logs_repo().insert(
             user_oid=user_oid,

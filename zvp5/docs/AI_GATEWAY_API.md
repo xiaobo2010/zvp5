@@ -434,9 +434,10 @@ Content-Type: application/json
 
 `units` 是**这次调用扣掉的额度单位**（OCR 页数 / chat 次数），与 `AI_QUOTA.USED` 的增量
 同源；两边都留下才能对账。个人 key（`key_scope='personal'`）由管理员自付，不扣平台额度，
-但**仍然写 `units`**——它记的是「这次调用值多少」，不是「平台付了多少」，后者由
-`key_scope` 区分。扣费失败（`_charge` 的写回异常）只记 WARNING，流水照写：审计回答的是
-「上游给了什么」，不是「额度表成功了吗」。
+也**不写入 `AI_CALL_LOGS` / `AI_PROMPT_AUDIT`**（个人 key 调用不计入审计记录）。其余调用的
+`units` 记的是「这次调用值多少」，不是「平台付了多少」，后者由 `key_scope` 区分。扣费失败
+（`_charge` 的写回异常）只记 WARNING，流水照写：审计回答的是「上游给了什么」，不是「额度表
+成功了吗」。
 
 ### 6.5 `purpose` 取值
 
@@ -509,7 +510,7 @@ run 的两面）与 `AI_PROMPT_AUDIT`（`AI_PROMPT_RETENTION_DAYS`，默认 30 �
 
 | 事项 | 口径 |
 |---|---|
-| 捕获条件 | 调用者 `per` 与 `AI_PROMPT_CAPTURE_ROLES`（默认 `("department",)`）相交；覆盖 `chat` / `markdown-assistant` / `agent` 三种场景（OCR 没有 prompt） |
+| 捕获条件 | 调用者 `per` 与 `AI_PROMPT_CAPTURE_ROLES`（默认 `("department",)`）相交；覆盖 `chat` / `markdown-assistant` / `agent` 三种场景（OCR 没有 prompt）；使用个人 key（`key_scope='personal'`）的请求不捕获 |
 | 捕获内容 | `messages` 中**最后一条** `role=user` 的正文（多轮对话的每一轮请求各留一条，不重复存历史轮次）；run 收尾时回填 `ANSWER_TEXT`（最终 assistant 文本）与 `TOOL_CALLS`（工具调用摘要 JSON 数组，只存 `name/args_summary/result_summary/status`，不存参数原文） |
 | 结果标记 | `REFUSED` / `WARNED`（`NUMBER(1)`，默认 0）：内容安全拒绝与警告都会标在留存行上，不必回查 `AI_CALL_LOGS` 的错误码 |
 | 脱敏 | 18 位身份证（含 `X` 校验位）→ 前 3 位 + `*`×11 + 后 4 位；11 位手机号（`1[3-9]` 开头）→ 前 3 位 + `*`×6 + 后 2 位。正则在服务端，先脱敏后截断 |

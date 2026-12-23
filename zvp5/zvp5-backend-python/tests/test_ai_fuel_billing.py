@@ -346,8 +346,8 @@ async def test_agent_round_without_usage_estimates_in_af(monkeypatch, env) -> No
 
 
 @pytest.mark.asyncio
-async def test_personal_key_is_never_charged(monkeypatch, env) -> None:
-    """个人 key：peek 与 consume 都不发生，流水照记 AF（对账要能看出这次多大）。"""
+async def test_personal_key_is_never_charged_or_audited(monkeypatch, env) -> None:
+    """个人 key：peek 与 consume 都不发生，也不写入调用审计流水。"""
     env.entry["entry"] = _entry("personal")
     env.models.rows = [
         {"model": MODEL, "provider": "lab", "rate": 2.0, "enabled": True}
@@ -361,8 +361,7 @@ async def test_personal_key_is_never_charged(monkeypatch, env) -> None:
 
     assert env.quota.consumed == []
     assert env.quota.reads == []
-    assert env.audit.rows[0]["key_scope"] == "personal"
-    assert env.audit.rows[0]["units"] == 3
+    assert env.audit.rows == []
 
 
 def _scripted(responses: list[dict]):

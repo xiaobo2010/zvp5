@@ -48,11 +48,15 @@ TOOL_CALLS_MAX_CHARS = 8000
 _ID_CARD_RE = re.compile(r"(?<!\d)(\d{17}[0-9Xx])(?!\d)")
 _MOBILE_RE = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
 
+#: 个人 key 的调用不计入审计留存。
+PERSONAL_SCOPE = "personal"
+
 #: 正文读取的角色集合（``per`` 口径）从配置来，这里只是转发，方便测试替换。
 __all__ = [
     "ID_CARD_MASK_RULE",
     "MOBILE_MASK_RULE",
     "capture",
+    "discard",
     "last_user_text",
     "mask_pii",
     "TOOL_CALLS_MAX_CHARS",
@@ -139,6 +143,7 @@ async def capture(
     refused: bool = False,
     warned: bool = False,
     reference: str | None = None,
+    key_scope: str | None = None,
 ) -> str | None:
     """按捕获规则留一份正文，返回新 oid；不需要留 / 留失败回 ``None``。
 
@@ -159,6 +164,8 @@ async def capture(
     尾部：提问在前，被截断时先丢弃参考内容，不会丢失「用户问了什么」。
     """
     try:
+        if key_scope == PERSONAL_SCOPE:
+            return None
         if not should_capture(user):
             return None
         user_oid = str(user.get("id") or "")
@@ -184,6 +191,19 @@ async def capture(
         # 只留异常类名：异常 message 可能带上数据库连接串或 SQL 片段。
         _logger.warning("ai prompt audit capture failed: %s", type(exc).__name__)
         return None
+
+
+async def discard(audit_oid: str | None) -> None:
+    """删除一条刚写入的留存（用于路由确定使用个人 key 时撤销捕获）。
+
+    与 :func:`capture` 同为独立辅助路径：失败只记 warning，不影响主请求。
+    """
+    if not audit_oid:
+        return
+    try:
+        await backends.get_ai_prompt_audit_repo().delete_by_oid(str(audit_oid))
+    except Exception as exc:  # noqa: BLE001 - 留存失败不影响主请求
+        _logger.warning("ai prompt audit discard failed: %s", type(exc).__name__)
 
 
 def tool_calls_payload(items: Any) -> str | None:

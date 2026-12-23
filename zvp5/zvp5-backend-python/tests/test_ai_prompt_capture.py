@@ -56,7 +56,9 @@ def _messages(*items: dict) -> list[dict]:
     return list(items)
 
 
-def _capture(user=SECRETARY, messages=None, purpose="chat", request_id="req-1"):
+def _capture(
+    user=SECRETARY, messages=None, purpose="chat", request_id="req-1", key_scope=None
+):
     return asyncio.run(
         prompt_audit.capture(
             user=user,
@@ -65,6 +67,7 @@ def _capture(user=SECRETARY, messages=None, purpose="chat", request_id="req-1"):
             if messages is not None
             else _messages({"role": "user", "content": "你好"}),
             request_id=request_id,
+            key_scope=key_scope,
         )
     )
 
@@ -98,6 +101,11 @@ def test_capture_is_a_roles_intersection(repo):
     assert _capture(user=both) == "a" * 24
     assert repo.rows[0]["roles_snapshot"] == "admin,department"
     assert _capture(user={"id": USER, "per": ["student", "admin"]}) == "a" * 24
+
+
+def test_personal_key_prompt_is_not_captured(repo):
+    assert _capture(user=ADMIN, key_scope="personal") is None
+    assert repo.rows == []
 
 
 def test_capture_roles_are_configurable(repo, monkeypatch):

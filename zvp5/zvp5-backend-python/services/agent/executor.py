@@ -2182,18 +2182,6 @@ async def run(
     system_prompt = system_prompt_for_roles(roles)
     run_id = request_id or uuid4().hex
 
-    # prompt 受控留存：**一次 run 只留一次**（不在每轮重复）。一次 run 的每一轮
-    # 都是同一段对话的延续，每轮留一份只会把同一段话存 N 遍；而「这次 run 从
-    # 什么问起」这件事，保留入口这一份就够了。独立辅助路径：内部捕获并忽略所有异常。
-    # 参考内容随这条留存一起落库：它不进消息表，但审计要能还原「模型看到了什么」。
-    audit_oid = await prompt_audit.capture(
-        user=user,
-        purpose=PURPOSE_AGENT,
-        messages=messages,
-        request_id=run_id,
-        reference=reference,
-    )
-
     client_messages = _validate_messages(messages)
     scene_prompt = SCENE_PROMPTS.get(str(scene)) if scene else None
     # 服务端 system 段固定在最前（缓存前缀 + 行为护栏）；动态内容只追加在尾部。
@@ -2229,6 +2217,21 @@ async def run(
         snapshot=snapshot,
         purpose=PURPOSE_AGENT,
     )
+
+    # prompt 受控留存：**一次 run 只留一次**（不在每轮重复）。一次 run 的每一轮
+    # 都是同一段对话的延续，每轮留一份只会把同一段话存 N 遍；而「这次 run 从
+    # 什么问起」这件事，保留入口这一份就够了。独立辅助路径：内部捕获并忽略所有异常。
+    # 参考内容随这条留存一起落库：它不进消息表，但审计要能还原「模型看到了什么」。
+    # 个人 key 由管理员自付，不计入审计留存。
+    audit_oid = None
+    if not candidates or candidates[0].get("scope") != credentials.SCOPE_PERSONAL:
+        audit_oid = await prompt_audit.capture(
+            user=user,
+            purpose=PURPOSE_AGENT,
+            messages=messages,
+            request_id=run_id,
+            reference=reference,
+        )
 
     actual_provider: str | None = (
         str(candidates[0].get("name") or "") or None if candidates else None

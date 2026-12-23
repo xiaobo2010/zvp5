@@ -471,7 +471,7 @@ def test_chat_unknown_model_is_404_model_not_found(catalog, upstream, audit_repo
     assert calls == []  # 选错模型不该打上游
 
 
-def test_chat_personal_key_is_not_billed(catalog, upstream, monkeypatch, audit_repo):
+def test_chat_personal_key_is_not_billed_or_audited(catalog, upstream, monkeypatch, audit_repo):
     catalog([_entry("mine", "a" * 24, scope="personal")])
     upstream({"id": "ok", "usage": {"total_tokens": 10}})
 
@@ -488,10 +488,10 @@ def test_chat_personal_key_is_not_billed(catalog, upstream, monkeypatch, audit_r
 
     assert response.status_code == 200
     assert response.json()["id"] == "ok"
-    # 个人 key 是管理员自己付钱：预检与扣减都不该发生。
+    # 个人 key 是管理员自己付钱：预检与扣减都不该发生，也不写入审计流水。
     assert peek.calls == []
     assert consume.calls == []
-    assert [row["key_scope"] for row in audit_repo.rows] == ["personal"]
+    assert audit_repo.rows == []
 
 
 def test_chat_shared_key_is_billed_once(catalog, upstream, monkeypatch, audit_repo):
@@ -656,13 +656,15 @@ def test_chat_does_not_fail_over_on_401(catalog, upstream, monkeypatch, audit_re
 
 
 def test_chat_success_carries_request_id(catalog, upstream, monkeypatch, audit_repo):
-    catalog([_entry("mine", "a" * 24, scope="personal")])
+    catalog([_entry("team", "b" * 24, scope="shared")])
     upstream({"id": "ok", "usage": {"total_tokens": 1}})
 
     async def _resolve(entry):
         return SECRET
 
     monkeypatch.setattr(credentials, "resolve_api_key", _resolve)
+    monkeypatch.setattr(quota, "peek", Recorder((True, 0, 100)))
+    monkeypatch.setattr(quota, "consume", Recorder((True, 1, 100)))
 
     response = _chat()
 

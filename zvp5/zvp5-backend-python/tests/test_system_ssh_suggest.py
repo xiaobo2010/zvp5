@@ -531,7 +531,7 @@ def test_suggest_quota_exhausted_returns_429(env):
 # ---------------------------------------------------------------------------
 
 
-def test_personal_key_is_not_charged(env):
+def test_personal_key_is_not_charged_or_audited(env):
     env.catalog_state["entries"] = [_entry(scope="personal")]
 
     response = _post(env)
@@ -539,7 +539,7 @@ def test_personal_key_is_not_charged(env):
     assert response.status_code == 200
     assert env.peek.calls == []
     assert env.consume.calls == []
-    assert env.audits[0]["key_scope"] == "personal"
+    assert env.audits == []
 
 
 @pytest.mark.parametrize("scope", ["shared", "server"])
