@@ -33,6 +33,29 @@ describe('Pro markdown 链接安全', () => {
   })
 })
 
+describe('Pro markdown LaTeX 公式', () => {
+  it('渲染行内 $...$ 与块级 $$...$$', () => {
+    const inlineHtml = renderMarkdown('质能方程 $E=mc^2$')
+    expect(inlineHtml).toContain('class="katex"')
+    expect(inlineHtml).not.toContain('$E=mc^2$')
+
+    const blockHtml = renderMarkdown('$$\n\\frac{a}{b}\n$$')
+    expect(blockHtml).toContain('markdown-math-block')
+    expect(blockHtml).toContain('katex-display')
+  })
+
+  it('兼容 \\(...\\) 与 \\[...\\] 定界符', () => {
+    expect(renderMarkdown('斜边 \\(c=\\sqrt{a^2+b^2}\\)')).toContain('class="katex"')
+    expect(renderMarkdown('\\[\n\\sum_{i=1}^n i\n\\]')).toContain('katex-display')
+  })
+
+  it('代码里的公式不解析，公式内容不会变成原始标签', () => {
+    expect(renderMarkdown('`$x^2$`')).not.toContain('katex')
+    expect(renderMarkdown('```\n$$x^2$$\n```')).not.toContain('katex')
+    expect(renderMarkdown('$<img src=x onerror=alert(1)>$')).not.toContain('<img')
+  })
+})
+
 describe('Pro markdown 直接视频引用', () => {
   it('白名单宣传片渲染为 video', () => {
     const html = renderMarkdown('![ZVP5 宣传片](/media/zvp5-intro.mp4)')

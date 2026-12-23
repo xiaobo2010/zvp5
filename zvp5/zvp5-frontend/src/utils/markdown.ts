@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import DOMPurify, { type Config } from 'dompurify'
 import { isXuehaiAvailable } from '@/plugins/ua.ts'
+import { createMathEnv, markdownMathPlugin, replaceMathPlaceholders } from './markdownMath.ts'
 
 /**
  * 渲染上限：超过这个长度的文本只渲染前半截。
@@ -15,6 +16,8 @@ const md = new MarkdownIt({
   linkify: true,
   breaks: true
 })
+
+md.use(markdownMathPlugin)
 
 /**
  * 表格对齐。
@@ -115,10 +118,14 @@ function sanitizeForRender(html: string): string {
 
 export function renderMarkdown(src: string | undefined | null): string {
   if (!src || src.trim().length === 0) return ''
-  return sanitizeForRender(md.render(src))
+  const env = createMathEnv()
+  const html = md.render(src, env)
+  return replaceMathPlaceholders(sanitizeForRender(html), env)
 }
 
 export function renderMarkdownInline(src: string | undefined | null): string {
   if (!src || src.trim().length === 0) return ''
-  return sanitizeForRender(md.renderInline(src))
+  const env = createMathEnv()
+  const html = md.renderInline(src, env)
+  return replaceMathPlaceholders(sanitizeForRender(html), env)
 }

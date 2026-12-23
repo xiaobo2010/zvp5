@@ -226,6 +226,17 @@ function onClick(event: MouseEvent) {
   max-width: 100%;
 }
 
+.z-markdown :deep(.markdown-math-block),
+.z-markdown :deep(.katex-display) {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.z-markdown :deep(.markdown-math-block) {
+  margin: 0.5em 0;
+}
+
 /* 截断提示：跟在正文末尾，弱化但看得见。 */
 .z-markdown :deep(.z-markdown__truncated) {
   display: inline-block;

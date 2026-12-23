@@ -62,6 +62,28 @@ describe('markdown 渲染', () => {
     expect(html).not.toContain('<p>')
   })
 
+  it('渲染行内与块级 LaTeX 公式', () => {
+    const inlineHtml = renderMarkdown('质能方程 $E=mc^2$')
+    expect(inlineHtml).toContain('class="katex"')
+    expect(inlineHtml).not.toContain('$E=mc^2$')
+
+    const blockHtml = renderMarkdown('$$\n\\frac{a}{b}\n$$')
+    expect(blockHtml).toContain('katex-display')
+    expect(blockHtml).toContain('markdown-math-block')
+
+    const backslashInline = renderMarkdown('斜边 \\(c=\\sqrt{a^2+b^2}\\)')
+    expect(backslashInline).toContain('class="katex"')
+
+    const backslashBlock = renderMarkdown('\\[\n\\sum_{i=1}^n i\n\\]')
+    expect(backslashBlock).toContain('katex-display')
+  })
+
+  it('代码里的公式不解析，公式内容不会被当成 HTML 注入', () => {
+    expect(renderMarkdown('`$x^2$`')).not.toContain('katex')
+    expect(renderMarkdown('```\n$$x^2$$\n```')).not.toContain('katex')
+    expect(renderMarkdown('$<img src=x onerror=alert(1)>$')).not.toContain('<img')
+  })
+
   it('空输入返回空串', () => {
     expect(renderMarkdown('')).toBe('')
     expect(renderMarkdown('   ')).toBe('')

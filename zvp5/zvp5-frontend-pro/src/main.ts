@@ -4,6 +4,7 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import { installPageTransition } from './composables/pageTransition'
 import router from './router'
+import 'katex/dist/katex.min.css'
 import './styles/base.css'
 
 // 静态托管仅在根站回退时，将旧的 history 深链接改写为当前子应用的 hash 路由。

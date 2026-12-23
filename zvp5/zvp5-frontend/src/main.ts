@@ -12,6 +12,7 @@ import { ElLoading } from 'element-plus/es/components/loading/index.mjs'
 
 import 'element-plus/theme-chalk/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
+import 'katex/dist/katex.min.css'
 import 'virtual:uno.css'
 
 // 义工平台标准样式库（令牌 → 基础 → 组件），由 design:sync 从「前端约定/css」同步而来
