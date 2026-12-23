@@ -59,6 +59,8 @@ const AUDIT_TYPES = new Set([
   'system_op',
   'system_ssh',
   'system_ssh_command',
+  'system_ssh_suggest_refused',
+  'system_ssh_blocked',
   'nginx_ip_ban',
   'ai_governance',
   'ai_ops_extra'
@@ -98,7 +100,36 @@ const auditDetail = computed(() => {
 
   if (type === 'system_ssh_command') {
     const command = typeof doc.command === 'string' ? doc.command : ''
-    return { text: `${operator} $ ${command}`, mono: true }
+    const output = typeof doc.output === 'string' ? doc.output : ''
+    const chunk =
+      typeof doc.output_chunk === 'number' && typeof doc.output_chunks === 'number' && doc.output_chunks > 1
+        ? ` [${doc.output_chunk}/${doc.output_chunks}]`
+        : ''
+    const head = `${operator} $ ${command}${chunk}`
+    return { text: output ? `${head}\n${output}` : head, mono: true }
+  }
+  if (type === 'system_ssh_suggest_refused' || type === 'system_ssh_blocked') {
+    const reason = typeof doc.reason === 'string' ? doc.reason : ''
+    const reasonLabel = reason && te(`log.audit.danger.${reason}`) ? t(`log.audit.danger.${reason}`) : reason
+    const parts: string[] = []
+    if (reasonLabel) parts.push(reasonLabel)
+    parts.push(operator)
+    if (typeof doc.pattern === 'string' && doc.pattern) {
+      parts.push(`${t('log.audit.danger.pattern')}：${doc.pattern}`)
+    }
+    if (typeof doc.strikes === 'number') {
+      parts.push(t('log.audit.danger.strikes', { count: doc.strikes }))
+    }
+    if (doc.blocked === true) {
+      parts.push(t('log.audit.danger.blocked'))
+    }
+    if (typeof doc.intent_head === 'string' && doc.intent_head) {
+      parts.push(`${t('log.audit.danger.intent')}：${doc.intent_head}`)
+    }
+    if (typeof doc.command_head === 'string' && doc.command_head) {
+      parts.push(`${t('log.audit.danger.command')}：${doc.command_head}`)
+    }
+    return { text: parts.join('\n'), mono: false }
   }
   if (type === 'system_dual_auth') {
     const approver = auditName(doc.approver_name)

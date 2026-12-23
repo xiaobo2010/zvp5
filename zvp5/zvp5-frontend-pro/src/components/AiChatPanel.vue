@@ -1,24 +1,19 @@
 <script setup lang="ts">
 import AiChatUnlockDialog from '@/components/AiChatUnlockDialog.vue'
-import AiProposalCardItem from '@/components/AiProposalCardItem.vue'
-import AiProposalConfirmDialog from '@/components/AiProposalConfirmDialog.vue'
 import AdminWriteVerification from '@/components/AdminWriteVerification.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   cancelRun,
-  confirmProposal,
   createConversation,
   deleteConversation,
   fetchActiveRuns,
-  fetchPendingProposals,
   fetchRunDetail,
   getConversation,
   listConversations,
   listMessages,
   listModels,
-  rejectProposal,
   submitRun,
   type AiConversation,
   type AiMessage,
@@ -39,14 +34,6 @@ import {
   resolveProviderModel,
   writeSavedProvider
 } from '@/api/ai-provider'
-import {
-  classifyProposalFailure,
-  markDualAuthCached,
-  normalizeProProposals,
-  proposalMinutesLeft,
-  withUnlockRetry,
-  type ProProposalCard
-} from '@/api/ai-proposals'
 import { ApiError } from '@/api/http'
 import { getAttachmentThumb } from '@/api/attachment'
 import {
@@ -194,17 +181,10 @@ const pendingUser = ref('')
 const pendingUserOid = ref('')
 const activeRun = ref<AiRun | null>(null)
 const runError = ref('')
-const runProposals = ref<ProProposalCard[]>([])
-const pendingProposals = ref<ProProposalCard[]>([])
-const pendingProposalsLoading = ref(false)
-const pendingProposalsError = ref('')
-const pendingProposalsOpen = ref(false)
-const proposalNow = ref(Date.now())
 /** True while checking for an active run after selecting a conversation. */
 const resuming = ref(false)
 
 const unlockDialog = ref<InstanceType<typeof AiChatUnlockDialog>>()
-const proposalConfirmDialog = ref<InstanceType<typeof AiProposalConfirmDialog>>()
 const listRef = ref<HTMLElement>()
 const drawerRef = ref<HTMLElement>()
 const mobileSessionsOpen = ref(false)
@@ -263,7 +243,6 @@ let pollAfterRound = 0
 let pollMessageSeq = 0
 let pollFastTicks = 0
 let pollFailures = 0
-let proposalTickTimer: ReturnType<typeof setInterval> | null = null
 
 /* -------------------------------------------------------------------------- */
 /* Computed                                                                   */
@@ -294,15 +273,6 @@ const providerReResolveNotice = computed(() => {
   if (!resolution || resolution.conflict !== 'compatible' || !resolution.reResolved) return ''
   return `发送时将按裸名「${resolution.bareModel}」使用所选服务商「${selectedProvider.value}」的同名模型（${resolution.targetModelId}）。`
 })
-const activePendingCount = computed(
-  () =>
-    pendingProposals.value.filter((item) => item.state === 'pending').length +
-    runProposals.value.filter(
-      (item) =>
-        item.state === 'pending' &&
-        !pendingProposals.value.some((pending) => pending.oid === item.oid)
-    ).length
-)
 const runActive = computed(() => {
   const run = activeRun.value
   return run !== null && ACTIVE_RUN_STATUSES.has(run.status)
@@ -935,7 +905,6 @@ function resetRunState() {
   runError.value = ''
   lastFailedPrompt.value = ''
   lastFailedClientMsgId.value = ''
-  runProposals.value = []
   clearPendingImages()
   clearMessageThumbs()
 }
@@ -1145,8 +1114,6 @@ async function confirmDeleteSession(conversation: AiConversation) {
     conversations.value = conversations.value.filter((item) => item.oid !== oid)
     if (pendingDeleteOid.value === oid) pendingDeleteOid.value = ''
     if (activeOid.value === oid) clearActiveConversation()
-    // Deleting a conversation invalidates its pending proposals server-side.
-    void loadPendingProposals()
   } catch (reason) {
     deleteError.value = errorText(reason, '删除会话失败，请重试。')
   } finally {
@@ -1206,146 +1173,6 @@ function startPolling(runId: string, oid: string, epoch: number, afterRound = 0)
   schedulePoll(POLL_FAST_MS)
 }
 
-function mergeProposalCards(existing: ProProposalCard[], incomingRaw: unknown[]): ProProposalCard[] {
-  const incoming = normalizeProProposals(incomingRaw)
-  if (!incoming.length) return existing
-  const byOid = new Map(existing.map((card) => [card.oid, card]))
-  const next = [...existing]
-  for (const card of incoming) {
-    const current = byOid.get(card.oid)
-    if (!current) {
-      next.push(card)
-      byOid.set(card.oid, card)
-    } else if (current.state === 'pending') {
-      current.dualAuthCached = card.dualAuthCached
-      current.expiresAt = card.expiresAt || current.expiresAt
-    }
-  }
-  return next
-}
-
-async function loadPendingProposals() {
-  pendingProposalsLoading.value = true
-  pendingProposalsError.value = ''
-  try {
-    const raw = await fetchPendingProposals(20)
-    const cards = normalizeProProposals(raw)
-    const previous = new Map(pendingProposals.value.map((card) => [card.oid, card]))
-    pendingProposals.value = cards.map((card) => {
-      const old = previous.get(card.oid)
-      return old && old.state !== 'pending' ? old : card
-    })
-    if (pendingProposals.value.some((item) => item.state === 'pending')) {
-      pendingProposalsOpen.value = true
-    }
-  } catch (reason) {
-    pendingProposalsError.value = errorText(reason, '待确认提案读取失败，请稍后重试。')
-  } finally {
-    pendingProposalsLoading.value = false
-  }
-}
-
-function updateProposalCard(oid: string, patch: Partial<ProProposalCard>) {
-  for (const list of [runProposals.value, pendingProposals.value]) {
-    const target = list.find((item) => item.oid === oid)
-    if (target) {
-      Object.assign(target, patch)
-    }
-  }
-}
-
-function requestUnlock(): Promise<boolean> {
-  return (unlockDialog.value?.request() ?? Promise.resolve(false)) as Promise<boolean>
-}
-
-async function withProposalUnlock<T>(fn: () => Promise<T>): Promise<T> {
-  return withUnlockRetry(fn, requestUnlock)
-}
-
-function confirmCard(card: ProProposalCard) {
-  if (card.state !== 'pending') return
-  if (proposalMinutesLeft(card.expiresAt, proposalNow.value) === 0) {
-    updateProposalCard(card.oid, {
-      state: 'expired',
-      errorTitle: '提案已过期',
-      errorHint: '写操作提案 10 分钟内有效，请重新发起对话生成新提案。'
-    })
-    return
-  }
-  void proposalConfirmDialog.value?.open(card, async (totpCode) => {
-    updateProposalCard(card.oid, {
-      state: 'confirming',
-      errorCode: undefined,
-      errorTitle: undefined,
-      errorHint: undefined
-    })
-    try {
-      const result = await withProposalUnlock(() => confirmProposal(card.oid, totpCode))
-      updateProposalCard(card.oid, {
-        state: 'confirmed',
-        resultSummary: result.result_summary || '写操作已执行。'
-      })
-      if (card.requiresDualAuth || result.dual_auth_cached) {
-        markDualAuthCached(runProposals.value)
-        markDualAuthCached(pendingProposals.value)
-      }
-    } catch (reason) {
-      const failure = classifyProposalFailure(reason)
-      if (failure.errorCode === 'AI_AGENT_PROPOSAL_CONFLICT') {
-        updateProposalCard(card.oid, {
-          state: 'error',
-          errorCode: failure.errorCode,
-          errorTitle: failure.errorTitle,
-          errorHint: failure.errorHint,
-          requestId: failure.requestId
-        })
-      } else if (failure.state === 'expired') {
-        updateProposalCard(card.oid, {
-          state: 'expired',
-          errorCode: failure.errorCode,
-          errorTitle: failure.errorTitle,
-          errorHint: failure.errorHint,
-          requestId: failure.requestId
-        })
-      } else {
-        updateProposalCard(card.oid, { state: 'pending' })
-      }
-      throw reason
-    }
-  })
-}
-
-async function rejectCard(card: ProProposalCard) {
-  if (card.state !== 'pending') return
-  if (proposalMinutesLeft(card.expiresAt, proposalNow.value) === 0) {
-    updateProposalCard(card.oid, {
-      state: 'expired',
-      errorTitle: '提案已过期',
-      errorHint: '写操作提案 10 分钟内有效，请重新发起对话生成新提案。'
-    })
-    return
-  }
-  updateProposalCard(card.oid, {
-    state: 'rejecting',
-    errorCode: undefined,
-    errorTitle: undefined,
-    errorHint: undefined
-  })
-  try {
-    await withProposalUnlock(() => rejectProposal(card.oid))
-    updateProposalCard(card.oid, { state: 'rejected' })
-  } catch (reason) {
-    const failure = classifyProposalFailure(reason)
-    updateProposalCard(card.oid, {
-      state: failure.state,
-      errorCode: failure.errorCode,
-      errorTitle: failure.errorTitle,
-      errorHint: failure.errorHint,
-      requestId: failure.requestId
-    })
-  }
-}
-
 async function pollTick() {
   const runId = pollRunId
   const oid = pollConversationOid
@@ -1360,7 +1187,6 @@ async function pollTick() {
     pollAfterRound = Math.max(pollAfterRound, detail.run.rounds)
     const added = appendMessages(detail.messages)
     pollMessageSeq = Math.max(pollMessageSeq, lastMessageSeq())
-    runProposals.value = mergeProposalCards(runProposals.value, detail.proposals)
     pollFailures = 0
     noteIncomingMessages(added)
 
@@ -1391,11 +1217,6 @@ function finishRun(detail: AiRunDetail, oid: string, epoch: number) {
   activeRun.value = detail.run
   pendingUser.value = ''
   pendingUserOid.value = ''
-  runProposals.value = mergeProposalCards(runProposals.value, detail.proposals)
-  if (detail.proposals.length > 0) {
-    void loadPendingProposals()
-  }
-
   if (detail.run.status === 'failed' || detail.run.status === 'interrupted') {
     if (detail.run.error_code) {
       const copy = resolveProAiErrorCopy(detail.run.error_code, detail.run.error_message || '', 0)
@@ -1513,7 +1334,6 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
   runError.value = ''
   lastFailedPrompt.value = ''
   lastFailedClientMsgId.value = ''
-  runProposals.value = []
   pendingUser.value = text
   pendingUserOid.value = ''
   if (!retryOptions) input.value = ''
@@ -1706,12 +1526,8 @@ onMounted(() => {
     desktopMediaQuery = window.matchMedia('(min-width: 769px)')
     desktopMediaQuery.addEventListener('change', handleDesktopViewportChange)
   }
-  proposalTickTimer = setInterval(() => {
-    proposalNow.value = Date.now()
-  }, 15_000)
   void loadModels()
   void loadSessions()
-  void loadPendingProposals()
   void loadSystemPromptInjection()
   void resumeActiveRunOnMount()
 })
@@ -1749,10 +1565,6 @@ onUnmounted(() => {
     mobileSessionsOpen.value = false
     unlockBodyScroll()
   }
-  if (proposalTickTimer) {
-    clearInterval(proposalTickTimer)
-    proposalTickTimer = null
-  }
   // Invalidate/settle every in-flight load, submit, and poll before releasing.
   viewEpoch += 1
   historyToken += 1
@@ -1760,7 +1572,6 @@ onUnmounted(() => {
   submitToken += 1
   adoptToken += 1
   unlockDialog.value?.cancel()
-  proposalConfirmDialog.value?.cancel()
   stopPolling()
 })
 </script>
@@ -2066,54 +1877,6 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Pending proposals bar (persistent across reloads) -->
-        <div
-          v-if="pendingProposals.length || pendingProposalsError || pendingProposalsLoading"
-          class="pending-proposals"
-        >
-          <div class="pending-proposals__head">
-            <div class="pending-proposals__title-group">
-              <span class="pending-proposals__title">待确认提案</span>
-              <span class="pending-proposals__count">
-                {{ activePendingCount }} 条待确认
-              </span>
-            </div>
-            <div class="pending-proposals__actions">
-              <button
-                type="button"
-                class="ghost-button ghost-button--small"
-                :aria-expanded="pendingProposalsOpen"
-                @click="pendingProposalsOpen = !pendingProposalsOpen"
-              >
-                {{ pendingProposalsOpen ? '收起' : '展开' }}
-              </button>
-              <button
-                type="button"
-                class="ghost-button ghost-button--small"
-                :disabled="pendingProposalsLoading"
-                @click="loadPendingProposals"
-              >
-                {{ pendingProposalsLoading ? '刷新中…' : '刷新' }}
-              </button>
-            </div>
-          </div>
-
-          <BubbleFeedback v-if="pendingProposalsError" class="glass-feedback--error" role="alert">
-            {{ pendingProposalsError }}
-          </BubbleFeedback>
-
-          <div v-if="pendingProposalsOpen && pendingProposals.length" class="proposal-list">
-            <AiProposalCardItem
-              v-for="card in pendingProposals"
-              :key="`pending-${card.oid}`"
-              :card="card"
-              :now="proposalNow"
-              @confirm="confirmCard"
-              @reject="rejectCard"
-            />
-          </div>
-        </div>
-
         <!-- Model error -->
         <div v-if="modelsError && !modelsLoading" class="error-banner">
           <BubbleFeedback class="glass-feedback--error" role="alert">{{ modelsError }}</BubbleFeedback>
@@ -2298,17 +2061,6 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="runProposals.length" class="run-proposals">
-            <AiProposalCardItem
-              v-for="card in runProposals"
-              :key="`run-${card.oid}`"
-              :card="card"
-              :now="proposalNow"
-              @confirm="confirmCard"
-              @reject="rejectCard"
-            />
-          </div>
-
           <div v-if="isEmpty" class="empty-state">
             <svg width="64" height="64" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
@@ -2489,7 +2241,6 @@ onUnmounted(() => {
     </div>
 
     <AiChatUnlockDialog ref="unlockDialog" />
-    <AiProposalConfirmDialog ref="proposalConfirmDialog" />
     <AdminWriteVerification ref="writeVerification" />
   </div>
 </template>

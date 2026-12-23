@@ -87,6 +87,8 @@ SYSTEM_MAINTENANCE_DISABLE = "system_maintenance_disable"
 SYSTEM_SSH = "system_ssh"
 SYSTEM_SSH_COMMAND = "system_ssh_command"
 SYSTEM_SSH_SUGGEST = "system_ssh_suggest"
+SYSTEM_SSH_SUGGEST_REFUSED = "system_ssh_suggest_refused"
+SYSTEM_SSH_BLOCKED = "system_ssh_blocked"
 NGINX_IP_BAN = "nginx_ip_ban"
 SECURITY_ALERT = "security_alert"
 
@@ -139,6 +141,8 @@ WARNING_TYPES = frozenset({
     AGENT_JAILBREAK_WARNING,
     PLATFORM_MISUSE_REPORT,
     PLATFORM_MISUSE_VIOLATION,
+    SYSTEM_SSH_SUGGEST_REFUSED,
+    SYSTEM_SSH_BLOCKED,
 })
 
 ERROR_TYPES = frozenset({AI_SAFETY_GUARD_ERROR})

@@ -469,6 +469,8 @@ function closeReason(event: CloseEvent): string | null {
   switch (event.code) {
     case 4401:
       return t('server.ssh.wsErrorTicket')
+    case 4403:
+      return t('server.ssh.wsErrorBlocked')
     case 4429:
       return t('server.ssh.wsErrorLimit')
     case 4408:
@@ -644,7 +646,8 @@ const AI_ERROR_KEYS: Record<string, string> = {
   insufficient_quota: 'server.ssh.suggest.error.quota',
   AI_RATE_LIMITED: 'server.ssh.suggest.error.rateLimited',
   AI_TIMEOUT: 'server.ssh.suggest.error.timeout',
-  AI_AGENT_BAD_ARGUMENT: 'server.ssh.suggest.error.badArgument'
+  AI_AGENT_BAD_ARGUMENT: 'server.ssh.suggest.error.badArgument',
+  SSH_SUGGEST_DANGEROUS: 'server.ssh.suggest.error.dangerous'
 }
 
 function suggestErrorText(error: unknown): string {

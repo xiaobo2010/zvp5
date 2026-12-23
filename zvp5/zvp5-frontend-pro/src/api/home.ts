@@ -3,9 +3,12 @@ import type { AdminLog } from './admin-manage'
 import { apiRequest, buildQuery } from './http'
 
 export const LOG_TYPE_LABELS: Record<string, string> = {
+  system_ssh: 'WebSSH 连接',
+  system_ssh_command: 'SSH 命令执行',
+  system_ssh_suggest_refused: 'SSH 危险请求拒答',
+  system_ssh_blocked: 'SSH 终端禁令',
   risk_alert: '风险告警',
   risk_ban: '风险封禁',
-  security_alert: '安全告警',
   platform_misuse_violation: '平台违规告警',
   agent_jailbreak_warning: 'ZVAgent 越狱告警'
 }

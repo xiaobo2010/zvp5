@@ -20,9 +20,7 @@ import {
   ackAgentRisk,
   aiErrorCopy,
   aiErrorSection,
-  confirmProposal,
   extractProviders,
-  fetchPendingProposals,
   fetchRunDetail,
   filterModelsByProvider,
   getAgentRiskAck,
@@ -30,7 +28,6 @@ import {
   modelMatchesProvider,
   readSavedProvider,
   reconcileSavedProvider,
-  rejectProposal,
   resolveModelForProvider,
   resolveProviderModel,
   unlockAgent,
@@ -39,7 +36,6 @@ import {
 import { useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
 import { resolveErrorMessage } from '@/utils/errorMessage'
-import ZSystemAuthDialog from '@/components/system/ZSystemAuthDialog.vue'
 import { getThumb } from '@/api/attachment/read'
 import { listSettings, updateSettings } from '@/api/system/settings'
 import { isReauthCancelled, withReauth } from '@/plugins/reauth'
@@ -57,7 +53,6 @@ import {
 import ZMarkdown from '@/components/markdown/ZMarkdown.vue'
 import type { AiConversation, AiMessage, AiModelItem, AiThinkingLevel } from '@/../types/ai'
 import type { AiConversationCompactResult } from '@/api/ai'
-import ZAiProposalCard from './ZAiProposalCard.vue'
 import ZAiSessionList from './ZAiSessionList.vue'
 import ZAiModelThinkingPicker from './ZAiModelThinkingPicker.vue'
 import { contextPercent } from './conversationSession'
@@ -65,14 +60,10 @@ import {
   agentUnlockMinutesLeft,
   eventStatusTone,
   isAgentUnlocked,
-  markDualAuthCached,
   normalizeEventViews,
-  normalizeProposals,
   setAgentUnlockedUntil,
   toolLabelKey,
-  type AgentEventView,
-  type AgentProposalCard,
-  type AgentProposalState
+  type AgentEventView
 } from './agentSession'
 
 const { t, locale } = useI18n()
@@ -85,8 +76,8 @@ const userStore = useUserStore()
  * 对话模式已下线，本组件只剩智能体一种形态。
  */
 
-/** 提案有效期的刷新间隔：后端按 10 分钟计，30 秒刷一次足够。 */
-const PROPOSAL_TICK_MS = 30_000
+/** 解锁窗口倒计时的刷新间隔：30 秒足够把「剩余 N 分钟」维持到分钟精度。 */
+const UNLOCK_TICK_MS = 30_000
 
 /** 侧栏折叠成抽屉的断点：窄屏放不下固定侧栏。 */
 const SIDEBAR_BREAKPOINT = 1024
@@ -658,23 +649,13 @@ let blockedTimer: ReturnType<typeof setTimeout> | null = null
 /** 本轮出错的提示（提交或中止失败时展示）。 */
 const chatError = ref<{ code: string; title: string; hint: string } | null>(null)
 
-/** 待确认提案：进页面拉一次；刷新页面后仍能看到尚未处理的写操作。 */
-const pendingProposals = ref<AgentProposalCard[]>([])
-const pendingLoading = ref(false)
-const pendingFailed = ref(false)
-const pendingOpen = ref(false)
-
-/** 本次 run 的事件与提案（轮询增量合并而来）。 */
+/** 本次 run 的事件（轮询增量合并而来）。 */
 const expandedEvents = ref<string[]>([])
-const proposalCards = ref<AgentProposalCard[]>([])
 
 /** 回看某次历史运行的工具留痕。 */
 const replays = ref<Record<string, AgentEventView[]>>({})
 const replayLoading = ref<Record<string, boolean>>({})
 const replayFailed = ref<Record<string, boolean>>({})
-
-/** 双人动态码弹窗（复用系统页那一个，运维写操作要另一位管理员放行）。 */
-const authRef = ref<InstanceType<typeof ZSystemAuthDialog>>()
 
 /** 解锁授权窗口：只记录到期时间，到期后由定时器清除状态。 */
 const unlockNow = ref(Date.now())
@@ -684,10 +665,6 @@ const unlockMinutes = computed(() => agentUnlockMinutesLeft(unlockNow.value))
 let unlockTimer: ReturnType<typeof setInterval> | null = null
 
 let cooldownTimer: ReturnType<typeof setInterval> | null = null
-let proposalTimer: ReturnType<typeof setInterval> | null = null
-
-/** 提案倒计时用的「当前时间」：只在有 pending 提案时按 30 秒推进。 */
-const proposalNow = ref(Date.now())
 
 /**
  * 输入框行数：按视口高度给书写空间。
@@ -773,13 +750,6 @@ const pendingReplyText = computed(() => {
  */
 const composerPlaceholder = computed(() =>
   runActive.value ? t('ai.chat.inputPlaceholderRunning') : t('ai.chat.inputPlaceholder')
-)
-
-/** 待确认提案数：会话内的提案 + 顶部待确认入口的提案。 */
-const pendingCount = computed(
-  () =>
-    pendingProposals.value.filter((card) => card.state === 'pending').length +
-    proposalCards.value.filter((card) => card.state === 'pending').length
 )
 
 /** 上下文水位。 */
@@ -1304,288 +1274,6 @@ async function removeSession(oid: string) {
 }
 
 /* ---------------------------------------------------------------------------
-   提案
-   --------------------------------------------------------------------------- */
-
-/**
- * 拉本人待确认的提案。
- *
- * 页面刷新后对话记录没了，但未处理的写操作仍在服务端——通过这个入口找回。
- */
-async function loadPendingProposals() {
-  pendingLoading.value = true
-  pendingFailed.value = false
-  try {
-    const result = await fetchPendingProposals('proposed')
-    pendingProposals.value = normalizeProposals(result?.proposals)
-  } catch {
-    pendingProposals.value = []
-    pendingFailed.value = true
-  } finally {
-    pendingLoading.value = false
-    syncProposalTimer()
-  }
-}
-
-function pendingProposalCount(): number {
-  return pendingCount.value
-}
-
-// 有待确认提案才开定时器：没有提案时页面不应保留无效的 interval。
-function syncProposalTimer() {
-  const active = pendingProposalCount() > 0
-  if (active && !proposalTimer) {
-    proposalNow.value = Date.now()
-    proposalTimer = setInterval(() => {
-      proposalNow.value = Date.now()
-    }, PROPOSAL_TICK_MS)
-  } else if (!active && proposalTimer) {
-    clearInterval(proposalTimer)
-    proposalTimer = null
-  }
-}
-
-function stopProposalTimer() {
-  if (proposalTimer) {
-    clearInterval(proposalTimer)
-    proposalTimer = null
-  }
-}
-
-/** 提案错误的文案：已知错误码沿用全局映射，未知的按状态码给明确说法。 */
-function proposalErrorCopy(code: string | null, status: number | null) {
-  if (code === SAFETY_REJECTED) {
-    return { title: t('ai.chat.safetyRejected'), hint: '' }
-  }
-  if (code === 'AI_AGENT_TOTP_REQUIRED') {
-    return {
-      title: t('ai.agent.proposalErrors.totpRequired'),
-      hint: t('ai.agent.proposalErrors.totpRequiredHint')
-    }
-  }
-  if (aiErrorSection(code) !== 'UNKNOWN') {
-    return aiErrorCopy(code, t)
-  }
-  switch (status) {
-    case 403:
-      return {
-        title: t('ai.agent.proposalErrors.forbidden'),
-        hint: t('ai.agent.proposalErrors.forbiddenHint')
-      }
-    case 409:
-      return {
-        title: t('ai.agent.proposalErrors.conflict'),
-        hint: t('ai.agent.proposalErrors.conflictHint')
-      }
-    case 410:
-      return {
-        title: t('ai.agent.proposalErrors.expired'),
-        hint: t('ai.agent.proposalErrors.expiredHint')
-      }
-    case 422:
-      return {
-        title: t('ai.agent.proposalErrors.totpRequired'),
-        hint: t('ai.agent.proposalErrors.totpRequiredHint')
-      }
-    default:
-      return {
-        title: t('ai.agent.proposalErrors.generic'),
-        hint: t('ai.agent.proposalErrors.genericHint')
-      }
-  }
-}
-
-function applyProposalError(card: AgentProposalCard, error: unknown) {
-  const aiError = error instanceof AiRequestError ? error : null
-  const code = aiError?.code ?? null
-  const copy = proposalErrorCopy(code, aiError?.status ?? null)
-  card.errorCode = code ?? ''
-  card.errorTitle = copy.title
-  card.errorHint = copy.hint
-  card.requestId = aiError?.requestId ?? null
-}
-
-/** 提案失败的终态：过期单独落一个，其余算处理失败。 */
-function proposalErrorState(error: unknown): AgentProposalState {
-  const aiError = error instanceof AiRequestError ? error : null
-  const code = aiError?.code ?? null
-  const status = aiError?.status ?? null
-  if (code === 'AI_AGENT_PROPOSAL_EXPIRED' || status === 410) {
-    return 'expired'
-  }
-  return 'error'
-}
-
-/** 动态码类的失败可以原样重试：留在待确认态，让用户换个码再来一次。 */
-function isAuthFailure(error: unknown): boolean {
-  const aiError = error instanceof AiRequestError ? error : null
-  const code = aiError?.code ?? null
-  const status = aiError?.status ?? null
-  return code === 'AI_AGENT_TOTP_REQUIRED' || status === 403 || status === 422
-}
-
-/**
- * 仍需二次验证（422 AI_AGENT_TOTP_REQUIRED）。
- *
- * 30 分钟授权窗口刚好过期时会出现：这不是失败，只是要再要一次码。
- */
-function isTotpRequired(error: unknown): boolean {
-  const aiError = error instanceof AiRequestError ? error : null
-  return aiError?.code === 'AI_AGENT_TOTP_REQUIRED'
-}
-
-/** 打开动态码弹窗；用户取消返回 null。 */
-async function requestTotp(card: AgentProposalCard): Promise<string | null> {
-  let dialog = authRef.value
-  if (!dialog) {
-    await nextTick()
-    dialog = authRef.value
-  }
-  if (!dialog) {
-    ElMessage.error(t('ai.agent.dualAuth.unavailable'))
-    return null
-  }
-  const code = await dialog.open(
-    t('ai.agent.dualAuth.scene', { tool: t(toolLabelKey(card.toolName)) })
-  )
-  if (!code) {
-    ElMessage.warning(t('ai.agent.dualAuth.cancelled'))
-  }
-  return code
-}
-
-/** 确认最多试三次：错的码不该把人锁在弹层里。 */
-const MAX_CONFIRM_ATTEMPTS = 3
-
-/**
- * 确认一条提案。
- *
- * 运维写操作（文件 / 数据库 / SSH）要另一位管理员放行：第一次弹动态码框，拿到码再
- * 带码确认。授权在 30 分钟窗口内有效——命中缓存（dual_auth_cached）时直接确认、不再
- * 弹框；窗口刚好过期时服务端回 422 AI_AGENT_TOTP_REQUIRED，这时重新弹码，不当失败。
- *
- * 动态码弹层提交后只有父级回调（succeed/fail）才会退出 loading，所以这里的每个出口
- * 都必须处理：成功 → succeed；鉴权失败 → fail（换码重试）；非鉴权失败（如 500）
- * → fail + 卡片错误态；重试次数耗尽 → 最后一次 fail 之后关闭弹层。finally 补充一次保障，
- * 保证任何异常/提前 return 都不会把弹层留在转圈状态。
- */
-async function confirmCard(card: AgentProposalCard) {
-  if (card.state !== 'pending') {
-    return
-  }
-  let needCode = card.requiresDualAuth && !card.dualAuthCached
-  /** 本轮是否实际向弹层请求过验证码：只有取过码才需要关闭它（未取码时它本来就关闭）。 */
-  let codeTaken = false
-  try {
-    for (let attempt = 0; attempt < MAX_CONFIRM_ATTEMPTS; attempt += 1) {
-      let totpCode: string | undefined
-      if (needCode) {
-        // 弹层开着时按钮禁用，避免重复打开同一个弹层。
-        card.state = 'confirming'
-        const code = await requestTotp(card)
-        if (!code) {
-          // 用户取消 / 弹层超时处理：都不算失败，卡片退回待确认
-          card.state = 'pending'
-          return
-        }
-        codeTaken = true
-        totpCode = code
-      }
-      card.state = 'confirming'
-      try {
-        const result = await withUnlockRetry(() =>
-          totpCode === undefined
-            ? confirmProposal(card.oid)
-            : confirmProposal(card.oid, totpCode)
-        )
-        authRef.value?.succeed()
-        card.state = 'confirmed'
-        card.resultSummary = typeof result?.result_summary === 'string' ? result.result_summary : ''
-        if (card.requiresDualAuth) {
-          // 这一次授权已生效：同列表里其余待确认的运维写卡片在窗口内都免码。
-          applyDualAuthCache()
-        }
-        ElMessage.success(t('ai.agent.proposal.confirmedNotice'))
-        return
-      } catch (error) {
-        if (error === UNLOCK_CANCELLED) {
-          // 取消解锁：卡片退回待确认，不是失败。
-          // 动态码已被取走、弹层还开着（submit 后不自动关闭），这里一并关闭。
-          if (totpCode !== undefined) {
-            authRef.value?.succeed()
-          }
-          card.state = 'pending'
-          return
-        }
-        if (isTotpRequired(error)) {
-          // 授权窗口刚好过期：重新弹码要一次，别把它显示成失败。
-          needCode = true
-          card.state = 'pending'
-          card.errorCode = ''
-          card.errorTitle = ''
-          card.errorHint = ''
-          continue
-        }
-        applyProposalError(card, error)
-        if (totpCode !== undefined) {
-          const message = `${card.errorTitle}：${card.errorHint}`
-          // 取过码就必须回调：鉴权失败留在待确认让用户换码，其它错误进入卡片终态。
-          authRef.value?.fail(message)
-          if (isAuthFailure(error)) {
-            ElMessage.error(message)
-            card.state = 'pending'
-            continue
-          }
-        }
-        card.state = proposalErrorState(error)
-        return
-      } finally {
-        syncProposalTimer()
-        void nextTick(scrollToBottom)
-      }
-    }
-    // 三次机会用完：仍有可重试余地（卡片回到待确认），弹层由下面的 finally 关闭
-    card.state = 'pending'
-  } finally {
-    // 取过码就完成了这一轮：弹层不能再留在打开/loading 状态
-    if (codeTaken) {
-      authRef.value?.cancel()
-    }
-  }
-}
-
-/**
- * 首次双人授权成功后，把当前列表里其余待确认的运维写卡片标记为免码。
- *
- * 覆盖会话内的提案卡与顶部待确认入口两处。
- */
-function applyDualAuthCache() {
-  markDualAuthCached(proposalCards.value)
-  markDualAuthCached(pendingProposals.value)
-}
-
-async function rejectCard(card: AgentProposalCard) {
-  if (card.state !== 'pending') {
-    return
-  }
-  card.state = 'rejecting'
-  try {
-    await withUnlockRetry(() => rejectProposal(card.oid))
-    card.state = 'rejected'
-    ElMessage.success(t('ai.agent.proposal.rejectedNotice'))
-  } catch (error) {
-    if (error === UNLOCK_CANCELLED) {
-      card.state = 'pending'
-      return
-    }
-    applyProposalError(card, error)
-    card.state = proposalErrorState(error)
-  } finally {
-    syncProposalTimer()
-  }
-}
-
-/* ---------------------------------------------------------------------------
    消息区
    --------------------------------------------------------------------------- */
 
@@ -1722,7 +1410,7 @@ function syncUnlockTimer() {
       if (!isAgentUnlocked(unlockNow.value)) {
         stopUnlockTimer()
       }
-    }, PROPOSAL_TICK_MS)
+    }, UNLOCK_TICK_MS)
   } else if (!active && unlockTimer) {
     stopUnlockTimer()
   }
@@ -2053,29 +1741,6 @@ watch(thinkingChoice, (value) => {
   void saveThinking(value)
 })
 
-// run 的提案增量合并：已处理过的卡片状态不能被轮询结果清除。
-watch(
-  () => store.runProposals,
-  (list) => {
-    const known = new Map(proposalCards.value.map((card) => [card.oid, card]))
-    const next: AgentProposalCard[] = []
-    for (const raw of list) {
-      const existing = known.get(raw.oid)
-      if (existing) {
-        next.push(existing)
-        continue
-      }
-      const created = normalizeProposals([raw])[0]
-      if (created) {
-        next.push(created)
-      }
-    }
-    proposalCards.value = next
-    syncProposalTimer()
-  },
-  { immediate: true }
-)
-
 // 消息变化时补一次滚动到底：markdown 渲染完成后会再由高度监听补充处理一次。
 watch(
   () => {
@@ -2098,8 +1763,6 @@ onMounted(async () => {
   // 解锁窗口可能还在（同一次访问里切过页面）：先让倒计时接上。
   syncUnlockTimer()
   observeContent()
-  // 刷新页面后没处理的写操作还在服务端：进页面先找回来。
-  void loadPendingProposals()
   // 会话列表与活跃 run 互不依赖：并行拉，首屏少等一个来回。
   const [, runs] = await Promise.all([store.loadConversations(), store.loadActiveRuns()])
   if (unmounted) {
@@ -2133,7 +1796,6 @@ onMounted(async () => {
 onUnmounted(() => {
   unmounted = true
   stopCooldown()
-  stopProposalTimer()
   stopUnlockTimer()
   if (blockedTimer) {
     clearTimeout(blockedTimer)
@@ -2496,54 +2158,6 @@ onUnmounted(() => {
       </ElCard>
 
       <ElCard shadow="never" class="ai-chat__conversation">
-        <!-- 待确认提案入口：刷新页面后仍未处理的提案仍会显示 -->
-        <div class="yg-card yg-card--narrow ai-agent__pending">
-          <div class="yg-card__header ai-agent__pending-head">
-            <div class="ai-agent__pending-title-group">
-              <span class="yg-card__title ai-agent__pending-title">{{
-                t('ai.agent.pending.title')
-              }}</span>
-              <span v-if="pendingLoading" class="ai-agent__hint">{{
-                t('ai.agent.run.replayLoading')
-              }}</span>
-              <span v-else-if="pendingFailed" class="ai-agent__hint">{{
-                t('ai.agent.pending.loadFailed')
-              }}</span>
-              <span v-else-if="pendingCount > 0" class="ai-agent__pending-count">{{
-                t('ai.agent.pending.count', { count: pendingCount })
-              }}</span>
-              <span v-else class="ai-agent__hint">{{ t('ai.agent.pending.empty') }}</span>
-            </div>
-            <div class="yg-card__extra ai-agent__pending-actions">
-              <ElButton text size="small" @click="loadPendingProposals">{{
-                t('ai.agent.pending.refresh')
-              }}</ElButton>
-              <ElButton text size="small" @click="pendingOpen = !pendingOpen">{{
-                pendingOpen ? t('ai.agent.pending.collapse') : t('ai.agent.pending.entry')
-              }}</ElButton>
-            </div>
-          </div>
-          <div v-if="pendingOpen" class="yg-card__body ai-agent__pending-body">
-            <p v-if="pendingLoading" class="ai-agent__hint">
-              {{ t('ai.agent.run.replayLoading') }}
-            </p>
-            <p v-else-if="pendingFailed" class="ai-agent__hint">
-              {{ t('ai.agent.pending.loadFailed') }}
-            </p>
-            <p v-else-if="pendingProposals.length === 0" class="ai-agent__hint">
-              {{ t('ai.agent.pending.empty') }}
-            </p>
-            <ZAiProposalCard
-              v-for="card in pendingProposals"
-              :key="card.oid"
-              :card="card"
-              :now="proposalNow"
-              @confirm="confirmCard(card)"
-              @reject="rejectCard(card)"
-            />
-          </div>
-        </div>
-
         <div class="ai-chat__list-wrap">
           <div
             ref="listRef"
@@ -2851,16 +2465,6 @@ onUnmounted(() => {
                 </ul>
               </div>
 
-              <!-- 写操作提案卡（确认才执行） -->
-              <ZAiProposalCard
-                v-for="card in proposalCards"
-                :key="card.oid"
-                :card="card"
-                :now="proposalNow"
-                @confirm="confirmCard(card)"
-                @reject="rejectCard(card)"
-              />
-
               <div class="ai-agent__meta">
                 <span>
                   {{ t('ai.agent.run.requestedProvider') }}：{{
@@ -3042,8 +2646,6 @@ onUnmounted(() => {
       </template>
     </ElDialog>
 
-    <!-- 双人动态码：运维写操作确认时弹出（复用系统页同一个组件） -->
-    <ZSystemAuthDialog ref="authRef" />
   </div>
 </template>
 

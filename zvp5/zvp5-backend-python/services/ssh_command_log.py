@@ -30,9 +30,18 @@
 
 from __future__ import annotations
 
+import re
+
 MAX_COMMAND_CHARS = 512
+MAX_COMMAND_OUTPUT_CHARS = 16000
 TRUNCATED_MARK = "…(truncated)"
 INTERRUPT_MARK = "^C"
+
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-_]"
+)
 # 未闭合转义序列的容忍长度。正常的 CSI/OSC 都在几十字节内结束；一直不结束
 # 只能是异常客户端，不能让它无限缓冲后续输入（否则会形成审计盲区）。
 MAX_ESCAPE_CHARS = 64
@@ -179,4 +188,73 @@ class CommandLineBuffer:
             lines.append(text)
 
 
-__all__ = ["CommandLineBuffer", "MAX_COMMAND_CHARS", "TRUNCATED_MARK"]
+def strip_ansi(text: str) -> str:
+    """去掉终端颜色/光标控制序列，保留可见回显正文。"""
+    if not text:
+        return ""
+    cleaned = _ANSI_RE.sub("", text)
+    return cleaned.replace("\r\n", "\n").replace("\r", "")
+
+
+class SessionTranscript:
+    """把「当前命令」与其后的终端回显配对，供命令审计落库。
+
+    输入泵在命令结束（回车 / Ctrl-C）时登记命令；输出泵把之后到达的每个分片
+    追加到当前命令。下一条命令到来或会话结束时，上一条命令连同回显一起封口。
+    输出总量上限 :data:`MAX_COMMAND_OUTPUT_CHARS`，超出部分只置截断标记——
+    否则一次 ``cat`` 大文件就会把审计库灌满。
+    """
+
+    def __init__(self, limit: int = MAX_COMMAND_OUTPUT_CHARS) -> None:
+        self._limit = limit
+        self._command: str | None = None
+        self._output: list[str] = []
+        self._output_chars = 0
+        self._truncated = False
+
+    def start_command(self, command: str) -> tuple[str, str, bool] | None:
+        """登记新命令并返回上一条已封口的 ``(command, output, truncated)``。"""
+        completed = self.finish()
+        self._command = command
+        self._output = []
+        self._output_chars = 0
+        self._truncated = False
+        return completed
+
+    def append_output(self, chunk: str) -> None:
+        """把输出分片追加到当前命令；没有命令在执行时丢弃（提示符/横幅）。"""
+        if self._command is None or not chunk:
+            return
+        remaining = self._limit - self._output_chars
+        if remaining <= 0:
+            self._truncated = True
+            return
+        piece = chunk[:remaining]
+        if len(chunk) > remaining:
+            self._truncated = True
+        self._output.append(piece)
+        self._output_chars += len(piece)
+
+    def finish(self) -> tuple[str, str, bool] | None:
+        """封口当前命令，返回 ``(command, output, truncated)``；无命令返回 None。"""
+        if self._command is None:
+            return None
+        output = strip_ansi("".join(self._output))
+        if self._truncated:
+            output = f"{output}\n{TRUNCATED_MARK}" if output else TRUNCATED_MARK
+        completed = (self._command, output, self._truncated)
+        self._command = None
+        self._output = []
+        self._output_chars = 0
+        self._truncated = False
+        return completed
+
+
+__all__ = [
+    "CommandLineBuffer",
+    "MAX_COMMAND_CHARS",
+    "MAX_COMMAND_OUTPUT_CHARS",
+    "SessionTranscript",
+    "TRUNCATED_MARK",
+    "strip_ansi",
+]

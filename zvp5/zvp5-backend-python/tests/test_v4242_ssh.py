@@ -30,34 +30,46 @@ WS_PATH = "/api/system/ssh/ws"
 
 
 class FakeReader:
-    """``process.stdout`` 替身：先输出预置分片，之后阻塞到 close 才返回 EOF。"""
+    """``process.stdout`` 替身：先输出预置分片，之后阻塞到 close/push 才返回。"""
 
     def __init__(self, chunks=(), eof: bool = False) -> None:
         self._chunks = list(chunks)
+        self._pushed: list[bytes] = []
         self._eof = eof
-        self._closed = asyncio.Event()
+        self._wake = asyncio.Event()
         self.read_sizes: list[int] = []
+
+    def push(self, chunk: bytes) -> None:
+        self._pushed.append(chunk)
+        self._wake.set()
 
     async def read(self, n: int) -> bytes:
         self.read_sizes.append(n)
-        if self._chunks:
-            return self._chunks.pop(0)
-        if self._eof:
-            return b""
-        await self._closed.wait()
-        return b""
+        while True:
+            if self._chunks:
+                return self._chunks.pop(0)
+            if self._pushed:
+                return self._pushed.pop(0)
+            if self._eof:
+                return b""
+            await self._wake.wait()
+            self._wake.clear()
 
     def open_eof(self) -> None:
-        self._closed.set()
+        self._eof = True
+        self._wake.set()
 
 
 class FakeWriter:
     def __init__(self) -> None:
         self.written: list[bytes] = []
         self.drains = 0
+        self.on_write = None
 
     def write(self, data: bytes) -> None:
         self.written.append(data)
+        if self.on_write is not None:
+            self.on_write(data)
 
     async def drain(self) -> None:
         self.drains += 1
@@ -132,6 +144,11 @@ def env(monkeypatch):
         return list(user.get("roles") or [])
 
     monkeypatch.setattr(system_ssh_router, "get_user_permissions", permissions)
+
+    async def not_blocked(user_oid, **kwargs):
+        return False
+
+    monkeypatch.setattr(system_ssh_router.ssh_danger, "is_blocked", not_blocked)
 
     async def approve(operator, code, *, action):
         approve.calls.append((operator, code, action))
@@ -438,10 +455,19 @@ def test_executed_commands_are_audited_as_their_own_log_type(env):
         assert entry["level"] == "info"
         # ``user`` 保持 oid：日志列表靠 users 连接出显示名。
         assert entry["user"] == OPERATOR
-    assert payloads[0] == {
-        "command": "echo hi",
-        "operator": OPERATOR,
-        "operator_name": "运维管理员",
+    assert payloads[0]["command"] == "echo hi"
+    assert payloads[0]["operator"] == OPERATOR
+    assert payloads[0]["operator_name"] == "运维管理员"
+    assert payloads[0]["output"] == ""
+    assert payloads[0]["output_truncated"] is False
+    assert payloads[0]["session_id"]
+    assert set(payloads[0]) == {
+        "command",
+        "operator",
+        "operator_name",
+        "output",
+        "output_truncated",
+        "session_id",
     }
 
 
@@ -455,6 +481,42 @@ def test_unfinished_line_is_not_audited_as_a_command(env):
         assert ws.receive_json() == {"type": "pong"}
 
     assert env.commands == []
+
+
+def test_command_output_is_kept_in_the_command_audit(env):
+    """每条命令的回显与该命令同条留档，且不会被拆成多条碎片。"""
+    connection = env.install_ssh()
+    connection.process.stdin.on_write = lambda _data: connection.process.stdout.push(
+        b"hello from remote\r\n"
+    )
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "echo hi\r"})
+        ws.send_json({"type": "ping"})
+        while True:
+            frame = ws.receive_json()
+            if frame == {"type": "pong"}:
+                break
+
+    payload = json.loads(env.commands[0]["data"])
+    assert payload["command"] == "echo hi"
+    assert payload["output"] == "hello from remote\n"
+    assert payload["output_truncated"] is False
+
+
+def test_long_command_output_is_chunked_into_valid_json_rows(env):
+    """超长回显拆成多条自身合法的 JSON 日志，不触碰单行 2000 字节列宽。"""
+    long_output = "x" * 5000
+    payloads = system_ssh_router._command_log_payloads(
+        "cat big.log", OPERATOR, "运维管理员", long_output, False, "sess1"
+    )
+    assert len(payloads) > 1
+    assert "".join(item["output"] for item in payloads) == long_output
+    for index, item in enumerate(payloads, start=1):
+        raw = json.dumps(item, ensure_ascii=False).encode("utf-8")
+        assert len(raw) <= system_ssh_router.LOG_DATA_MAX_BYTES
+        assert item["output_chunk"] == index
+        assert item["output_chunks"] == len(payloads)
 
 
 def test_command_audit_failure_never_breaks_the_terminal(env, monkeypatch):
@@ -474,4 +536,30 @@ def test_command_audit_failure_never_breaks_the_terminal(env, monkeypatch):
         ws.send_json({"type": "input", "data": "ls\r"})
         ws.send_json({"type": "ping"})
         assert ws.receive_json() == {"type": "pong"}
+
+
+def test_blocked_admin_cannot_open_ssh_terminal(env, monkeypatch):
+    """24 小时内三次危险请求的禁令对管理员同样生效（会话与 WS 两道入口都挡）。"""
+    async def blocked(_user_oid, **kwargs):
+        return True
+
+    monkeypatch.setattr(system_ssh_router.ssh_danger, "is_blocked", blocked)
+
+    response = env.client.post(
+        "/api/system/ssh/session", json={"totp_code": "123456"}
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "SSH_BLOCKED_DANGER_LIMIT"
+    assert env.approve.calls == []
+
+    ticket = _ticket()
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with env.client.websocket_connect(f"{WS_PATH}?ticket={ticket}") as ws:
+            assert ws.receive_json()["type"] == "error"
+            ws.receive_json()
+
+    assert excinfo.value.code == ssh_bridge.WS_CLOSE_BLOCKED == 4403
+    blocked_logs = [item for item in env.commands if item["type"] == "system_ssh_blocked"]
+    assert len(blocked_logs) == 2
+    assert all(item["level"] == "warning" for item in blocked_logs)
 

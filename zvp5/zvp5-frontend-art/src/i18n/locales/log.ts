@@ -66,6 +66,8 @@ export const zhCN = {
     system_ssh: 'Web SSH',
     system_ssh_command: 'SSH 指令',
     system_ssh_suggest: 'SSH 指令建议',
+    system_ssh_suggest_refused: 'SSH 危险请求拒答',
+    system_ssh_blocked: 'SSH 终端禁令',
     system_file: '文件操作',
     system_db_read: '数据库查询',
     system_db_query: '数据库查询',

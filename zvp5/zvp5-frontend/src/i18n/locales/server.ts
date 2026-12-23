@@ -420,6 +420,7 @@ export const zhCN = {
     targetRequired: '请先选择连接目标',
     authScene: '开启 Web SSH 终端会话（{target}）',
     wsErrorTicket: '票据无效或已过期，请重新授权',
+    wsErrorBlocked: '24 小时内累计 3 次危险 SSH 请求，SSH 终端已被禁用',
     wsErrorLimit: '并发会话数已达上限，请稍后再试',
     wsErrorIdle: '空闲超时，终端已断开',
     wsErrorFailure: '终端连接失败，请检查目标服务器的 sshd 状态',
@@ -488,6 +489,7 @@ export const zhCN = {
         rateLimited: '请求过于频繁，请稍后重试',
         timeout: 'AI 生成超时，请重试',
         badArgument: '请求参数不合法，请检查意图与上下文',
+        dangerous: '该操作可能中断线上服务或读取危险凭证，已拒绝生成并记录警告；24 小时内累计 3 次将禁止该账号使用 SSH 终端（管理员同样适用）',
         unknown: 'AI 生成失败，请稍后重试'
       }
     }

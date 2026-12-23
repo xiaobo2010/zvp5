@@ -8,23 +8,20 @@ import {
   ackAgentRisk,
   cancelRun,
   compactConversation,
-  confirmProposal,
   createConversation,
   deleteConversation,
   fetchActiveRuns,
-  fetchPendingProposals,
   fetchRunDetail,
   getAgentRiskAck,
   getConversation,
   listConversations,
   listMessages,
   listModels,
-  rejectProposal,
   streamRunEvents,
   submitRun,
   updateConversation
 } from '@/api/ai'
-import type { AiAgentProposal, AiConversation, AiRun } from '@/../types/ai'
+import type { AiConversation, AiRun } from '@/../types/ai'
 import type { AiRunEventStreamResult } from '@/api/ai'
 import { AiRequestError } from '@/api/ai'
 
@@ -80,9 +77,6 @@ vi.mock('@/api/ai', async (importOriginal) => {
   return {
     ...actual,
     listModels: vi.fn(),
-    fetchPendingProposals: vi.fn(),
-    confirmProposal: vi.fn(),
-    rejectProposal: vi.fn(),
     fetchRunDetail: vi.fn(),
     getAgentRiskAck: vi.fn(),
     ackAgentRisk: vi.fn(),
@@ -103,19 +97,11 @@ vi.mock('@/api/ai', async (importOriginal) => {
 const {
   elMessageSuccessSpy,
   elMessageErrorSpy,
-  elMessageWarningSpy,
-  authOpenSpy,
-  authSucceedSpy,
-  authFailSpy,
-  authCancelSpy
+  elMessageWarningSpy
 } = vi.hoisted(() => ({
   elMessageSuccessSpy: vi.fn(),
   elMessageErrorSpy: vi.fn(),
-  elMessageWarningSpy: vi.fn(),
-  authOpenSpy: vi.fn(),
-  authSucceedSpy: vi.fn(),
-  authFailSpy: vi.fn(),
-  authCancelSpy: vi.fn()
+  elMessageWarningSpy: vi.fn()
 }))
 
 /**
@@ -130,26 +116,6 @@ vi.mock('@vueuse/core', async (importOriginal) => {
   return {
     ...actual,
     useWindowSize: () => ({ width: ref(viewport.width), height: ref(viewport.height) })
-  }
-})
-
-// 动态码弹窗复用系统页那一个（它内部用 ElDialog，本文件的 element-plus 桩里没有），
-// 这里换成可控的桩：open 返回动态码，succeed/fail/cancel 记录调用。
-vi.mock('@/components/system/ZSystemAuthDialog.vue', async () => {
-  const { h } = await import('vue')
-  return {
-    default: {
-      name: 'ZSystemAuthDialogStub',
-      setup(_props: unknown, { expose }: { expose: (api: Record<string, unknown>) => void }) {
-        expose({
-          open: authOpenSpy,
-          succeed: authSucceedSpy,
-          fail: authFailSpy,
-          cancel: authCancelSpy
-        })
-        return () => h('div', { class: 'auth-dialog-stub' })
-      }
-    }
   }
 })
 
@@ -414,30 +380,6 @@ function run(overrides: Partial<AiRun> = {}): AiRun {
   }
 }
 
-/** 提案结构：新契约多了 preview / requires_dual_auth / dual_auth_cached。 */
-function proposal(overrides: Partial<AiAgentProposal> = {}): AiAgentProposal {
-  return {
-    oid: 'a'.repeat(32),
-    tool_name: 'update_member_duration',
-    args_summary: '{"duration":6}',
-    preview: null,
-    requires_dual_auth: false,
-    dual_auth_cached: false,
-    expires_at: serverTime(10 * 60_000),
-    ...overrides
-  }
-}
-
-/** 后端 expires_at 的形态：本地时间、空格分隔、不带时区。 */
-function serverTime(offsetMs: number): string {
-  const at = new Date(Date.now() + offsetMs)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return (
-    `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ` +
-    `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
-  )
-}
-
 /** 账号 u1 的风险确认标识（按账号隔离）。 */
 const RISK_KEY = 'zvms.agent.riskAck.u1'
 
@@ -483,9 +425,6 @@ beforeEach(() => {
   // 专属流式用例会在挂载前自己改回 '1'。
   localStorage.setItem('zvms.ai.streaming.u1', '0')
   vi.mocked(listModels).mockReset()
-  vi.mocked(fetchPendingProposals).mockReset()
-  vi.mocked(confirmProposal).mockReset()
-  vi.mocked(rejectProposal).mockReset()
   vi.mocked(fetchRunDetail).mockReset()
   vi.mocked(getAgentRiskAck).mockReset()
   vi.mocked(ackAgentRisk).mockReset()
@@ -542,10 +481,6 @@ beforeEach(() => {
   systemSettingsMocks.withReauth.mockImplementation(
     async (_reason: string, action: (token: string) => Promise<unknown>) => action('proof-token')
   )
-  authOpenSpy.mockReset()
-  authSucceedSpy.mockReset()
-  authFailSpy.mockReset()
-  authCancelSpy.mockReset()
   elMessageSuccessSpy.mockReset()
   elMessageErrorSpy.mockReset()
   elMessageWarningSpy.mockReset()
@@ -586,7 +521,6 @@ beforeEach(() => {
   })
   vi.mocked(listMessages).mockResolvedValue({ messages: [], has_more: false, total: 0 })
   vi.mocked(fetchActiveRuns).mockResolvedValue([])
-  vi.mocked(fetchPendingProposals).mockResolvedValue({ proposals: [] })
   // 风险确认默认「服务端未确认」：本地缓存命中的用例不会发请求，
   // 清了缓存的用例则按未确认弹框——需要服务端已确认的用例自行覆盖。
   vi.mocked(getAgentRiskAck).mockResolvedValue({ acked: false, acked_at: null })
@@ -1109,7 +1043,7 @@ describe('智能体模式', () => {
     wrapper.unmount()
   })
 
-  it('工具留痕与提案卡按原来的观感渲染', async () => {
+  it('工具留痕按原来的观感渲染', async () => {
     vi.mocked(fetchRunDetail).mockResolvedValue({
       run: run({ status: 'succeeded', stop_reason: 'completed', rounds: 2 }),
       events: [
@@ -1122,7 +1056,7 @@ describe('智能体模式', () => {
           status: 'executed'
         }
       ],
-      proposals: [proposal({ oid: 'b'.repeat(32) })]
+      proposals: []
     })
     const wrapper = mountPage()
     await settle()
@@ -1132,7 +1066,6 @@ describe('智能体模式', () => {
     await settle()
 
     expect(wrapper.text()).toContain('ai.agent.tools.search_activities')
-    expect(wrapper.text()).toContain('ai.agent.tools.update_member_duration')
     // 结果默认收起
     expect(wrapper.text()).not.toContain('找到 2 个活动')
     await wrapper.find('.ai-agent__event-row')!.trigger('click')
@@ -1505,44 +1438,6 @@ describe('视口适配', () => {
   })
 })
 
-describe('待确认提案', () => {
-  it('进页面拉一次待确认提案', async () => {
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: '7'.repeat(32), tool_name: 'db_insert' })]
-    })
-    const wrapper = mountPage()
-    await settle()
-
-    expect(fetchPendingProposals).toHaveBeenCalledWith('proposed')
-    expect(wrapper.text()).toContain('ai.agent.pending.count')
-
-    wrapper.unmount()
-  })
-
-  it('提案能直接确认（页面刷新后走这条路）', async () => {
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: '6'.repeat(32) })]
-    })
-    vi.mocked(confirmProposal).mockResolvedValue({
-      status: 'confirmed',
-      result_summary: '{"ok":true}',
-      dual_auth_cached: false
-    })
-    const wrapper = mountPage()
-    await settle()
-
-    await findButton(wrapper, 'ai.agent.pending.entry')!.trigger('click')
-    await settle()
-    await findButton(wrapper, 'ai.agent.proposal.confirm')!.trigger('click')
-    await settle()
-
-    expect(confirmProposal).toHaveBeenCalledWith('6'.repeat(32))
-    expect(wrapper.text()).toContain('ai.agent.proposal.confirmed')
-
-    wrapper.unmount()
-  })
-})
-
 describe('首次使用风险警示', () => {
   it('首次进入智能体：先弹警示，确认前不建会话、不切会话', async () => {
     localStorage.clear()
@@ -1647,121 +1542,6 @@ describe('首次使用风险警示', () => {
     expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(true)
     expect(createConversation).not.toHaveBeenCalled()
     expect(elMessageErrorSpy).not.toHaveBeenCalled()
-
-    wrapper.unmount()
-  })
-})
-
-describe('双人动态码', () => {
-  it('需要动态码的提案：先弹授权框，拿到码再带码确认', async () => {
-    authOpenSpy.mockResolvedValue('123456')
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: 'e'.repeat(32), tool_name: 'fs_write', requires_dual_auth: true })]
-    })
-    vi.mocked(confirmProposal).mockResolvedValue({
-      status: 'confirmed',
-      dual_auth_cached: false
-    })
-    const wrapper = mountPage()
-    await settle()
-
-    await findButton(wrapper, 'ai.agent.pending.entry')!.trigger('click')
-    await settle()
-
-    // 卡上常驻「需双人动态码」标签
-    expect(wrapper.text()).toContain('ai.agent.dualAuth.badge')
-
-    await findButton(wrapper, 'ai.agent.proposal.confirm')!.trigger('click')
-    await settle()
-
-    expect(authOpenSpy).toHaveBeenCalled()
-    expect(confirmProposal).toHaveBeenCalledWith('e'.repeat(32), '123456')
-    expect(authSucceedSpy).toHaveBeenCalled()
-
-    wrapper.unmount()
-  })
-
-  it('不需要动态码的提案：不弹授权框', async () => {
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: 'f'.repeat(32) })]
-    })
-    vi.mocked(confirmProposal).mockResolvedValue({
-      status: 'confirmed',
-      dual_auth_cached: false
-    })
-    const wrapper = mountPage()
-    await settle()
-
-    await findButton(wrapper, 'ai.agent.pending.entry')!.trigger('click')
-    await settle()
-    await findButton(wrapper, 'ai.agent.proposal.confirm')!.trigger('click')
-    await settle()
-
-    expect(authOpenSpy).not.toHaveBeenCalled()
-    expect(confirmProposal).toHaveBeenCalledWith('f'.repeat(32))
-
-    wrapper.unmount()
-  })
-
-  it('确认时后端 500：拿过码就必须回话，弹层被 fail 收口并收起', async () => {
-    authOpenSpy.mockResolvedValue('123456')
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: 'd'.repeat(32), tool_name: 'fs_write', requires_dual_auth: true })]
-    })
-    vi.mocked(confirmProposal).mockRejectedValue(
-      new AiRequestError({ status: 500, code: 'AI_AGENT_INTERNAL' })
-    )
-    const wrapper = mountPage()
-    await settle()
-
-    await findButton(wrapper, 'ai.agent.pending.entry')!.trigger('click')
-    await settle()
-    await findButton(wrapper, 'ai.agent.proposal.confirm')!.trigger('click')
-    await settle()
-
-    expect(confirmProposal).toHaveBeenCalledTimes(1)
-    // 非鉴权错误也不能让弹层一直转：恰好一次 fail 释放 loading
-    expect(authFailSpy).toHaveBeenCalledTimes(1)
-    expect(authFailSpy.mock.calls[0][0]).toContain('ai.agent.proposalErrors.generic')
-    // 卡片落失败态后弹层收起，不做无意义的重试
-    expect(authCancelSpy).toHaveBeenCalled()
-    expect(wrapper.text()).toContain('ai.agent.proposal.error')
-
-    wrapper.unmount()
-  })
-
-  it('三次都鉴权失败：循环收尾并收起弹层，再点确认能重新发起', async () => {
-    authOpenSpy.mockResolvedValue('000000')
-    vi.mocked(fetchPendingProposals).mockResolvedValue({
-      proposals: [proposal({ oid: 'b'.repeat(32), tool_name: 'fs_write', requires_dual_auth: true })]
-    })
-    vi.mocked(confirmProposal)
-      .mockRejectedValueOnce(new AiRequestError({ status: 403, code: 'AI_AGENT_TOTP_INVALID' }))
-      .mockRejectedValueOnce(new AiRequestError({ status: 403, code: 'AI_AGENT_TOTP_INVALID' }))
-      .mockRejectedValueOnce(new AiRequestError({ status: 403, code: 'AI_AGENT_TOTP_INVALID' }))
-      .mockResolvedValue({ status: 'confirmed', dual_auth_cached: false })
-    const wrapper = mountPage()
-    await settle()
-
-    await findButton(wrapper, 'ai.agent.pending.entry')!.trigger('click')
-    await settle()
-    await findButton(wrapper, 'ai.agent.proposal.confirm')!.trigger('click')
-    await settle()
-
-    expect(authOpenSpy).toHaveBeenCalledTimes(3)
-    expect(confirmProposal).toHaveBeenCalledTimes(3)
-    // 每次都回调（换码重试），循环退出时再关闭弹层
-    expect(authFailSpy).toHaveBeenCalledTimes(3)
-    expect(authCancelSpy).toHaveBeenCalledTimes(1)
-
-    // loading 已释放：卡片回到可确认态，再点一次能重新发起
-    const again = findButton(wrapper, 'ai.agent.proposal.confirm')!
-    expect(again.attributes('disabled')).toBeUndefined()
-    await again.trigger('click')
-    await settle()
-
-    expect(confirmProposal).toHaveBeenCalledTimes(4)
-    expect(wrapper.text()).toContain('ai.agent.proposal.confirmed')
 
     wrapper.unmount()
   })

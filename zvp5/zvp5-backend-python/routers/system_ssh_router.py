@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -33,11 +34,11 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from db import backends
-from services import ssh_bridge
+from services import ssh_bridge, ssh_danger
 from services.ai import routing as ai_routing
 from services.ai import textgen
 from services.ai import thinking as ai_thinking
-from services.ssh_command_log import CommandLineBuffer
+from services.ssh_command_log import CommandLineBuffer, SessionTranscript
 from typings.log import ZVMSLog
 from util import env as env_config
 from util.dual_auth import (
@@ -124,6 +125,23 @@ async def create_ssh_session(
 ):
     """校验双人码后发放 ticket；ticket 只能消费一次。"""
     me = await _require_system_admin(user)
+    operator_oid = str(me.get("_id") or user["id"])
+    if await ssh_danger.is_blocked(operator_oid):
+        names = await resolve_names([operator_oid])
+        await _write_danger_log(
+            operator_oid,
+            names.get(operator_oid, ""),
+            ssh_danger.BLOCKED_LOG_TYPE,
+            {
+                "operator": operator_oid,
+                "operator_name": names.get(operator_oid, ""),
+                "reason": "blocked_access",
+                "target": "session",
+            },
+        )
+        raise HTTPException(
+            status_code=403, detail=ssh_danger.BLOCKED_ERROR_CODE
+        )
 
     # 先解析目标再验码：未知 id 不是「批准过的动作」，没必要消耗一次动态码。
     target_id = (payload.target or "").strip()
@@ -140,7 +158,6 @@ async def create_ssh_session(
     except DualAuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    operator_oid = str(me.get("_id") or user["id"])
     ticket, expires_in = ssh_bridge.issue_ticket(
         operator_oid, approver_oid, target_id=target.id
     )
@@ -206,7 +223,12 @@ def _command_head(command: str) -> str:
 
 
 async def _write_suggest_audit(
-    operator_oid: str, intent_len: int, model: str, command: str
+    operator_oid: str,
+    intent_len: int,
+    model: str,
+    command: str,
+    *,
+    operator_name: str = "",
 ) -> None:
     """落一条「AI 生成过一次命令建议」。
 
@@ -222,6 +244,8 @@ async def _write_suggest_audit(
                     "intent_len": intent_len,
                     "model": model,
                     "command_head": _command_head(command),
+                    "operator": operator_oid,
+                    "operator_name": operator_name,
                 },
                 ensure_ascii=False,
             ),
@@ -230,6 +254,69 @@ async def _write_suggest_audit(
         ).insert_log()
     except Exception as exc:  # noqa: BLE001 - 审计失败不改变本请求结论
         logger.error("web ssh suggest audit failed: %s", type(exc).__name__)
+
+
+async def _write_danger_log(
+    operator_oid: str,
+    operator_name: str,
+    log_type: str,
+    payload: dict,
+) -> None:
+    """写一条高优先级 SSH 安全日志（warning 级别，保留期受保护）。"""
+    try:
+        await ZVMSLog(
+            url="system:web_ssh",
+            user=operator_oid,
+            data=json.dumps(
+                {
+                    **payload,
+                    "operator": operator_oid,
+                    "operator_name": operator_name,
+                },
+                ensure_ascii=False,
+            ),
+            type=log_type,
+            level="warning",
+        ).insert_log()
+    except Exception as exc:  # noqa: BLE001 - 审计失败不改变本请求结论
+        logger.error("web ssh danger log failed: %s", type(exc).__name__)
+
+
+async def _refuse_danger_suggest(
+    operator_oid: str,
+    intent: str,
+    command: str | None,
+    match: ssh_danger.DangerMatch,
+) -> None:
+    """拒绝一次危险 SSH Suggest 请求，累计 24 小时三次时同时记录终端禁令。"""
+    prior = await ssh_danger.recent_refusal_count(operator_oid)
+    strikes = prior + 1
+    blocked = strikes >= ssh_danger.MAX_STRIKES
+    names = await resolve_names([operator_oid])
+    name = names.get(operator_oid, "")
+    payload = {
+        "reason": match.category,
+        "pattern": match.pattern,
+        "intent_head": _command_head(intent),
+        "strikes": strikes,
+        "blocked": blocked,
+    }
+    if command:
+        payload["command_head"] = _command_head(command)
+    await _write_danger_log(
+        operator_oid, name, ssh_danger.REFUSAL_LOG_TYPE, payload
+    )
+    if blocked:
+        await _write_danger_log(
+            operator_oid,
+            name,
+            ssh_danger.BLOCKED_LOG_TYPE,
+            {
+                **payload,
+                "reason": "threshold_reached",
+                "detail": "24 小时内累计 3 次危险 SSH 请求，已禁止 SSH 终端",
+            },
+        )
 
 
 @router.post("/suggest")
@@ -254,6 +341,15 @@ async def suggest_ssh_command(
         "per": list(user.get("per") or await get_user_permissions(me)),
     }
 
+    danger = ssh_danger.classify_text(payload.intent)
+    if danger is not None:
+        await _refuse_danger_suggest(
+            operator_oid, payload.intent, None, danger
+        )
+        raise HTTPException(
+            status_code=403, detail=ssh_danger.DANGEROUS_ERROR_CODE
+        )
+
     try:
         data = await textgen.suggest_ssh_command(
             actor,
@@ -265,8 +361,21 @@ async def suggest_ssh_command(
     except ai_routing.RouteError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.code) from None
 
+    danger = ssh_danger.classify_text(data["command"])
+    if danger is not None:
+        await _refuse_danger_suggest(
+            operator_oid, payload.intent, data["command"], danger
+        )
+        raise HTTPException(
+            status_code=403, detail=ssh_danger.DANGEROUS_ERROR_CODE
+        )
+
     await _write_suggest_audit(
-        operator_oid, len(payload.intent), data["model"], data["command"]
+        operator_oid,
+        len(payload.intent),
+        data["model"],
+        data["command"],
+        operator_name=str(me.get("name") or ""),
     )
     return {"status": "ok", "code": 200, "data": data}
 
@@ -298,7 +407,12 @@ def _valid_size(value) -> bool:
     )
 
 
-async def _pump_output(websocket: WebSocket, session: ssh_bridge.SshSession) -> None:
+async def _pump_output(
+    websocket: WebSocket,
+    session: ssh_bridge.SshSession,
+    transcript: SessionTranscript | None = None,
+    transcript_lock: asyncio.Lock | None = None,
+) -> None:
     """SSH → WS：分片下发，进程退出时补一个 exit 帧再收尾。"""
     try:
         while True:
@@ -309,6 +423,12 @@ async def _pump_output(websocket: WebSocket, session: ssh_bridge.SshSession) -> 
                 await _close(websocket, 1000, "process exited")
                 return
             if chunk:
+                if transcript is not None:
+                    if transcript_lock is not None:
+                        async with transcript_lock:
+                            transcript.append_output(chunk)
+                    else:
+                        transcript.append_output(chunk)
                 # 分片本身由 bridge 限到 32KB；这里不再攒包，终端要的是低延迟。
                 await _send(websocket, {"type": "output", "data": chunk})
     except (RuntimeError, WebSocketDisconnect):
@@ -319,32 +439,105 @@ async def _pump_output(websocket: WebSocket, session: ssh_bridge.SshSession) -> 
         await _close(websocket, ssh_bridge.WS_CLOSE_FAILURE, "终端连接已断开")
 
 
+LOG_DATA_MAX_BYTES = 1900
+
+
+def _command_log_payloads(
+    command: str,
+    operator_oid: str,
+    operator_name: str,
+    output: str,
+    output_truncated: bool,
+    session_id: str,
+) -> list[dict]:
+    """把一条命令及其回显拆成每行都能落在 ``APP_LOGS.DATA`` 单行内的 JSON 负载。"""
+    base: dict = {
+        "command": command,
+        "operator": operator_oid,
+        "operator_name": operator_name,
+    }
+    if session_id:
+        base["session_id"] = session_id
+    if not output:
+        return [{**base, "output": "", "output_truncated": bool(output_truncated)}]
+
+    def _fits(value: str) -> bool:
+        candidate = {
+            **base,
+            "output": value,
+            "output_truncated": bool(output_truncated),
+            "output_chunk": 999,
+            "output_chunks": 999,
+        }
+        return (
+            len(json.dumps(candidate, ensure_ascii=False).encode("utf-8"))
+            <= LOG_DATA_MAX_BYTES
+        )
+
+    chunks: list[str] = []
+    position = 0
+    total = len(output)
+    while position < total:
+        low, high = 1, total - position
+        best = 0
+        while low <= high:
+            mid = (low + high) // 2
+            if _fits(output[position : position + mid]):
+                best = mid
+                low = mid + 1
+            else:
+                high = mid - 1
+        if best == 0:
+            best = 1
+        chunks.append(output[position : position + best])
+        position += best
+    count = len(chunks)
+    return [
+        {
+            **base,
+            "output": value,
+            "output_truncated": bool(output_truncated),
+            "output_chunk": index,
+            "output_chunks": count,
+        }
+        for index, value in enumerate(chunks, start=1)
+    ]
+
+
 async def _write_command_audit(
-    operator_oid: str, operator_name: str, command: str
+    operator_oid: str,
+    operator_name: str,
+    command: str,
+    *,
+    output: str = "",
+    output_truncated: bool = False,
+    session_id: str = "",
 ) -> None:
-    """落一条「执行过的命令」。
+    """落一条「执行过的命令」及其全部回显。
 
     命令原文会进库，可能包含用户在终端里敲的密码等敏感值：这是运维审计的
     既定要求（目标机侧的 shell 历史同样保存明文），这里**不做脱敏**，否则
-    ``mysql -p***`` 这种记录既不能复核也不能重现。写失败只打印，绝不影响
+    ``mysql -p***`` 这种记录既不能复核也不能重现。回显同样保留，但按
+    ``APP_LOGS.DATA`` 的列宽拆成多条自洽 JSON 行；写失败只打印，绝不影响
     会话本身——审计是独立辅助路径，不能成为终端的单点故障。
     """
     try:
         async with _audit_semaphore:
-            await ZVMSLog(
-                url="system:web_ssh",
-                user=operator_oid,
-                data=json.dumps(
-                    {
-                        "command": command,
-                        "operator": operator_oid,
-                        "operator_name": operator_name,
-                    },
-                    ensure_ascii=False,
-                ),
-                type="system_ssh_command",
-                level="info",
-            ).insert_log()
+            for payload in _command_log_payloads(
+                command,
+                operator_oid,
+                operator_name,
+                output,
+                output_truncated,
+                session_id,
+            ):
+                await ZVMSLog(
+                    url="system:web_ssh",
+                    user=operator_oid,
+                    data=json.dumps(payload, ensure_ascii=False),
+                    type="system_ssh_command",
+                    level="info",
+                ).insert_log()
     except Exception as exc:  # noqa: BLE001 - 审计失败不改变会话结论
         logger.error("web ssh command audit failed: %s", type(exc).__name__)
 
@@ -354,6 +547,10 @@ def _spawn_command_audit(
     operator_oid: str,
     operator_name: str,
     command: str,
+    *,
+    output: str = "",
+    output_truncated: bool = False,
+    session_id: str = "",
 ) -> None:
     """异步写审计。
 
@@ -362,7 +559,14 @@ def _spawn_command_audit(
     会话结束时由调用方 ``gather`` 收尾，保证「断开前敲的命令」不会丢。
     """
     task = asyncio.create_task(
-        _write_command_audit(operator_oid, operator_name, command)
+        _write_command_audit(
+            operator_oid,
+            operator_name,
+            command,
+            output=output,
+            output_truncated=output_truncated,
+            session_id=session_id,
+        )
     )
     pending.add(task)
     task.add_done_callback(pending.discard)
@@ -374,6 +578,9 @@ async def _pump_input(
     operator_oid: str = "",
     operator_name: str = "",
     pending: set[asyncio.Task] | None = None,
+    transcript: SessionTranscript | None = None,
+    transcript_lock: asyncio.Lock | None = None,
+    session_id: str = "",
 ) -> str:
     """WS → SSH；返回关闭原因（只用于审计）。"""
     buffer = CommandLineBuffer()
@@ -423,18 +630,43 @@ async def _pump_input(
                 )
                 continue
             try:
-                await session.write(data)
+                if transcript_lock is not None:
+                    await transcript_lock.acquire()
+                try:
+                    await session.write(data)
+                    # 只解析已经写成功的输入：写失败说明这行没到达远端，不该留成命令。
+                    # 与输出泵共用一把锁，保证「命令登记」先于其后的回显到达。
+                    for command in buffer.feed(data):
+                        if operator_oid:
+                            completed = (
+                                transcript.start_command(command)
+                                if transcript is not None
+                                else None
+                            )
+                            if transcript is not None:
+                                if completed is not None:
+                                    cmd, out, truncated = completed
+                                    _spawn_command_audit(
+                                        pending,
+                                        operator_oid,
+                                        operator_name,
+                                        cmd,
+                                        output=out,
+                                        output_truncated=truncated,
+                                        session_id=session_id,
+                                    )
+                            else:
+                                _spawn_command_audit(
+                                    pending, operator_oid, operator_name, command
+                                )
+                finally:
+                    if transcript_lock is not None:
+                        transcript_lock.release()
             except (OSError, RuntimeError):
                 await _send_quietly(
                     websocket, {"type": "error", "detail": "终端连接已断开"}
                 )
                 return "write_failed"
-            # 只解析已经写成功的输入：写失败说明这行没到达远端，不该留成命令。
-            for command in buffer.feed(data):
-                if operator_oid:
-                    _spawn_command_audit(
-                        pending, operator_oid, operator_name, command
-                    )
             continue
 
         if kind == "resize":
@@ -479,6 +711,25 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
 
     operator_oid = entry.operator_oid
 
+    if await ssh_danger.is_blocked(operator_oid):
+        names = await resolve_names([operator_oid])
+        name = names.get(operator_oid, "")
+        await _write_danger_log(
+            operator_oid,
+            name,
+            ssh_danger.BLOCKED_LOG_TYPE,
+            {
+                "reason": "blocked_access",
+                "target": "terminal",
+            },
+        )
+        await _send_quietly(
+            websocket,
+            {"type": "error", "detail": "SSH 终端已被禁用：24 小时内 3 次危险操作请求"},
+        )
+        await _close(websocket, ssh_bridge.WS_CLOSE_BLOCKED, "SSH 终端已禁用")
+        return
+
     # 目标由 ticket 决定：发 ticket 之后配置被改掉时宁可拒绝，也不静默连到别的
     # 机器——否则审计里的 target 会和实际落点不一致。空 target_id 是升级前/测试
     # 里手工造的 ticket，按默认目标处理，老语义不变。
@@ -518,6 +769,10 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
     output_task: asyncio.Task | None = None
     # 命令审计在后台跑：集合持有引用，finally 里统一收尾。
     audit_tasks: set[asyncio.Task] = set()
+    session_id = uuid4().hex[:12]
+    operator_name = ""
+    transcript = SessionTranscript()
+    transcript_lock = asyncio.Lock()
     reason = "client"
     try:
         try:
@@ -542,9 +797,18 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
             log_type="system_ssh",
         )
 
-        output_task = asyncio.create_task(_pump_output(websocket, session))
+        output_task = asyncio.create_task(
+            _pump_output(websocket, session, transcript, transcript_lock)
+        )
         reason = await _pump_input(
-            websocket, session, operator_oid, operator_name, audit_tasks
+            websocket,
+            session,
+            operator_oid,
+            operator_name,
+            audit_tasks,
+            transcript,
+            transcript_lock,
+            session_id,
         )
     except WebSocketDisconnect:
         reason = "client"
@@ -558,6 +822,18 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
                 # gather 收掉异常；外层被取消时 CancelledError 会继续向上传，
                 # 不会被这里捕获忽略（registry 释放放在内层 finally）。
                 await asyncio.gather(output_task, return_exceptions=True)
+            completed = transcript.finish()
+            if completed is not None and operator_oid:
+                cmd, out, truncated = completed
+                _spawn_command_audit(
+                    audit_tasks,
+                    operator_oid,
+                    operator_name,
+                    cmd,
+                    output=out,
+                    output_truncated=truncated,
+                    session_id=session_id,
+                )
             if audit_tasks:
                 # 等命令审计落库：断开瞬间还在排队的几条不能丢。审计自身
                 # 捕获所有异常，return_exceptions 只处理调度层的意外。

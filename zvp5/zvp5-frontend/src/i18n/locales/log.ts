@@ -66,6 +66,8 @@ export const zhCN = {
     system_ssh: 'Web SSH',
     system_ssh_command: 'SSH 指令',
     system_ssh_suggest: 'SSH 指令建议',
+    system_ssh_suggest_refused: 'SSH 危险请求拒答',
+    system_ssh_blocked: 'SSH 终端禁令',
     system_file: '文件操作',
     system_db_read: '数据库查询',
     system_db_query: '数据库查询',
@@ -171,6 +173,17 @@ export const zhCN = {
     operator: '操作人',
     approver: '审批人',
     reason: '原因',
+    danger: {
+      service_disruption: '可能中断线上服务',
+      credential_access: '读取危险凭证',
+      threshold_reached: '24 小时内 3 次危险请求',
+      blocked_access: '禁令期内尝试访问终端',
+      strikes: '24 小时内第 {count} 次',
+      blocked: '已禁止 SSH 终端',
+      intent: '意图',
+      command: '生成命令',
+      pattern: '命中规则'
+    },
     actions: {
       web_ssh: 'Web SSH',
       ssh: 'Web SSH',

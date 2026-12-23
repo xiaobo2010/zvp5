@@ -32,9 +32,12 @@ const runsLoading = ref(false)
 const runsError = ref(false)
 
 const suspiciousTypes = [
+  'system_ssh',
+  'system_ssh_command',
+  'system_ssh_suggest_refused',
+  'system_ssh_blocked',
   'risk_alert',
   'risk_ban',
-  'security_alert',
   'platform_misuse_violation',
   'agent_jailbreak_warning'
 ]

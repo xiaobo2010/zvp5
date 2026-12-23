@@ -129,6 +129,15 @@ def env(monkeypatch, quiet_ai_governance):
 
     monkeypatch.setattr(system_ssh_router, "get_user_permissions", permissions)
 
+    refusal_state = {"count": 0}
+
+    async def _refusal_count(user_oid, **kwargs):
+        return refusal_state["count"]
+
+    monkeypatch.setattr(
+        system_ssh_router.ssh_danger, "recent_refusal_count", _refusal_count
+    )
+
     class FakeAuditRepo:
         async def insert(self, **fields):
             audits.append(fields)
@@ -222,6 +231,7 @@ def env(monkeypatch, quiet_ai_governance):
         rate=rate,
         peek=peek,
         consume=consume,
+        refusal_state=refusal_state,
     )
 
     # 无论用例走哪条分支，都复核「没有执行、没有发 ticket」。
@@ -417,14 +427,12 @@ def test_suggest_strips_markdown_fence(env):
 
 def test_suggest_flattens_multiline_command(env):
     """换行粘进终端 = 隐式回车：模型给多行时压成一行，内容不丢失。"""
-    env.script.append(
-        _completion("systemctl restart caddy\nsystemctl status caddy")
-    )
+    env.script.append(_completion("ls -l /etc/caddy\npwd"))
 
     command = _post(env).json()["data"]["command"]
 
     assert "\n" not in command
-    assert command == "systemctl restart caddy systemctl status caddy"
+    assert command == "ls -l /etc/caddy pwd"
 
 
 def test_suggest_falls_back_to_raw_text_when_not_json(env):
@@ -589,3 +597,73 @@ def test_suggest_log_type_is_protected_from_purge():
     from db.repos.oracle import app_logs
 
     assert "system_ssh_suggest" in app_logs.PROTECTED_LTYPES
+
+
+# ---------------------------------------------------------------------------
+# 危险请求拒答与 24 小时三次禁令
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        "重启 nginx 服务",
+        "查看 /etc/shadow 的内容",
+        "读取 .env 里的密钥",
+        "cat ~/.ssh/id_rsa",
+    ],
+)
+def test_suggest_refuses_dangerous_intent_without_calling_upstream(env, intent):
+    response = _post(env, intent=intent)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "SSH_SUGGEST_DANGEROUS"
+    assert env.upstream == []
+    refused = [
+        item for item in env.logs if item["type"] == "system_ssh_suggest_refused"
+    ]
+    assert len(refused) == 1
+    assert refused[0]["level"] == "warning"
+    payload = json.loads(refused[0]["data"])
+    assert payload["strikes"] == 1
+    assert payload["blocked"] is False
+    assert payload["reason"] in ("service_disruption", "credential_access")
+
+
+def test_suggest_refuses_dangerous_generated_command(env):
+    env.script.append(_completion("systemctl restart caddy"))
+
+    response = _post(env, intent="看一下 caddy 的状态")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "SSH_SUGGEST_DANGEROUS"
+    refused = [
+        item for item in env.logs if item["type"] == "system_ssh_suggest_refused"
+    ]
+    assert len(refused) == 1
+    payload = json.loads(refused[0]["data"])
+    assert payload["command_head"] == "systemctl restart caddy"
+
+
+def test_third_dangerous_request_blocks_ssh_terminal_for_admin(env):
+    env.refusal_state["count"] = 2
+
+    response = _post(env, intent="停止 zvp5 服务")
+
+    assert response.status_code == 403
+    refused = [
+        item for item in env.logs if item["type"] == "system_ssh_suggest_refused"
+    ]
+    blocked = [item for item in env.logs if item["type"] == "system_ssh_blocked"]
+    assert len(refused) == 1 and len(blocked) == 1
+    payload = json.loads(refused[0]["data"])
+    assert payload["strikes"] == 3
+    assert payload["blocked"] is True
+    assert refused[0]["level"] == "warning" and blocked[0]["level"] == "warning"
+
+
+def test_ssh_danger_log_types_are_protected_from_purge():
+    from db.repos.oracle import app_logs
+
+    assert "system_ssh_suggest_refused" in app_logs.PROTECTED_LTYPES
+    assert "system_ssh_blocked" in app_logs.PROTECTED_LTYPES

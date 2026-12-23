@@ -106,7 +106,7 @@ export const zhCN = {
     suspiciousLogs: {
       title: '可疑日志',
       unknown: '可疑事件',
-      description: '最近的风险与安全告警',
+      description: '最近的 WebSSH 会话、SSH 命令与安全告警',
       empty: '暂无可疑日志',
       emptyDescription: '当前没有需要关注的风险事件。',
       loadFailed: '可疑日志加载失败',

@@ -129,7 +129,7 @@ describe('UserHomeWorklist', () => {
     expect(logsMock).not.toHaveBeenCalled()
   })
 
-  it('loads suspicious logs only for admins and requests only risk types', async () => {
+  it('loads important logs only for admins and requests SSH plus risk types', async () => {
     pendingMock.mockClear()
     pendingMock.mockResolvedValue({ activities: [], total: 0 })
     recentMock.mockResolvedValue([])
@@ -157,8 +157,17 @@ describe('UserHomeWorklist', () => {
       '',
       '',
       '',
-      expect.objectContaining({ types: expect.arrayContaining(['risk_alert', 'security_alert']) })
+      expect.objectContaining({
+        types: expect.arrayContaining([
+          'system_ssh',
+          'system_ssh_command',
+          'system_ssh_suggest_refused',
+          'system_ssh_blocked',
+          'risk_alert'
+        ])
+      })
     )
+    expect(logsMock.mock.calls[0]![5].types).not.toContain('security_alert')
     expect(wrapper.text()).toContain('风险告警')
     expect(wrapper.text()).toContain('异常登录')
     expect(pendingMock).not.toHaveBeenCalled()
