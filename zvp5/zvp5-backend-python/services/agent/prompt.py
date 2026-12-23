@@ -85,9 +85,29 @@ ADMIN_SYSTEM_PROMPT = f"""[{ADMIN_PROMPT_VERSION}] 你是 ZVAgent，当前账号
 
 _ADMIN_ROLES = frozenset({"admin"})
 
+#: 系统提示词注入开关（运行期设置）。默认开启；关闭后服务端不再向 ZVAgent 注入
+#: :data:`SYSTEM_PROMPT` / :data:`ADMIN_SYSTEM_PROMPT`，但工具能力边界仍由注册表与
+#: 权限谓词决定，不依赖提示词。
+SYSTEM_PROMPT_SETTING = "ai.agent_system_prompt_enabled"
+
+
+def system_prompt_enabled() -> bool:
+    """是否注入角色系统提示词。配置缺失或读取失败一律按默认开启处理。"""
+    try:
+        from services import settings_runtime
+
+        return settings_runtime.get_sync(SYSTEM_PROMPT_SETTING) is not False
+    except Exception:  # noqa: BLE001 - 设置层不可用不能拖垮对话
+        return True
+
 
 def system_prompt_for_roles(roles: object) -> str:
-    """按角色选择 system 段；未知/空角色一律用学生会保守版本（fail closed）。"""
+    """按角色选择 system 段；关闭注入时返回空串（不产生 system 消息）。
+
+    未知/空角色一律用学生会保守版本（fail closed）。
+    """
+    if not system_prompt_enabled():
+        return ""
     if isinstance(roles, (list, tuple, set, frozenset)) and _ADMIN_ROLES & set(roles):
         return ADMIN_SYSTEM_PROMPT
     return SYSTEM_PROMPT
@@ -104,6 +124,8 @@ __all__ = [
     "ADMIN_SYSTEM_PROMPT",
     "PROMPT_VERSION",
     "SYSTEM_PROMPT",
+    "SYSTEM_PROMPT_SETTING",
+    "system_prompt_enabled",
     "system_prompt_for",
     "system_prompt_for_roles",
 ]

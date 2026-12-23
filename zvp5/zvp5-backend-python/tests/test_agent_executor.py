@@ -387,6 +387,23 @@ async def test_server_system_prompt_is_prepended(monkeypatch, env) -> None:
 
 
 @pytest.mark.asyncio
+async def test_system_prompt_injection_can_be_disabled(monkeypatch, env) -> None:
+    """关闭注入后不产生 system 消息：上游首条就是本轮用户消息。"""
+    from services.agent import prompt as prompt_service
+
+    _audit, _events, _quota, _activities, _capture = env
+    upstream = ScriptedUpstream([_completion("ok")])
+    monkeypatch.setattr(providers, "chat_completion", upstream)
+    monkeypatch.setattr(prompt_service, "system_prompt_enabled", lambda: False)
+
+    await _run(model=MODEL)
+
+    messages = upstream.payloads[0]["messages"]
+    assert messages[0] == {"role": "user", "content": "查一下图书馆志愿"}
+    assert all(message.get("role") != "system" for message in messages)
+
+
+@pytest.mark.asyncio
 async def test_run_reports_stop_reason_rounds_and_usage(monkeypatch, env) -> None:
     _audit, _events, _quota, _activities, _capture = env
     upstream = ScriptedUpstream(

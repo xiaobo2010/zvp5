@@ -51,6 +51,7 @@ EXPECTED_KEYS = {
     "ai.chat_max_content_chars",
     "ai.safety_guard_enabled",
     "ai.safety_guard_timeout_seconds",
+    "ai.agent_system_prompt_enabled",
     "ops.upload_daily_max_files",
     "ops.upload_daily_max_bytes",
     "ops.max_query_count",
@@ -233,6 +234,7 @@ def test_registry_defaults_come_from_the_code_constants() -> None:
     assert defaults["ai.context_compact_ratio"] == agent_context.DEFAULT_COMPACT_RATIO
     assert defaults["ai.agent_token_budget"] == ai_config._AGENT_TOKEN_BUDGET
     assert defaults["ai.agent_max_iterations"] == ai_config._AGENT_MAX_ITERATIONS
+    assert defaults["ai.agent_system_prompt_enabled"] is True
     assert defaults["ai.role_quota"] == config.AI_ROLE_QUOTA
     assert defaults["ops.upload_daily_max_files"] == attachment.DAILY_MAX_FILES
     assert defaults["ops.upload_daily_max_bytes"] == attachment.DAILY_MAX_BYTES

@@ -333,7 +333,7 @@ executor 内不碰会话表；`on_round` 由 `run_queue` 提供。若提交时�
 
 ### 5.1 稳定前缀（不可破坏）
 
-1. `system`：`PROMPT_VERSION` 版本化提示（`services/agent/prompt.py`），逐字不变；
+1. `system`：`PROMPT_VERSION` 版本化提示（`services/agent/prompt.py`），逐字不变；运行期设置 `ai.agent_system_prompt_enabled=false`（仅 admin 可改）时这一条不注入，能力边界仍由工具注册表与权限谓词决定；
 2. `system`：压缩摘要（仅 `summary_upto_seq > 0`；两次压缩之间逐字不变）；
 3. 历史消息（`seq > summary_upto_seq`）；
 4. 本轮新消息。

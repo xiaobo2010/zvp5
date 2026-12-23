@@ -46,6 +46,12 @@ const mediaMocks = vi.hoisted(() => ({
   newAgentImageId: vi.fn()
 }))
 
+const systemSettingsMocks = vi.hoisted(() => ({
+  listSettings: vi.fn(),
+  updateSettings: vi.fn(),
+  withReauth: vi.fn()
+}))
+
 vi.mock('@/utils/mediaCache', () => ({
   computeAgentImageTargetBytes: mediaMocks.computeAgentImageTargetBytes,
   storeAgentImage: mediaMocks.storeAgentImage,
@@ -57,6 +63,16 @@ vi.mock('@/utils/agentImageCompression', () => ({
   prepareAgentImage: mediaMocks.prepareAgentImage,
   blobToDataUrl: mediaMocks.blobToDataUrl,
   newAgentImageId: mediaMocks.newAgentImageId
+}))
+
+vi.mock('@/api/system/settings', () => ({
+  listSettings: systemSettingsMocks.listSettings,
+  updateSettings: systemSettingsMocks.updateSettings
+}))
+
+vi.mock('@/plugins/reauth', () => ({
+  withReauth: systemSettingsMocks.withReauth,
+  isReauthCancelled: () => false
 }))
 
 vi.mock('@/api/ai', async (importOriginal) => {
@@ -484,6 +500,48 @@ beforeEach(() => {
   vi.mocked(cancelRun).mockReset()
   vi.mocked(fetchActiveRuns).mockReset()
   vi.mocked(compactConversation).mockReset()
+  systemSettingsMocks.listSettings.mockReset()
+  systemSettingsMocks.listSettings.mockResolvedValue({
+    items: [
+      {
+        key: 'ai.agent_system_prompt_enabled',
+        value: true,
+        type: 'bool',
+        group: 'ai',
+        label: '系统提示词注入',
+        description: null,
+        min: null,
+        max: null,
+        options: null,
+        updated_at: null,
+        updated_by: null
+      }
+    ],
+    defaults: { 'ai.agent_system_prompt_enabled': true }
+  })
+  systemSettingsMocks.updateSettings.mockReset()
+  systemSettingsMocks.updateSettings.mockResolvedValue({
+    items: [
+      {
+        key: 'ai.agent_system_prompt_enabled',
+        value: false,
+        type: 'bool',
+        group: 'ai',
+        label: '系统提示词注入',
+        description: null,
+        min: null,
+        max: null,
+        options: null,
+        updated_at: null,
+        updated_by: null
+      }
+    ],
+    defaults: { 'ai.agent_system_prompt_enabled': true }
+  })
+  systemSettingsMocks.withReauth.mockReset()
+  systemSettingsMocks.withReauth.mockImplementation(
+    async (_reason: string, action: (token: string) => Promise<unknown>) => action('proof-token')
+  )
   authOpenSpy.mockReset()
   authSucceedSpy.mockReset()
   authFailSpy.mockReset()
@@ -1933,6 +1991,38 @@ describe('无限制开关已移除', () => {
     // 流式输出是普通偏好，不是「无限制模式」：开关只允许出现在设置行的流式分组里
     expect(wrapper.find('.ai-chat__stream .el-switch-stub').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('ai.agent.unrestricted.label')
+
+    wrapper.unmount()
+  })
+})
+
+describe('系统提示词注入开关（管理员）', () => {
+  it('管理员可读取并切换全局系统提示词注入设置', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const userStore = useUserStore(pinia)
+    userStore._id = 'u1'
+    userStore.position = ['admin']
+
+    const wrapper = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    const toggle = wrapper.find('.ai-chat__system-prompt .el-switch-stub')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('data-checked')).toBe('true')
+
+    await toggle.trigger('click')
+    await settle()
+
+    expect(systemSettingsMocks.withReauth).toHaveBeenCalledTimes(1)
+    expect(systemSettingsMocks.updateSettings).toHaveBeenCalledWith(
+      [{ key: 'ai.agent_system_prompt_enabled', value: false }],
+      'proof-token'
+    )
+    expect(wrapper.find('.ai-chat__system-prompt .el-switch-stub').attributes('data-checked')).toBe(
+      'false'
+    )
+    expect(wrapper.text()).toContain('ai.chat.systemPromptOffNotice')
 
     wrapper.unmount()
   })

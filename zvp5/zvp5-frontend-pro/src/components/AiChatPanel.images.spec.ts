@@ -23,7 +23,9 @@ const mocks = vi.hoisted(() => ({
   fetchPendingProposals: vi.fn(),
   cancelRun: vi.fn(),
   confirmProposal: vi.fn(),
-  rejectProposal: vi.fn()
+  rejectProposal: vi.fn(),
+  fetchSystemSettings: vi.fn(),
+  saveSystemSettings: vi.fn()
 }))
 
 vi.mock('@/api/ai-chat', () => ({
@@ -40,6 +42,11 @@ vi.mock('@/api/ai-chat', () => ({
   cancelRun: mocks.cancelRun,
   confirmProposal: mocks.confirmProposal,
   rejectProposal: mocks.rejectProposal
+}))
+
+vi.mock('@/api/admin-manage', () => ({
+  fetchSystemSettings: mocks.fetchSystemSettings,
+  saveSystemSettings: mocks.saveSystemSettings
 }))
 
 vi.mock('@/api/permissions', () => ({
@@ -128,6 +135,20 @@ beforeEach(() => {
     (value: Blob | MediaSource) => `blob:${(value as File).name ?? 'blob'}`
   )
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  mocks.fetchSystemSettings.mockReset()
+  mocks.fetchSystemSettings.mockResolvedValue({
+    items: [
+      {
+        key: 'ai.agent_system_prompt_enabled',
+        value: true,
+        type: 'bool',
+        group: 'ai',
+        label: '系统提示词注入'
+      }
+    ]
+  })
+  mocks.saveSystemSettings.mockReset()
+  mocks.saveSystemSettings.mockResolvedValue({ items: [] })
   mocks.getAttachmentThumb.mockReset()
   mocks.getAttachmentThumb.mockRejectedValue(new Error('no thumb'))
   mocks.computeAgentImageTargetBytes.mockReset()

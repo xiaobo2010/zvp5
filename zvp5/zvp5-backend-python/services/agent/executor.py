@@ -1785,16 +1785,18 @@ async def compact_history(
         }
         return rebuilt, result
 
-    rebuilt = agent_context.build_messages(
-        system_prompt_for_roles(roles), summary_text, recent, []
-    )
+    base_prompt = system_prompt_for_roles(roles)
+    rebuilt = agent_context.build_messages(base_prompt, summary_text, recent, [])
     # 场景说明与参考段也是 system：重建时必须原样带回去，否则压缩一次就把
     # 「只读」与「这些是参考内容」的护栏从上下文里抹掉了。
     # 旧摘要不带：新摘要已经是累积的（见 previous_summary），再叠一条只会白占窗口，
     # 还会让模型看到两段互相覆盖的「更早部分」。
+    # 系统提示词注入被关闭时（base_prompt 为空）leading system 从第 0 条起都算
+    # 场景/参考，不能再按旧假设跳过下标 0。
+    start = 1 if base_prompt else 0
     extras = [
         dict(item)
-        for item in conversation[1:head]
+        for item in conversation[start:head]
         if item.get("role") in ("system", "developer")
         and not (
             isinstance(item.get("content"), str)
@@ -1802,7 +1804,10 @@ async def compact_history(
         )
     ]
     if extras:
-        rebuilt = [rebuilt[0], *extras, *rebuilt[1:]]
+        if base_prompt and rebuilt and rebuilt[0].get("role") in ("system", "developer"):
+            rebuilt = [rebuilt[0], *extras, *rebuilt[1:]]
+        else:
+            rebuilt = [*extras, *rebuilt]
     # 摘要之后仍超限（旧段本身很小但最近 N 轮就很大）：截断补齐（§5.5-3）。
     if agent_context.needs_compaction(None, rebuilt, limit):
         rebuilt = _hard_truncate(rebuilt, limit)
@@ -2200,7 +2205,9 @@ async def run(
             reference=reference,
         )
     else:
-        conversation = [{"role": "system", "content": system_prompt}]
+        conversation = []
+        if system_prompt:
+            conversation.append({"role": "system", "content": system_prompt})
         if scene_prompt:
             conversation.append({"role": "system", "content": scene_prompt})
         if reference:

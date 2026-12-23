@@ -406,6 +406,17 @@ def _build_registry() -> None:
             max=60,
         ),
         SettingSpec(
+            key="ai.agent_system_prompt_enabled",
+            type="bool",
+            default=True,
+            group=GROUP_AI,
+            label="系统提示词注入",
+            description=(
+                "开启后向 AI 助手会话注入内置系统提示词（角色行为规则）；"
+                "关闭后不注入，模型仅按对话内容回答"
+            ),
+        ),
+        SettingSpec(
             key="ops.upload_daily_max_files",
             type="int",
             default=int(attachment.DAILY_MAX_FILES),

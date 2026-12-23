@@ -2,6 +2,7 @@
 import AiChatUnlockDialog from '@/components/AiChatUnlockDialog.vue'
 import AiProposalCardItem from '@/components/AiProposalCardItem.vue'
 import AiProposalConfirmDialog from '@/components/AiProposalConfirmDialog.vue'
+import AdminWriteVerification from '@/components/AdminWriteVerification.vue'
 import BubbleFeedback from '@/components/BubbleFeedback.vue'
 import ProLoadingIndicator from '@/components/ProLoadingIndicator.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -27,6 +28,7 @@ import {
   type AiRunSubmitResult
 } from '@/api/ai-chat'
 import { currentUserId, isAdmin } from '@/api/permissions'
+import { fetchSystemSettings, saveSystemSettings } from '@/api/admin-manage'
 import {
   extractProviders,
   filterModelsByProvider,
@@ -108,6 +110,52 @@ const adminUser = computed(() => isAdmin())
 const selectedProvider = ref('')
 const providerNotice = ref('')
 const selectedModel = ref('')
+
+/** Admin-only global switch: whether ZVAgent injects its built-in system prompt. */
+const SYSTEM_PROMPT_SETTING_KEY = 'ai.agent_system_prompt_enabled'
+const systemPromptInjection = ref(true)
+const systemPromptLoaded = ref(false)
+const systemPromptSaving = ref(false)
+const systemPromptError = ref('')
+const systemPromptNotice = ref('')
+const writeVerification = ref<InstanceType<typeof AdminWriteVerification>>()
+
+async function loadSystemPromptInjection() {
+  if (!adminUser.value) return
+  try {
+    const data = await fetchSystemSettings()
+    const item = data.items.find((entry) => entry.key === SYSTEM_PROMPT_SETTING_KEY)
+    if (!item) {
+      systemPromptError.value = '未找到系统提示词注入设置项。'
+      return
+    }
+    systemPromptInjection.value = item.value === true
+    systemPromptLoaded.value = true
+  } catch (reason) {
+    systemPromptError.value = errorText(reason, '系统提示词注入设置读取失败。')
+  }
+}
+
+async function toggleSystemPromptInjection() {
+  if (!adminUser.value || !systemPromptLoaded.value || systemPromptSaving.value) return
+  systemPromptError.value = ''
+  systemPromptNotice.value = ''
+  const next = !systemPromptInjection.value
+  const proof = await writeVerification.value?.request()
+  if (!proof) return
+  systemPromptSaving.value = true
+  try {
+    await saveSystemSettings([{ key: SYSTEM_PROMPT_SETTING_KEY, value: next }], proof)
+    systemPromptInjection.value = next
+    systemPromptNotice.value = next
+      ? '系统提示词注入已开启（全局生效）。'
+      : '系统提示词注入已关闭（全局生效）。'
+  } catch (reason) {
+    systemPromptError.value = errorText(reason, '系统提示词注入设置保存失败，请稍后重试。')
+  } finally {
+    systemPromptSaving.value = false
+  }
+}
 
 watch(
   [adminUser, () => currentUserId()],
@@ -1664,6 +1712,7 @@ onMounted(() => {
   void loadModels()
   void loadSessions()
   void loadPendingProposals()
+  void loadSystemPromptInjection()
   void resumeActiveRunOnMount()
 })
 
@@ -1925,6 +1974,23 @@ onUnmounted(() => {
                   {{ provider }}
                 </option>
               </select>
+              <button
+                type="button"
+                class="ghost-button ghost-button--small system-prompt-toggle"
+                :class="{ 'is-on': systemPromptInjection }"
+                role="switch"
+                :aria-checked="systemPromptInjection"
+                aria-label="系统提示词注入"
+                title="全局设置：关闭后 AI 助手会话不再注入内置系统提示词"
+                :disabled="!systemPromptLoaded || systemPromptSaving"
+                @click="toggleSystemPromptInjection"
+              >
+                {{
+                  systemPromptSaving
+                    ? '保存中…'
+                    : `系统提示词注入：${systemPromptInjection ? '开' : '关'}`
+                }}
+              </button>
             </template>
             <button
               type="button"
@@ -1960,11 +2026,34 @@ onUnmounted(() => {
           </div>
 
           <div
-            v-if="adminUser && (providerMismatchNotice || providerReResolveNotice || providerNotice)"
+            v-if="
+              adminUser &&
+              (providerMismatchNotice ||
+                providerReResolveNotice ||
+                providerNotice ||
+                systemPromptError ||
+                systemPromptNotice)
+            "
             class="provider-notice-row"
           >
-            <p class="provider-notice" role="status">
-              {{ providerMismatchNotice || providerReResolveNotice || providerNotice }}
+            <p
+              class="provider-notice"
+              :class="{
+                'provider-notice--error':
+                  !providerMismatchNotice &&
+                  !providerReResolveNotice &&
+                  !providerNotice &&
+                  Boolean(systemPromptError)
+              }"
+              role="status"
+            >
+              {{
+                providerMismatchNotice ||
+                providerReResolveNotice ||
+                providerNotice ||
+                systemPromptError ||
+                systemPromptNotice
+              }}
             </p>
             <button
               v-if="providerMismatchNotice"
@@ -2401,6 +2490,7 @@ onUnmounted(() => {
 
     <AiChatUnlockDialog ref="unlockDialog" />
     <AiProposalConfirmDialog ref="proposalConfirmDialog" />
+    <AdminWriteVerification ref="writeVerification" />
   </div>
 </template>
 
@@ -2882,6 +2972,15 @@ onUnmounted(() => {
   margin: 0;
   font-size: var(--font-size-footnote);
   color: var(--tone-amber, #9a5b00);
+}
+
+.provider-notice--error {
+  color: #b42318;
+}
+
+.system-prompt-toggle.is-on {
+  border-color: rgba(0, 113, 227, 0.32);
+  color: var(--color-brand);
 }
 
 .provider-notice-row {

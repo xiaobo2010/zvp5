@@ -41,6 +41,8 @@ import { useUserStore } from '@/stores/user'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import ZSystemAuthDialog from '@/components/system/ZSystemAuthDialog.vue'
 import { getThumb } from '@/api/attachment/read'
+import { listSettings, updateSettings } from '@/api/system/settings'
+import { isReauthCancelled, withReauth } from '@/plugins/reauth'
 import {
   computeAgentImageTargetBytes,
   deleteAgentImage,
@@ -110,6 +112,59 @@ const isAdmin = computed(() => userStore.position.includes('admin'))
 /** 管理员显式指定服务商；'' 表示自动模式。 */
 const selectedProvider = ref('')
 const providerNotice = ref('')
+
+/** 管理员全局开关：系统提示词注入（``ai.agent_system_prompt_enabled``）。 */
+const SYSTEM_PROMPT_SETTING_KEY = 'ai.agent_system_prompt_enabled'
+const systemPromptEnabled = ref(true)
+const systemPromptLoaded = ref(false)
+const systemPromptSaving = ref(false)
+const systemPromptNotice = ref('')
+const systemPromptError = ref('')
+
+async function loadSystemPromptSetting(): Promise<void> {
+  if (!isAdmin.value) {
+    return
+  }
+  try {
+    const data = await listSettings()
+    const item = (data.items ?? []).find((entry) => entry.key === SYSTEM_PROMPT_SETTING_KEY)
+    if (!item) {
+      systemPromptError.value = t('ai.chat.systemPromptMissing')
+      return
+    }
+    systemPromptEnabled.value = item.value === true
+    systemPromptLoaded.value = true
+  } catch {
+    systemPromptError.value = t('ai.chat.systemPromptLoadFailed')
+  }
+}
+
+async function toggleSystemPromptSetting(
+  next: string | number | boolean
+): Promise<void> {
+  const enabled = next === true || next === 1 || next === 'true'
+  if (!isAdmin.value || !systemPromptLoaded.value || systemPromptSaving.value) {
+    return
+  }
+  systemPromptError.value = ''
+  systemPromptNotice.value = ''
+  systemPromptSaving.value = true
+  try {
+    await withReauth(t('ai.chat.systemPromptReauth'), async (token) => {
+      await updateSettings([{ key: SYSTEM_PROMPT_SETTING_KEY, value: enabled }], token)
+    })
+    systemPromptEnabled.value = enabled
+    systemPromptNotice.value = enabled
+      ? t('ai.chat.systemPromptOnNotice')
+      : t('ai.chat.systemPromptOffNotice')
+  } catch (error) {
+    if (!isReauthCancelled(error)) {
+      systemPromptError.value = t('ai.chat.systemPromptSaveFailed')
+    }
+  } finally {
+    systemPromptSaving.value = false
+  }
+}
 
 watch(
   [isAdmin, () => userStore._id],
@@ -2037,6 +2092,7 @@ onMounted(async () => {
   // 首次进入智能体：先显示风险提示，确认前不建会话、不切换、不提交。
   void passRiskGate()
   void loadModels()
+  void loadSystemPromptSetting()
   // 偏好要在接管活跃 run 之前落到 store：首次进入就按用户设置决定链路。
   store.setPreferStreaming(streamingEnabled.value)
   // 解锁窗口可能还在（同一次访问里切过页面）：先让倒计时接上。
@@ -2296,6 +2352,28 @@ onUnmounted(() => {
                     {{ t('ai.chat.providerHint') }}
                   </span>
                 </div>
+                <div class="ai-chat__stream ai-chat__system-prompt">
+                  <span class="ai-chat__settings-label">{{ t('ai.chat.systemPrompt') }}</span>
+                  <ElSwitch
+                    :model-value="systemPromptEnabled"
+                    size="small"
+                    :disabled="!systemPromptLoaded || systemPromptSaving"
+                    :aria-label="t('ai.chat.systemPrompt')"
+                    @update:model-value="toggleSystemPromptSetting"
+                  />
+                  <span
+                    class="ai-chat__settings-hint"
+                    :title="t('ai.chat.systemPromptHint')"
+                  >
+                    {{
+                      systemPromptSaving
+                        ? t('ai.chat.systemPromptSaving')
+                        : systemPromptEnabled
+                          ? t('ai.chat.systemPromptOn')
+                          : t('ai.chat.systemPromptOff')
+                    }}
+                  </span>
+                </div>
               </template>
 
               <div class="ai-chat__stream">
@@ -2397,6 +2475,20 @@ onUnmounted(() => {
               {{ t('ai.chat.providerUseAuto') }}
             </ElButton>
           </div>
+          <p
+            v-if="isAdmin && systemPromptError"
+            class="ai-chat__system-prompt-status is-error"
+            role="alert"
+          >
+            {{ systemPromptError }}
+          </p>
+          <p
+            v-else-if="isAdmin && systemPromptNotice"
+            class="ai-chat__system-prompt-status"
+            role="status"
+          >
+            {{ systemPromptNotice }}
+          </p>
           <p v-if="store.streamFallback" class="ai-chat__stream-fallback" role="status">
             {{ t('ai.chat.streamFallback') }}
           </p>
@@ -3456,6 +3548,16 @@ onUnmounted(() => {
 
 .ai-chat__provider-select {
   width: 140px;
+}
+
+.ai-chat__system-prompt-status {
+  margin: var(--yg-space-2) 0 0;
+  font-size: var(--yg-font-size-xs);
+  color: var(--yg-text-secondary);
+}
+
+.ai-chat__system-prompt-status.is-error {
+  color: var(--yg-color-danger);
 }
 
 .ai-chat__provider-notice-row {

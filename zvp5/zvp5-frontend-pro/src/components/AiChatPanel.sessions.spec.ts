@@ -19,7 +19,14 @@ const mocks = vi.hoisted(() => ({
   rejectProposal: vi.fn(),
   getAttachmentThumb: vi.fn(),
   ensureDeviceUnlock: vi.fn(),
-  clearDeviceUnlock: vi.fn()
+  clearDeviceUnlock: vi.fn(),
+  fetchSystemSettings: vi.fn(),
+  saveSystemSettings: vi.fn()
+}))
+
+vi.mock('@/api/admin-manage', () => ({
+  fetchSystemSettings: mocks.fetchSystemSettings,
+  saveSystemSettings: mocks.saveSystemSettings
 }))
 
 vi.mock('@/api/ai-chat', () => ({
@@ -137,6 +144,13 @@ afterEach(() => {
 })
 
 describe('AiChatPanel 会话删除（用户自管理）', () => {
+  it('普通用户看不到管理员专属的系统提示词注入开关', async () => {
+    const target = await mountPanel()
+
+    expect(target.querySelector('button[aria-label="系统提示词注入"]')).toBeNull()
+    expect(mocks.fetchSystemSettings).not.toHaveBeenCalled()
+  })
+
   it('普通用户可发起删除确认，取消不发请求，删除按钮不嵌套在会话按钮内', async () => {
     const target = await mountPanel()
 

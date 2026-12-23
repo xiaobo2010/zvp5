@@ -963,6 +963,7 @@ client = OpenAI(
 | `AI_AGENT_TOKEN_BUDGET` | `config.py` / `settings` | agent 单次 run 的累计 token 上限，默认 100000 |
 | `AI_AGENT_PROPOSAL_TTL_SECONDS` | `config.py` / `settings` | 写操作提案有效期，默认 600 秒 |
 | `AI_AGENT_RUN_TIMEOUT_SECONDS` | `settings`（可选） | agent 单次 run 的 wall-clock 上限，默认 300 秒 |
+| `ai.agent_system_prompt_enabled` | 设置中心（`SYSTEM_SETTINGS`，仅 admin） | 是否向 agent 会话注入内置角色系统提示词，默认 `true`；关闭后不产生 system 提示词消息，工具边界不变 |
 | `DUAL_AUTH_CACHE_TTL_SECONDS` | `settings`（可选） | 双人授权缓存窗口，默认 1800 秒；`0` = 关闭 |
 | `AI_PROMPT_CAPTURE_ROLES` | `config.py` / `settings` | 正文留存角色，默认 `("department",)`；`()` = 关闭 |
 | `AI_PROMPT_RETENTION_DAYS` | `config.py` / `settings` | 正文保留 30 天（日清任务） |
