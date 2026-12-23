@@ -41,7 +41,7 @@ from util.group import get_user_permissions
 from util.user import get_user_display_name
 
 from . import ops_auth
-from .ops_tools import _admin_only, _cap, _params
+from .ops_tools import _admin_only, _cap, _params, parse_fields, project_items
 from .tool_impl import AgentError, _oid_arg
 from .tools import READ, WRITE, ToolDef, _register
 
@@ -56,13 +56,14 @@ def _ban_operator(user: dict) -> bool:
 # 上限：所有查询都必须是「有界」的（巡检 agent 会反复调用，不能每次都全表扫）
 # --------------------------------------------------------------------------- #
 
-MAX_LOG_ROWS = 50
+MAX_LOG_ROWS = 500
 LOG_DEFAULT_WINDOW_DAYS = 7
 LOG_MAX_WINDOW_DAYS = 90
-LOG_TOP_LTYPES = 20
+LOG_TOP_LTYPES = 50
 LOG_ROW_DATA_CHARS = 300
+LOG_ROW_DATA_MAX_CHARS = 4000
 DIAG_TOP_N = 10
-DEVICE_BAN_PAGE_MAX = 100
+DEVICE_BAN_PAGE_MAX = 500
 BAN_DURATION_MAX_DAYS = 3650
 BAN_REASON_MAX_CHARS = 500
 
@@ -225,6 +226,21 @@ async def _top_ltypes(
     ]
 
 
+LOG_ITEM_FIELDS = (
+    "id",
+    "ts",
+    "ltype",
+    "level",
+    "url",
+    "user",
+    "user_name",
+    "xuehai_id",
+    "client_ip",
+    "user_agent",
+    "data",
+)
+
+
 async def _impl_platform_logs(
     user: dict,
     keyword: str = "",
@@ -237,9 +253,15 @@ async def _impl_platform_logs(
     time_end: str = "",
     days: int | None = None,
     limit: int = MAX_LOG_ROWS,
+    page: int = 1,
+    data_chars: int = LOG_ROW_DATA_CHARS,
+    fields: str | None = None,
 ) -> dict:
     start, end, clamped = _window(time_start, time_end, days)
     limit = max(1, min(int(limit), MAX_LOG_ROWS))
+    page_no = max(1, int(page or 1))
+    row_chars = max(1, min(int(data_chars), LOG_ROW_DATA_MAX_CHARS))
+    wanted_fields = parse_fields(fields, allowed=LOG_ITEM_FIELDS)
     types = [t.strip() for t in _text(ltype).split(",") if t.strip()] or None
     exclude_types = [
         t.strip() for t in _text(exclude_ltype).split(",") if t.strip()
@@ -256,7 +278,7 @@ async def _impl_platform_logs(
         time_start=start,
         time_end=end,
         xuehai_id=device,
-        page=1,
+        page=page_no,
         size=limit,
         exclude_types=exclude_types,
     )
@@ -286,10 +308,12 @@ async def _impl_platform_logs(
             "xuehai_id": row.get("xuehai_id"),
             "client_ip": row.get("client_ip"),
             "user_agent": row.get("user_agent"),
-            "data": str(row.get("data") or "")[:LOG_ROW_DATA_CHARS],
+            "data": str(row.get("data") or "")[:row_chars],
         }
         for row in rows
     ]
+    total_int = int(total)
+    total_pages = max(0, (total_int + limit - 1) // limit)
     return _cap(
         {
             "kind": "logs",
@@ -307,12 +331,20 @@ async def _impl_platform_logs(
                 "user_oid": performer or None,
                 "xuehai_id": device or None,
                 "days": days,
+                "fields": wanted_fields,
+                "data_chars": row_chars,
             },
-            "total": int(total),
+            "pagination": {
+                "page": page_no,
+                "limit": limit,
+                "total": total_int,
+                "total_pages": total_pages,
+            },
+            "total": total_int,
             "limit": limit,
-            "returned": len(items),
+            "returned": len(project_items(items, wanted_fields)),
             "ltype_counts": counts,
-            "items": items,
+            "items": project_items(items, wanted_fields),
         }
     )
 
@@ -335,12 +367,13 @@ def _pool() -> dict:
         return {"available": False, "reason": "pool_unavailable"}
 
 
-def _tablespaces(items: list[dict]) -> list[dict]:
+def _tablespaces(items: list[dict], limit: int = DIAG_TOP_N) -> list[dict]:
     ordered = sorted(items, key=lambda item: item.get("used_percent") or 0, reverse=True)
-    return ordered[:DIAG_TOP_N]
+    return ordered[:limit]
 
 
-async def _impl_db_diagnostics(user: dict) -> dict:
+async def _impl_db_diagnostics(user: dict, top_n: int = DIAG_TOP_N) -> dict:
+    limit = max(1, min(int(top_n), 50))
     try:
         async with session_scope() as session:
             fast = await db_monitor.collect_fast(session)
@@ -366,9 +399,11 @@ async def _impl_db_diagnostics(user: dict) -> dict:
             },
             "slow": {
                 "available": bool(slow.get("available")),
-                "top_sql": list(slow.get("top_sql") or [])[:DIAG_TOP_N],
-                "waits": list(slow.get("waits") or [])[:DIAG_TOP_N],
-                "tablespaces": _tablespaces(list(slow.get("tablespaces") or [])),
+                "top_sql": list(slow.get("top_sql") or [])[:limit],
+                "waits": list(slow.get("waits") or [])[:limit],
+                "tablespaces": _tablespaces(
+                    list(slow.get("tablespaces") or []), limit
+                ),
                 "errors": slow.get("errors") or {},
             },
             "sessions": {
@@ -463,7 +498,7 @@ def _job_summary(job: Any) -> dict:
     }
 
 
-async def _impl_scheduler_status(user: dict) -> dict:
+async def _impl_scheduler_status(user: dict, job_id: str = "") -> dict:
     """调度器 job 一览。
 
     ``import main`` 放在函数体里：``main`` 会 import 全部 router，而 router 的
@@ -483,7 +518,10 @@ async def _impl_scheduler_status(user: dict) -> dict:
             "jobs": [],
         }
 
+    wanted = str(job_id or "").strip()
     summaries = [_job_summary(job) for job in jobs]
+    if wanted:
+        summaries = [item for item in summaries if str(item.get("id") or "") == wanted]
     summaries.sort(key=lambda item: item.get("id") or "")
     return _cap(
         {
@@ -491,6 +529,7 @@ async def _impl_scheduler_status(user: dict) -> dict:
             "available": True,
             "running": bool(getattr(scheduler, "running", False)),
             "job_count": len(summaries),
+            "filters": {"job_id": wanted or None},
             "jobs": summaries,
         }
     )
@@ -501,11 +540,28 @@ async def _impl_scheduler_status(user: dict) -> dict:
 # --------------------------------------------------------------------------- #
 
 
+DEVICE_BAN_FIELDS = (
+    "xuehai_id",
+    "reason",
+    "until",
+    "source",
+    "rule_code",
+    "operator_oid",
+    "created_at",
+    "ban_count",
+)
+
+
 async def _impl_device_ban_list(
-    user: dict, query: str = "", page: int = 1, size: int = 20
+    user: dict,
+    query: str = "",
+    page: int = 1,
+    size: int = 20,
+    fields: str | None = None,
 ) -> dict:
     page = max(1, int(page))
     size = max(1, min(int(size), DEVICE_BAN_PAGE_MAX))
+    wanted_fields = parse_fields(fields, allowed=DEVICE_BAN_FIELDS)
     rows, total = await backends.get_device_bans_repo().list_page(
         page, size, _text(query)
     )
@@ -530,14 +586,16 @@ async def _impl_device_ban_list(
         }
         for row in rows
     ]
+    projected = project_items(items, wanted_fields)
     return _cap(
         {
             "kind": "device_bans",
             "page": page,
             "size": size,
             "total": int(total),
-            "returned": len(items),
-            "items": items,
+            "returned": len(projected),
+            "fields": wanted_fields,
+            "items": projected,
         }
     )
 
@@ -880,7 +938,8 @@ _register(
         name="platform_logs",
         description=(
             "查询平台运行日志（app_logs）：按类型/级别/用户/设备/时间窗/关键词过滤，"
-            "返回时间倒序最多 50 条、命中总数与窗口内按类型的计数；每条带 client_ip/UA。"
+            f"分页返回时间倒序日志（每页最多 {MAX_LOG_ROWS} 条）、命中总数与按类型计数；"
+            "可用 data_chars 控制 data 截断长度、fields 按需投影字段。"
             "时间窗默认最近 7 天、最多 90 天（超过自动截断）；需要最近 N 天可直接传 days。"
             "ltype 可用逗号分隔多个类型；exclude_ltype 可排除高频噪声类型。只读。"
         ),
@@ -917,7 +976,21 @@ _register(
                     **_INT,
                     "minimum": 1,
                     "maximum": MAX_LOG_ROWS,
-                    "description": f"最多返回多少条（1-{MAX_LOG_ROWS}，默认 50）",
+                    "description": f"每页条数（1-{MAX_LOG_ROWS}，默认 50）",
+                },
+                "page": {**_INT, "minimum": 1, "description": "页码（从 1 起，默认 1）"},
+                "data_chars": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": LOG_ROW_DATA_MAX_CHARS,
+                    "description": (
+                        f"每条日志 data 截取字符数（1-{LOG_ROW_DATA_MAX_CHARS}，"
+                        f"默认 {LOG_ROW_DATA_CHARS}）"
+                    ),
+                },
+                "fields": {
+                    **_STR,
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(LOG_ITEM_FIELDS) + "）",
                 },
             },
             (),
@@ -933,11 +1006,21 @@ _register(
     ToolDef(
         name="db_diagnostics",
         description=(
-            "数据库诊断：负载与会话数、Top 慢 SQL（≤10）、等待类（≤10）、"
-            "表空间使用率、本进程连接池状态。只读，不接受任意 SQL。"
+            "数据库诊断：负载与会话数、Top 慢 SQL、等待类、"
+            "表空间使用率、本进程连接池状态（top_n 可调，默认 10）。只读，不接受任意 SQL。"
         ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {
+                "top_n": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "慢 SQL/等待类/表空间最多返回多少条（1-50，默认 10）",
+                }
+            },
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_db_diagnostics,
         guard=ops_auth.ensure_system_admin,
@@ -964,9 +1047,12 @@ _register(
 _register(
     ToolDef(
         name="scheduler_status",
-        description="列出后台调度器的全部 job（id、下次运行时间、触发器描述、是否在运行）。只读。",
+        description="列出后台调度器的全部 job（id、下次运行时间、触发器描述、是否在运行），可按 job_id 过滤。只读。",
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {"job_id": {**_STR, "description": "可选：只看指定 job id"}},
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_scheduler_status,
         guard=ops_auth.ensure_system_admin,
@@ -991,6 +1077,10 @@ _register(
                     "minimum": 1,
                     "maximum": DEVICE_BAN_PAGE_MAX,
                     "description": f"每页条数（1-{DEVICE_BAN_PAGE_MAX}，默认 20）",
+                },
+                "fields": {
+                    **_STR,
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(DEVICE_BAN_FIELDS) + "）",
                 },
             },
             (),

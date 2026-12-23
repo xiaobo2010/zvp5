@@ -496,6 +496,39 @@ async def test_platform_logs_clamps_huge_windows_instead_of_failing(env) -> None
 
 
 @pytest.mark.asyncio
+async def test_platform_logs_pages_and_projects_fields(env) -> None:
+    env.logs.total = 120
+    env.logs.rows = [
+        {
+            "_id": "log-1",
+            "timestamp": 1700000000.0,
+            "type": "ban_change",
+            "level": "warning",
+            "url": "system:x",
+            "user": "u1",
+            "user_name": "甲",
+            "data": "d" * 1000,
+        }
+    ]
+
+    data = await _impl(
+        "platform_logs",
+        page=3,
+        limit=20,
+        data_chars=50,
+        fields="id,ltype,data",
+    )
+
+    page = env.logs.pages[0]
+    assert page["page"] == 3
+    assert page["size"] == 20
+    assert data["pagination"] == {"page": 3, "limit": 20, "total": 120, "total_pages": 6}
+    assert data["items"] == [
+        {"id": "log-1", "ltype": "ban_change", "data": "d" * 50}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_platform_logs_supports_days_and_multi_ltypes(env) -> None:
     data = await _impl(
         "platform_logs",

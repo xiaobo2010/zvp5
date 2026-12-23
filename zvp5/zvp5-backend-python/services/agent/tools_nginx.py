@@ -18,7 +18,15 @@ from db import backends
 from services import log_events
 
 from . import nginx_ip_ban, ops_auth
-from .ops_tools import WRITE_AUTH_ACTION, _admin_only, _cap, _draft, _params
+from .ops_tools import (
+    WRITE_AUTH_ACTION,
+    _admin_only,
+    _cap,
+    _draft,
+    _params,
+    parse_fields,
+    project_items,
+)
 from .proposal import ProposalDraft
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
@@ -241,36 +249,59 @@ async def _impl_nginx_ip_ban_check(
     return _cap(data)
 
 
+NGINX_HISTORY_FIELDS = ("id", "ts", "ltype", "level", "url", "user", "data")
+
+
 async def _impl_nginx_ip_ban_history(
     user: dict,
     ip: str = "",
     limit: int = 20,
+    page: int = 1,
+    data_chars: int = 300,
+    fields: str | None = None,
 ) -> dict:
-    clean_limit = max(1, min(int(limit), 50))
+    clean_limit = max(1, min(int(limit), 500))
+    page_no = max(1, int(page or 1))
+    chars = max(1, min(int(data_chars), 4000))
+    wanted_fields = parse_fields(fields, allowed=NGINX_HISTORY_FIELDS)
     clean_ip = nginx_ip_ban.normalize_single_ip(ip) if str(ip or "").strip() else ""
     rows, total = await backends.get_applogs_repo().list_page(
         query=clean_ip,
         types=[log_events.NGINX_IP_BAN],
-        page=1,
+        page=page_no,
         size=clean_limit,
     )
-    items = [
-        {
-            "id": row.get("_id"),
-            "ts": row.get("timestamp"),
-            "ltype": row.get("type"),
-            "level": row.get("level"),
-            "url": row.get("url"),
-            "user": row.get("user"),
-            "data": str(row.get("data") or "")[:300],
-        }
-        for row in rows
-    ]
+    items = project_items(
+        [
+            {
+                "id": row.get("_id"),
+                "ts": row.get("timestamp"),
+                "ltype": row.get("type"),
+                "level": row.get("level"),
+                "url": row.get("url"),
+                "user": row.get("user"),
+                "data": str(row.get("data") or "")[:chars],
+            }
+            for row in rows
+        ],
+        wanted_fields,
+    )
+    total_int = int(total)
     return _cap(
         {
             "kind": "nginx_ip_ban_history",
-            "filter": {"ip": clean_ip or None},
-            "total": int(total),
+            "filter": {
+                "ip": clean_ip or None,
+                "data_chars": chars,
+                "fields": wanted_fields,
+            },
+            "pagination": {
+                "page": page_no,
+                "limit": clean_limit,
+                "total": total_int,
+                "total_pages": max(0, (total_int + clean_limit - 1) // clean_limit),
+            },
+            "total": total_int,
             "limit": clean_limit,
             "returned": len(items),
             "items": items,
@@ -445,7 +476,7 @@ _register(
         name="nginx_ip_ban_history",
         description=(
             "查询本机 Nginx IP 封禁的近期操作审计流水（action/target/ip/outcome 都在 data 中），"
-            "可按 IP 关键词过滤；最多返回 50 条。只读。"
+            "可按 IP 关键词过滤并分页，支持 data_chars 与 fields 投影。只读。"
         ),
         kind=READ,
         params=_params(
@@ -457,8 +488,23 @@ _register(
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 50,
-                    "description": "最多返回多少条（1-50，默认 20）",
+                    "maximum": 500,
+                    "description": "每页条数（1-500，默认 20）",
+                },
+                "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "页码（从 1 起，默认 1）",
+                },
+                "data_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4000,
+                    "description": "每条 data 截取字符数（1-4000，默认 300）",
+                },
+                "fields": {
+                    "type": "string",
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(NGINX_HISTORY_FIELDS) + "）",
                 },
             },
             (),

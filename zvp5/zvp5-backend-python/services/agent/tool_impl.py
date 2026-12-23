@@ -146,21 +146,33 @@ def normalize_activity_types(activity_type: object) -> list[str]:
     return target or list(ACTIVITY_TYPES)
 
 
+ACTIVITY_STATUSES = ("pending", "effective", "refused")
+
+
 async def list_activities(
     *,
     page: int = 1,
     perpage: int = 10,
     search: str = "",
     activity_type: str = "all",
+    status: str | None = None,
     sort: str = "_id",
     asc: bool = False,
 ) -> dict:
     """一页活动（MCP 投影）+ 分页信息。"""
     safe_page = max(1, int(page))
     safe_perpage = max(1, int(perpage))
+    wanted_status = str(status or "").strip().lower() or None
+    if wanted_status is not None and wanted_status not in ACTIVITY_STATUSES:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT",
+            f"status must be one of: {', '.join(ACTIVITY_STATUSES)}",
+            400,
+        )
     rows, count = await backends.get_activities_repo().list_raw(
         search=search,
         atypes=normalize_activity_types(activity_type),
+        status=wanted_status,
         sort=sort,
         asc=asc,
         page=safe_page,
@@ -168,6 +180,13 @@ async def list_activities(
     )
     return {
         "activities": [_project(row, MCP_ACTIVITY_KEYS) for row in rows],
+        "filters": {
+            "search": str(search or "").strip() or None,
+            "activity_type": activity_type,
+            "status": wanted_status,
+            "sort": sort,
+            "asc": bool(asc),
+        },
         "pagination": {
             "total": count,
             "page": safe_page,
@@ -184,7 +203,9 @@ async def search_activities(*, query: str, limit: int = 10) -> dict:
     )
 
 
-async def get_activity_detail(activity_id: str) -> dict:
+async def get_activity_detail(
+    activity_id: str, *, include_statistics: bool = False
+) -> dict:
     """单个活动详情 + 成员数。
 
     活动不存在时抛 :class:`AgentError`（404）：MCP 端点需要的是 HTTP 语义，
@@ -194,13 +215,21 @@ async def get_activity_detail(activity_id: str) -> dict:
     activity = await backends.get_activities_repo().get(oid)
     if not activity:
         raise AgentError("AI_AGENT_NOT_FOUND", "activity not found", 404)
-    data = _project(activity, MCP_ACTIVITY_DETAIL_KEYS)
+    data = _project(
+        activity,
+        MCP_ACTIVITY_DETAIL_KEYS
+        + ("place", "appointee", "approver", "origin", "creator_name"),
+    )
     data["id"] = oid
     data["members_count"] = await backends.get_members_repo().count_for_activity(oid)
+    if include_statistics:
+        data["statistics"] = await activity_statistics(oid)
     return data
 
 
-async def activity_statistics(activity_id: str) -> dict:
+async def activity_statistics(
+    activity_id: str, *, include_mode_breakdown: bool = False
+) -> dict:
     """活动的时长统计（MCP 契约：``total_members`` / 均值 / 中位数 / …）。"""
     oid = _oid_arg(activity_id, "activity_id")
     if not await backends.get_activities_repo().get(oid):
@@ -211,12 +240,23 @@ async def activity_statistics(activity_id: str) -> dict:
         oid, status="effective"
     )
     if not members:
-        return {"total_members": 0, "statistics": None}
+        return {"total_members": 0, "statistics": None, "by_mode": {}}
 
     distribution = describe_durations([float(member["duration"]) for member in members])
     if distribution is None:
-        return {"total_members": 0, "statistics": None}
-    return to_mcp_statistics(distribution)
+        return {"total_members": 0, "statistics": None, "by_mode": {}}
+    payload = to_mcp_statistics(distribution)
+    if include_mode_breakdown:
+        modes: dict[str, list[float]] = {}
+        for member in members:
+            mode = str(member.get("mode") or "(none)")
+            modes.setdefault(mode, []).append(float(member["duration"]))
+        payload["by_mode"] = {
+            mode: to_mcp_statistics(describe_durations(values))
+            for mode, values in sorted(modes.items())
+            if describe_durations(values) is not None
+        }
+    return payload
 
 
 async def activity_types_summary() -> dict:
@@ -279,17 +319,42 @@ async def list_activity_members(
 # ---------------------------------------------------------------------------
 
 
-async def user_volunteer_time(user_id: str) -> dict:
+async def user_volunteer_time(
+    user_id: str,
+    *,
+    date_start: str | None = None,
+    date_end: str | None = None,
+    attach_description: bool = False,
+) -> dict:
     """某用户的义工时长（缓存口径，与 ``GET /api/v1/users/{id}/time`` 一致）。"""
-    return await calculate_user_time(_oid_arg(user_id, "user_id"), allow_cache=True)
+    start = _parse_moment(date_start, "date_start") if date_start else None
+    end = _parse_moment(date_end, "date_end") if date_end else None
+    if start is not None and end is not None and start > end:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT", "date_start must be earlier than date_end", 400
+        )
+    return await calculate_user_time(
+        _oid_arg(user_id, "user_id"),
+        date_start=start,
+        date_end=end,
+        allow_cache=True,
+        attach_description=bool(attach_description),
+    )
 
 
-async def user_activities(*, user_id: str, page: int = 1, perpage: int = 10) -> dict:
+async def user_activities(
+    *,
+    user_id: str,
+    page: int = 1,
+    perpage: int = 10,
+    search: str = "",
+    sort: str = "_id",
+    asc: bool = False,
+) -> dict:
     """某用户参与的活动 + 他自己的那行成员记录（``mine``）。"""
     oid = _oid_arg(user_id, "user_id")
-    search = ""
     rows, total = await backends.get_members_repo().list_for_user_activities(
-        oid, search, "_id", False, page, perpage
+        oid, str(search or "").strip(), str(sort or "_id"), bool(asc), int(page), int(perpage)
     )
     activities: list[dict] = []
     for row in rows:
@@ -303,17 +368,36 @@ async def user_activities(*, user_id: str, page: int = 1, perpage: int = 10) -> 
         activity["mine"] = mine
         activity["_id"] = str(activity["_id"])
         activities.append(activity)
-    return {"page": page, "perpage": perpage, "total": total, "activities": activities}
+    return {
+        "page": page,
+        "perpage": perpage,
+        "total": total,
+        "filters": {"search": str(search or "").strip() or None, "sort": sort, "asc": bool(asc)},
+        "activities": activities,
+    }
 
 
 async def list_groups(
-    *, page: int = 1, size: int = 10, include_permission: bool = True
-) -> list[dict]:
+    *,
+    page: int = 1,
+    size: int = 10,
+    include_permission: bool = True,
+    search: str = "",
+    group_type: str = "all",
+) -> dict:
     """班级（+ 权限组）列表。
 
     ``include_permission=False`` 时只回班级：与 ``GET /api/v1/groups`` 对无特权
     调用方的降级行为一致——不报 403，只是不给权限组清单。由调用方按角色决定。
     """
+    wanted_type = str(group_type or "all").strip().lower()
+    if wanted_type not in ("all", "class", "permission"):
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT",
+            "group_type must be one of: all, class, permission",
+            400,
+        )
+    keyword = str(search or "").strip().lower()
     repo = backends.get_groups_repo()
     permission_groups = await repo.list_permission_groups("")
     permission_ids = {str(group["_id"]) for group in permission_groups}
@@ -336,9 +420,21 @@ async def list_groups(
                 }
             )
 
+    if wanted_type != "all":
+        rows = [group for group in rows if group["type"] == wanted_type]
+    if keyword:
+        rows = [group for group in rows if keyword in str(group["name"]).lower()]
     rows.sort(key=lambda group: group["name"])
-    start = (page - 1) * size
-    return rows[start : start + size]
+    total = len(rows)
+    start = (int(page) - 1) * int(size)
+    return {
+        "kind": "groups",
+        "page": int(page),
+        "size": int(size),
+        "total": total,
+        "filters": {"search": keyword or None, "group_type": wanted_type},
+        "groups": rows[start : start + int(size)],
+    }
 
 
 # 与 ``routers/groups_router._CLASS_LIST_CAP`` / ``db.repos.oracle.groups._CLASS_LIST_CAP``
@@ -842,7 +938,7 @@ async def search_users(
             400,
         )
     page = max(1, int(page))
-    size = max(1, min(int(size), 100))
+    size = max(1, min(int(size), 500))
     rows, total = await backends.get_users_repo().list_page(
         str(query or "").strip(), wanted_role, page, size
     )
@@ -853,6 +949,7 @@ async def search_users(
 
 
 __all__ = [
+    "ACTIVITY_STATUSES",
     "ACTIVITY_TYPES",
     "AgentError",
     "MEMBER_STATUSES",

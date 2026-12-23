@@ -834,12 +834,13 @@ async def test_budget_is_checked_before_tool_execution(monkeypatch, env) -> None
 
 
 @pytest.mark.asyncio
-async def test_sixth_tool_call_in_one_round_is_not_executed(monkeypatch, env) -> None:
-    """单轮上限 5：第 6 个起不执行，但仍要回 tool 消息并记 denied 事件。"""
+async def test_extra_tool_calls_over_round_limit_are_not_executed(monkeypatch, env) -> None:
+    """超出单轮上限的调用不执行，但仍要回 tool 消息并记 denied 事件。"""
     _audit, events, _quota, activities, _capture = env
+    limit = executor.MAX_TOOL_CALLS_PER_ROUND
     calls = [
         _tool_call("search_activities", {"query": "x"}, f"call_{index}")
-        for index in range(6)
+        for index in range(limit + 1)
     ]
     upstream = ScriptedUpstream(
         [_completion("", tool_calls=calls), _completion("好了")]
@@ -849,16 +850,16 @@ async def test_sixth_tool_call_in_one_round_is_not_executed(monkeypatch, env) ->
     result = await _run(model=MODEL)
 
     assert result["content"] == "好了"
-    # 6 条 tool 消息都在（否则下一轮上游 400），但只有 5 个真的执行了。
+    # 所有 tool 消息都要在（否则下一轮上游 400），但只有前 limit 个真的执行了。
     tool_messages = [
         message
         for message in upstream.payloads[1]["messages"]
         if message["role"] == "tool"
     ]
-    assert len(tool_messages) == 6
-    assert "too_many_tool_calls" in tool_messages[5]["content"]
+    assert len(tool_messages) == limit + 1
+    assert "too_many_tool_calls" in tool_messages[limit]["content"]
     statuses = [row["status"] for row in events.rows]
-    assert statuses == ["executed"] * 5 + ["denied"]
+    assert statuses == ["executed"] * limit + ["denied"]
     assert result["events"][-1]["status"] == "denied"
 
 

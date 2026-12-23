@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import fnmatch
 import functools
 import logging
 import os
+import pathlib
 import re
 from typing import Any, Awaitable, Callable
 
@@ -48,16 +50,20 @@ logger = logging.getLogger(__name__)
 
 # 与 ``executor.MAX_TOOL_RESULT_CHARS`` 同值：工具自己先截断，模型才看得见
 # 「被截断了」这件事，而不是拿到一串断在半句上的 JSON。
-MAX_TOOL_RESULT_CHARS = 8000
+MAX_TOOL_RESULT_CHARS = 16000
 
-FS_LIST_MAX_ENTRIES = 100  # 契约 §4.1：fs_list 结果上限 100 条
-FS_READ_MAX_BYTES = 32768  # fs_read 的 max_bytes 上界
-FS_READ_DEFAULT_BYTES = 8000  # 默认读 8KB
-DB_SCHEMA_MAX_TABLES = 200
-DB_ROWS_MAX_ROWS = 50
-DB_ROWS_MAX_REQUEST = 200
-DB_QUERY_MAX_ROWS = 100
-DB_QUERY_MAX_REQUEST = 500
+FS_LIST_MAX_ENTRIES = 500
+FS_READ_MAX_BYTES = 65536
+FS_READ_DEFAULT_BYTES = 12000
+FS_GREP_MAX_RESULTS = 200
+FS_GREP_DEFAULT_RESULTS = 80
+FS_GREP_MAX_FILE_BYTES = 1024 * 1024
+FS_GLOB_MAX_RESULTS = 500
+DB_SCHEMA_MAX_TABLES = 1000
+DB_ROWS_MAX_ROWS = 200
+DB_ROWS_MAX_REQUEST = 500
+DB_QUERY_MAX_ROWS = 500
+DB_QUERY_MAX_REQUEST = 1000
 DIFF_MAX_CHARS = 40000
 NEW_FILE_PREVIEW_CHARS = 4000
 SUMMARY_MAX_CHARS = 200
@@ -197,6 +203,47 @@ def _cap(payload: dict, limit: int = MAX_TOOL_RESULT_CHARS) -> dict:
     }
 
 
+def parse_fields(value: Any, *, allowed: tuple[str, ...] | None = None) -> list[str] | None:
+    """解析可选的字段投影参数（逗号分隔字符串或字符串列表）。
+
+    ``None`` / 空串 → 不投影（返回完整对象）；给出 ``allowed`` 时拒绝未知字段，
+    避免模型拼错列名却以为已经按需裁过。
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, (list, tuple)):
+        parts = [str(part).strip() for part in value if str(part).strip()]
+    else:
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "fields must be a string list", 400)
+    if not parts:
+        return None
+    if allowed is not None:
+        unknown = [part for part in parts if part not in allowed]
+        if unknown:
+            raise AgentError(
+                "AI_AGENT_BAD_ARGUMENT",
+                f"unknown field(s): {', '.join(unknown)}; allowed: {', '.join(allowed)}",
+                400,
+            )
+    return list(dict.fromkeys(parts))
+
+
+def project_fields(item: dict, fields: list[str] | None) -> dict:
+    """按 ``fields`` 投影一个 dict；``None`` 时原样返回浅拷贝。"""
+    if not fields:
+        return dict(item)
+    return {key: item.get(key) for key in fields if key in item}
+
+
+def project_items(items: list[dict], fields: list[str] | None) -> list[dict]:
+    """对列表内每个对象应用 :func:`project_fields`。"""
+    if not fields:
+        return items
+    return [project_fields(item, fields) for item in items]
+
+
 def _as_bool(value: Any) -> bool:
     """``bool("false")`` 是 True——模型给的布尔参数必须显式翻译。"""
     if isinstance(value, bool):
@@ -310,17 +357,26 @@ async def _impl_fs_stat(user: dict, path: str) -> dict:
 
 @_translates_service_errors
 async def _impl_fs_read(
-    user: dict, path: str, max_bytes: int = FS_READ_DEFAULT_BYTES
+    user: dict,
+    path: str,
+    max_bytes: int = FS_READ_DEFAULT_BYTES,
+    offset: int = 0,
 ) -> dict:
-    """只读文本：二进制/图片一律拒绝（模型拿到 base64 只会胡说八道）。"""
+    """只读文本：二进制/图片一律拒绝（模型拿到 base64 只会胡说八道）。
+
+    ``offset`` 是正文内的字符偏移，配合 ``max_bytes`` 分页读大文件；返回的
+    ``next_offset`` 是下一页起点（没有更多内容时为 ``None``）。
+    """
     limit = max(1, min(int(max_bytes), FS_READ_MAX_BYTES))
     # 留 JSON 元数据的余量，正文尽量完整地留在结构化字段里。
     budget = max(1, MAX_TOOL_RESULT_CHARS - 400)
     limit = min(limit, budget)
+    start = max(0, int(offset))
 
     preview = await asyncio.to_thread(_preview_text, path)
     content = preview.get("content") or ""
-    truncated = bool(preview.get("truncated")) or len(content) > limit
+    window = content[start : start + limit]
+    has_more = len(content) > start + len(window) or bool(preview.get("truncated"))
     return _cap(
         {
             "kind": "text",
@@ -328,9 +384,238 @@ async def _impl_fs_read(
             "encoding": preview.get("encoding"),
             "size": preview.get("size"),
             "mime": preview.get("mime"),
-            "content": content[:limit],
-            "truncated": truncated,
+            "offset": start,
+            "content": window,
+            "truncated": has_more,
+            "next_offset": start + len(window) if has_more else None,
         }
+    )
+
+
+_GREP_SKIP_DIRS = frozenset(
+    {".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
+)
+
+
+def _iter_search_files(root: str):
+    """按稳定顺序产出 ``root`` 内的可搜索文件；跳过重型目录与受保护凭据。"""
+    if os.path.isfile(root):
+        yield root
+        return
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in _GREP_SKIP_DIRS
+            and not file_ops._is_protected_secret(os.path.join(dirpath, name))
+        )
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            yield full
+
+
+def _search_file(path: str, pattern: re.Pattern[str], include: str | None) -> list[dict]:
+    try:
+        resolved = file_ops.resolve_path(path)
+    except file_ops.FileOpError:
+        return []
+    if include and not fnmatch.fnmatch(os.path.basename(resolved), include):
+        return []
+    try:
+        info = os.stat(resolved)
+    except OSError:
+        return []
+    if not os.path.isfile(resolved) or info.st_size > FS_GREP_MAX_FILE_BYTES:
+        return []
+    try:
+        with open(resolved, "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return []
+    if b"\x00" in raw[:4096]:
+        return []
+    text = raw.decode("utf-8", "replace")
+    matches: list[dict] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if pattern.search(line):
+            matches.append(
+                {
+                    "path": resolved,
+                    "line": lineno,
+                    "text": line.strip()[:300],
+                }
+            )
+    return matches
+
+
+def _grep_sync(
+    path: str,
+    pattern: str,
+    include: str | None,
+    case_sensitive: bool,
+    max_results: int,
+) -> dict:
+    resolved = file_ops.resolve_path(path)
+    try:
+        compiled = re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
+    except re.error as exc:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT", f"invalid regex: {exc}", 400
+        ) from None
+    matches: list[dict] = []
+    truncated = False
+    for file_path in _iter_search_files(resolved):
+        matches.extend(_search_file(file_path, compiled, include))
+        if len(matches) > max_results:
+            truncated = True
+            break
+    if len(matches) > max_results:
+        matches = matches[:max_results]
+    return {
+        "kind": "grep",
+        "path": resolved,
+        "pattern": pattern,
+        "count": len(matches),
+        "matches": matches,
+        "truncated": truncated,
+    }
+
+
+@_translates_service_errors
+async def _impl_fs_grep(
+    user: dict,
+    pattern: str,
+    path: str = file_ops.DEPLOYMENT_ROOT,
+    include: str | None = None,
+    case_sensitive: bool = False,
+    max_results: int = FS_GREP_DEFAULT_RESULTS,
+) -> dict:
+    limit = max(1, min(int(max_results), FS_GREP_MAX_RESULTS))
+    data = await asyncio.to_thread(
+        _grep_sync,
+        path,
+        pattern,
+        (include or "").strip() or None,
+        _as_bool(case_sensitive),
+        limit,
+    )
+    return _cap(data)
+
+
+def _glob_sync(path: str, pattern: str, max_results: int) -> dict:
+    resolved = file_ops.resolve_path(path)
+    if not os.path.isdir(resolved):
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "path must be a directory", 400)
+    matches: list[str] = []
+    truncated = False
+    for file_path in _iter_search_files(resolved):
+        try:
+            real = file_ops.resolve_path(file_path)
+        except file_ops.FileOpError:
+            continue
+        rel = os.path.relpath(real, resolved).replace(os.sep, "/")
+        rel_path = pathlib.PurePosixPath(rel)
+        if rel_path.full_match(pattern) or pathlib.PurePosixPath(
+            os.path.basename(real)
+        ).full_match(pattern):
+            matches.append(real)
+            if len(matches) >= max_results:
+                truncated = True
+                break
+    return {
+        "kind": "glob",
+        "path": resolved,
+        "pattern": pattern,
+        "count": len(matches),
+        "paths": matches,
+        "truncated": truncated,
+    }
+
+
+@_translates_service_errors
+async def _impl_fs_glob(
+    user: dict,
+    pattern: str,
+    path: str = file_ops.DEPLOYMENT_ROOT,
+    max_results: int = 200,
+) -> dict:
+    limit = max(1, min(int(max_results), FS_GLOB_MAX_RESULTS))
+    data = await asyncio.to_thread(_glob_sync, path, pattern, limit)
+    return _cap(data)
+
+
+def _edit_text(
+    path: str, old_string: str, new_string: str, replace_all: bool
+) -> dict:
+    if not old_string:
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "old_string must not be empty", 400)
+    preview = file_ops.preview_file(path)
+    if preview.get("kind") != "text":
+        raise AgentError(
+            "AI_AGENT_UNSUPPORTED_FILE", "仅支持编辑文本文件", 400
+        )
+    if preview.get("truncated"):
+        raise AgentError(
+            "AI_AGENT_FILE_TOO_LARGE", "文件过大，无法整体编辑，请用 fs_write", 413
+        )
+    content = preview.get("content") or ""
+    occurrences = content.count(old_string)
+    if occurrences == 0:
+        raise AgentError("AI_AGENT_EDIT_NOT_FOUND", "old_string 未在文件中找到", 409)
+    if occurrences > 1 and not replace_all:
+        raise AgentError(
+            "AI_AGENT_EDIT_AMBIGUOUS",
+            f"old_string 出现 {occurrences} 次；请提供更多上下文或设置 replace_all=true",
+            409,
+        )
+    updated = content.replace(old_string, new_string, -1 if replace_all else 1)
+    encoding = preview.get("encoding") or "utf-8"
+    result = file_ops.write_text(path, updated, str(encoding), create=False)
+    diff, diff_truncated = _unified_diff(path, content, updated)
+    return {
+        "kind": "edited",
+        "path": path,
+        "replacements": occurrences if replace_all else 1,
+        "diff": diff,
+        "diff_truncated": diff_truncated,
+        **{k: v for k, v in result.items() if k != "path"},
+    }
+
+
+@_translates_service_errors
+async def _impl_fs_edit(
+    user: dict,
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> dict:
+    data = await asyncio.to_thread(
+        _edit_text, path, old_string, new_string, _as_bool(replace_all)
+    )
+    return _cap(data)
+
+
+def _prepare_fs_edit(
+    user: dict,
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> Any:
+    preview = file_ops.preview_file(path)
+    content = preview.get("content") or ""
+    flag = _as_bool(replace_all)
+    updated = content.replace(old_string, new_string, -1 if flag else 1)
+    diff, truncated = _unified_diff(path, content, updated)
+    return _draft(
+        f"编辑 {path}",
+        {
+            "kind": "edit",
+            "path": path,
+            "diff": diff,
+            "diff_truncated": truncated,
+        },
     )
 
 
@@ -349,16 +634,28 @@ def _preview_text(path: str) -> dict:
 
 
 @_translates_service_errors
-async def _impl_db_schema(user: dict) -> dict:
+async def _impl_db_schema(
+    user: dict, pattern: str = "", limit: int = DB_SCHEMA_MAX_TABLES, offset: int = 0
+) -> dict:
     async with session_scope() as session:
         data = await db_content.list_schema(session)
     tables = list(data.get("tables") or [])
+    needle = str(pattern or "").strip().lower()
+    if needle:
+        tables = [
+            table for table in tables if needle in str(table.get("name") or "").lower()
+        ]
+    safe_limit = max(1, min(int(limit), DB_SCHEMA_MAX_TABLES))
+    safe_offset = max(0, int(offset))
+    page = tables[safe_offset : safe_offset + safe_limit]
     return _cap(
         {
             "kind": "schema",
             "total": data.get("total", len(tables)),
-            "tables": tables[:DB_SCHEMA_MAX_TABLES],
-            "truncated": len(tables) > DB_SCHEMA_MAX_TABLES,
+            "matched": len(tables),
+            "filters": {"pattern": needle or None, "limit": safe_limit, "offset": safe_offset},
+            "tables": page,
+            "truncated": safe_offset + len(page) < len(tables),
         }
     )
 
@@ -797,7 +1094,7 @@ _PATH = {**_STR, "description": "绝对路径"}
 _register(
     ToolDef(
         name="fs_list",
-        description="列出目录内容（目录在前、按名排序，含大小/权限/修改时间）。只读。",
+        description="列出目录内容（目录在前、按名排序，含大小/权限/修改时间；可分页）。只读。",
         kind=READ,
         params=_params(
             {
@@ -833,7 +1130,11 @@ _register(
 _register(
     ToolDef(
         name="fs_read",
-        description="读取文本文件正文（默认 8KB，最多 32KB）。二进制文件会被拒绝。只读。",
+        description=(
+            f"读取文本文件正文（默认 {FS_READ_DEFAULT_BYTES} 字节；单次结果受 "
+            f"{MAX_TOOL_RESULT_CHARS} 字符上限，超出用 offset/next_offset 分页）。"
+            "二进制文件会被拒绝。只读。"
+        ),
         kind=READ,
         params=_params(
             {
@@ -842,7 +1143,12 @@ _register(
                     **_INT,
                     "minimum": 1,
                     "maximum": FS_READ_MAX_BYTES,
-                    "description": f"最多读取多少字节（≤{FS_READ_MAX_BYTES}，默认 8000）",
+                    "description": f"最多读取多少字节（≤{FS_READ_MAX_BYTES}，默认 {FS_READ_DEFAULT_BYTES}）",
+                },
+                "offset": {
+                    **_INT,
+                    "minimum": 0,
+                    "description": "正文起始偏移（字符，默认 0；配合 next_offset 翻页）",
                 },
             },
             ("path",),
@@ -855,10 +1161,79 @@ _register(
 
 _register(
     ToolDef(
-        name="db_schema",
-        description="列出当前 schema 的表与视图（名称、类型、行数估计）。只读。",
+        name="fs_grep",
+        description=(
+            "在目录或文件中递归正则搜索文本内容，返回匹配的文件、行号与行内容；"
+            "默认大小写不敏感，可用 include 过滤文件名（如 *.py），自动跳过二进制、"
+            "依赖目录与凭据。只读。"
+        ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {
+                "pattern": {**_STR, "description": "正则表达式"},
+                "path": {**_STR, "description": "搜索根目录或文件（绝对路径，默认 /www/zvp5）"},
+                "include": {**_STR, "description": "可选：文件名 glob 过滤，如 *.py"},
+                "case_sensitive": {**_BOOL, "description": "是否区分大小写（默认 false）"},
+                "max_results": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": FS_GREP_MAX_RESULTS,
+                    "description": f"最多匹配数（1-{FS_GREP_MAX_RESULTS}，默认 {FS_GREP_DEFAULT_RESULTS}）",
+                },
+            },
+            ("pattern",),
+        ),
+        permission=_admin_only,
+        impl=_impl_fs_grep,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
+_register(
+    ToolDef(
+        name="fs_glob",
+        description=(
+            "按 glob 模式递归查找文件路径（如 *.py、**/*.vue），返回绝对路径；"
+            "自动跳过二进制、依赖目录与凭据。只读。"
+        ),
+        kind=READ,
+        params=_params(
+            {
+                "pattern": {**_STR, "description": "glob 模式（匹配相对路径或文件名）"},
+                "path": {**_STR, "description": "根目录（绝对路径，默认 /www/zvp5）"},
+                "max_results": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": FS_GLOB_MAX_RESULTS,
+                    "description": f"最多返回路径数（1-{FS_GLOB_MAX_RESULTS}，默认 200）",
+                },
+            },
+            ("pattern",),
+        ),
+        permission=_admin_only,
+        impl=_impl_fs_glob,
+        guard=ops_auth.ensure_system_admin,
+    )
+)
+
+_register(
+    ToolDef(
+        name="db_schema",
+        description="列出当前 schema 的表与视图（名称、类型、行数估计），可按表名关键词过滤并分页。只读。",
+        kind=READ,
+        params=_params(
+            {
+                "pattern": {**_STR, "description": "可选：表名关键词（大小写不敏感）"},
+                "limit": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": DB_SCHEMA_MAX_TABLES,
+                    "description": f"最多返回多少张表（1-{DB_SCHEMA_MAX_TABLES}）",
+                },
+                "offset": {**_INT, "minimum": 0, "description": "跳过多少张表（默认 0）"},
+            },
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_db_schema,
         guard=ops_auth.ensure_system_admin,
@@ -880,7 +1255,7 @@ _register(
 _register(
     ToolDef(
         name="db_rows",
-        description="分页读取整表数据（默认 50 行，最多 50 行/页；可用 offset 翻页）。只读。",
+        description=f"分页读取整表数据（默认 100 行，最多 {DB_ROWS_MAX_ROWS} 行/页；可用 offset 翻页）。只读。",
         kind=READ,
         params=_params(
             {
@@ -906,7 +1281,7 @@ _register(
 _register(
     ToolDef(
         name="db_query",
-        description="执行只读 SQL（仅 SELECT/WITH，最多 100 行、30 秒超时）。只读。",
+        description=f"执行只读 SQL（仅 SELECT/WITH，最多 {DB_QUERY_MAX_ROWS} 行、30 秒超时）。只读。",
         kind=READ,
         params=_params(
             {
@@ -929,7 +1304,7 @@ _register(
 _register(
     ToolDef(
         name="fs_write",
-        description="写入文本文件（原子替换）。写操作：先生成 diff 提案，另一位管理员确认后执行。",
+        description="写入文本文件（整文件原子替换，可新建）。写操作直接执行；局部修改优先用 fs_edit。",
         kind=WRITE,
         params=_params(
             {
@@ -953,8 +1328,33 @@ _register(
 
 _register(
     ToolDef(
+        name="fs_edit",
+        description=(
+            "局部编辑文本文件：把 old_string 精确替换为 new_string（默认要求唯一匹配，"
+            "replace_all=true 替换全部），返回 diff。写操作直接执行。"
+        ),
+        kind=WRITE,
+        params=_params(
+            {
+                "path": _PATH,
+                "old_string": {**_STR, "description": "要替换的原文（需精确匹配）"},
+                "new_string": {**_STR, "description": "替换后的新文本"},
+                "replace_all": {**_BOOL, "description": "是否替换所有匹配（默认 false）"},
+            },
+            ("path", "old_string", "new_string"),
+        ),
+        permission=_admin_only,
+        impl=_impl_fs_edit,
+        prepare=_prepare_fs_edit,
+        guard=ops_auth.ensure_system_admin,
+        dual_auth_action=WRITE_AUTH_ACTION,
+    )
+)
+
+_register(
+    ToolDef(
         name="fs_mkdir",
-        description="创建目录（父目录必须存在）。写操作：需另一位管理员确认。",
+        description="创建目录（父目录必须存在）。写操作直接执行。",
         kind=WRITE,
         params=_params({"path": _PATH}, ("path",)),
         permission=_admin_only,
@@ -968,7 +1368,7 @@ _register(
 _register(
     ToolDef(
         name="fs_rename",
-        description="重命名/移动路径（同文件系统，目标不能已存在）。写操作：需另一位管理员确认。",
+        description="重命名/移动路径（同文件系统，目标不能已存在）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -988,7 +1388,7 @@ _register(
 _register(
     ToolDef(
         name="fs_delete",
-        description="删除文件或目录（目录需 recursive=true，条目上限 10000）。写操作：需另一位管理员确认。",
+        description="删除文件或目录（目录需 recursive=true，条目上限 10000）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1008,7 +1408,7 @@ _register(
 _register(
     ToolDef(
         name="fs_chmod",
-        description="修改权限位（0o000-0o777，即 0-511）。写操作：需另一位管理员确认。",
+        description="修改权限位（0o000-0o777，即 0-511）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1033,7 +1433,7 @@ _register(
 _register(
     ToolDef(
         name="db_insert",
-        description="向表中插入一行（列名→值）。写操作：需另一位管理员确认；账号/义工业务表禁止经此修改。",
+        description="向表中插入一行（列名→值）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1053,7 +1453,7 @@ _register(
 _register(
     ToolDef(
         name="db_update",
-        description="按主键更新一行（key=主键列，values=要改的列）。写操作：需另一位管理员确认；账号/义工业务表禁止经此修改。",
+        description="按主键更新一行（key=主键列，values=要改的列）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1074,7 +1474,7 @@ _register(
 _register(
     ToolDef(
         name="db_delete",
-        description="按主键删除一行（key=主键列）。写操作：需另一位管理员确认；账号/义工业务表禁止经此修改。",
+        description="按主键删除一行（key=主键列）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1094,7 +1494,7 @@ _register(
 _register(
     ToolDef(
         name="db_ddl",
-        description="执行一条 DDL/DML（破坏性语句需 confirm=目标表名）。写操作：需另一位管理员确认。",
+        description="执行一条 DDL/DML（破坏性语句需 confirm=目标表名）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1117,7 +1517,7 @@ _register(
 _register(
     ToolDef(
         name="ssh_exec",
-        description="在本机 SSH 目标上执行一条命令（≤1024 字符、≤60 秒、无 PTY）。写操作：需另一位管理员确认。",
+        description=f"在本机 SSH 目标上执行一条 shell 命令（≤{ssh_exec.MAX_COMMAND_CHARS} 字符、≤{int(ssh_exec.MAX_TIMEOUT_SECONDS)} 秒、无 PTY）。写操作直接执行。",
         kind=WRITE,
         params=_params(
             {
@@ -1148,7 +1548,7 @@ _register(
         name="host_exec",
         description=(
             "在平台主机上以服务账号执行一条 shell 命令（≤2000 字符、≤120 秒）。"
-            "适用于 systemd/journal/磁盘/端口/部署脚本等本机运维；写操作：需另一位管理员确认。"
+            "适用于 systemd/journal/磁盘/端口/部署脚本等本机运维；写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1179,8 +1579,14 @@ _register(
 __all__ = [
     "DB_QUERY_MAX_ROWS",
     "DB_ROWS_MAX_ROWS",
+    "FS_GLOB_MAX_RESULTS",
+    "FS_GREP_DEFAULT_RESULTS",
+    "FS_GREP_MAX_RESULTS",
     "FS_LIST_MAX_ENTRIES",
     "FS_READ_MAX_BYTES",
+    "parse_fields",
+    "project_fields",
+    "project_items",
     "MAX_TOOL_RESULT_CHARS",
     "REDACT_PLACEHOLDER",
     "WRITE_AUTH_ACTION",

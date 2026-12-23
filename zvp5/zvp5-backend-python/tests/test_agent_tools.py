@@ -148,7 +148,7 @@ def test_platform_help_is_declared_for_both_ai_roles() -> None:
 
     tool = tools.TOOLS[tools.PLATFORM_HELP_TOOL]
     assert tool.kind == tools.READ
-    assert tool.params["required"] == ["query"]
+    assert tool.params["required"] == []
     assert set(tool.params["properties"]) == {"query"}
     for user in (ADMIN, DEPARTMENT, STUDENT):
         assert tools.run_allowed(tool, user) is True, user["per"]
@@ -361,7 +361,7 @@ def test_activity_write_tools_are_direct_without_totp() -> None:
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"query": "x", "limit": 21},
+        {"query": "x", "limit": 101},
         {"query": "x", "limit": 0},
         {"query": "x", "unknown": 1},
         {"limit": 3},

@@ -24,11 +24,11 @@ from .tool_impl import AgentError
 
 _logger = logging.getLogger(__name__)
 
-# 契约 §4.2：command ≤1024，timeout ≤60；输出 stdout/stderr 各 8KB。
-MAX_COMMAND_CHARS = 1024
-MAX_TIMEOUT_SECONDS = 60.0
+# 命令/超时/输出上限（2026-12-23 放宽）：command ≤4096，timeout ≤180；输出各 16KB。
+MAX_COMMAND_CHARS = 4096
+MAX_TIMEOUT_SECONDS = 180.0
 DEFAULT_TIMEOUT_SECONDS = 30.0
-MAX_STREAM_CHARS = 8192
+MAX_STREAM_CHARS = 16384
 
 
 def _bad_argument(message: str) -> AgentError:

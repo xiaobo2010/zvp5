@@ -30,13 +30,29 @@ from typing import Any
 from db import backends
 
 from . import ops_auth, tool_impl
-from .ops_tools import _cap, _draft, _params
+from .ops_tools import _cap, _draft, _params, parse_fields, project_items
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _member_writer, _privileged, _register
 
 logger = logging.getLogger(__name__)
 
-MAX_USERS_PAGE = 100
+MAX_USERS_PAGE = 500
+USER_SEARCH_FIELDS = (
+    "_id",
+    "id",
+    "name",
+    "sex",
+    "roles",
+    "class_id",
+    "group",
+    "past",
+    "banned",
+    "ban_reason",
+    "ban_until",
+    "ban_source",
+    "ban_rule",
+    "ban_permanent",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -64,13 +80,18 @@ async def _impl_user_search(
     role: str = "",
     page: int = 1,
     size: int = 10,
+    fields: str | None = None,
 ) -> dict:
+    wanted_fields = parse_fields(fields, allowed=USER_SEARCH_FIELDS)
+    data = await tool_impl.search_users(
+        user, query=query, role=role, page=page, size=size
+    )
     return _cap(
         {
             "kind": "users",
-            **await tool_impl.search_users(
-                user, query=query, role=role, page=page, size=size
-            ),
+            **data,
+            "users": project_items(data["users"], wanted_fields),
+            "fields": wanted_fields or list(USER_SEARCH_FIELDS),
         }
     )
 
@@ -266,6 +287,10 @@ _register(
                     "maximum": MAX_USERS_PAGE,
                     "description": f"每页条数（1-{MAX_USERS_PAGE}，默认 10）",
                 },
+                "fields": {
+                    **_STR,
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(USER_SEARCH_FIELDS) + "）",
+                },
             },
             (),
         ),
@@ -281,7 +306,7 @@ _register(
         name="user_set_class",
         description=(
             "把用户移入某个班级（class_id 为空 = 移出当前班级）。只改班级归属，"
-            "不改角色/密码/学号。写操作：先生成提案，确认后执行。"
+            "不改角色/密码/学号。写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -307,7 +332,7 @@ _register(
         name="activity_create",
         description=(
             "创建义工活动（初始状态 pending）。创建人/负责人/审核人字段由服务端取当前"
-            "登录用户，模型不可指定。写操作：先生成提案，确认后执行。"
+            "登录用户，模型不可指定。写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -336,7 +361,7 @@ _register(
         name="activity_update",
         description=(
             "修改活动名称/描述（只允许这两个字段；创建人、状态、审核人不可经此修改）。"
-            "写操作：先生成提案，确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -360,7 +385,7 @@ _register(
         name="activity_review",
         description=(
             "审核活动（pending → effective/refused）。审核人由服务端写为当前登录用户。"
-            "写操作：先生成提案，确认后执行；并发下以库内状态做 CAS，冲突返回 409。"
+            "写操作直接执行；并发下以库内状态做 CAS，冲突返回 409。"
         ),
         kind=WRITE,
         params=_params(

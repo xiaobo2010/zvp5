@@ -3,6 +3,8 @@
 > 状态：**契约冻结**。基线：`feature/agent-core` 工作区（活动域 agent 已落地并通过 101 项测试）。
 > 本文只定义「扩到运维」的增量与不可协商的不变量；活动域既有行为不改变。
 > **2026-12 权限放开修订（最高优先级）**：全部工具权限放开——任何通过 AI 面鉴权的角色都拿到同一份完整工具声明（`tool_specs` 不再按角色裁剪），工具级 permission 恒真；guard 统一为 `ops_auth.ensure_active_operator`（只现查库确认账号存在且未封禁，不要求 admin）。**全部写工具 `direct=True` 直接执行**：不建提案、不需要管理员授权、不需要双人动态码 / TOTP；`/proposals/{oid}/confirm` 仅保留兼容旧提案，不再要求 `totp_code`。通用 DB 写的表级 policy 拦截对 Agent 放行。新增批量/检查/历史 IP 封禁工具与只读观测工具 `port_list` / `process_list` / `disk_usage`；下文历史条款与本节冲突时以本节为准。
+> **2026-12-23 工具粒度优化**：新增 OpenCode 风格的 `fs_edit`（按精确文本局部替换并返回 diff）、`fs_grep`（递归正则搜索）、`fs_glob`（glob 查路径）；`fs_read` 支持 `offset`/`next_offset` 分页。单次工具结果上限放宽到 16000 字符，`fs_list`/`db_rows`/`db_query`/`host_exec`/`ssh_exec` 的上限与超时同步放宽，单轮工具调用上限 12；工具描述统一改为「写操作直接执行」口径。
+> **2026-12-23 私有工具细粒度优化**：读工具普遍支持按需投影 `fields`、分页 `page`/`offset`、`limit`/`size` 上限放宽与更完整过滤；`platform_logs` 支持分页、`data_chars`、字段投影与 500 条/页；`ai_call_logs` 支持 90 天窗口、分页、`model`/`key_scope`/`purpose`/`request_id`/`provider` 过滤与 `fields`；`ai_gateway_status`/`ai_prompt_audit_list`/`attachment_stats`/`volunteer_audit`/`settings_snapshot`/`scheduler_jobs`/`scheduler_status`/`agent_queue_status`（`include_runs`）/`user_lookup`/`ban_history`/`port_list`/`process_list`/`nginx_ip_ban_history`/`db_schema`/`user_search`/`list_activities`/`list_activity_members`/`user_activities`/`list_groups`/`activity_statistics`/`user_volunteer_time`/`script_catalog` 均补充可按需参数与更完整的返回信息。
 > **2026-10-29 命名与安全修订**：AI 产品统一称 **ZVAgent**（「智能体 / AI 助手 / Agent」同指此产品，「AI 网关」仍是模块名）；新增只读 `ban_history`、只读场景与 fail-closed 审核语义，见 §10。
 
 ---

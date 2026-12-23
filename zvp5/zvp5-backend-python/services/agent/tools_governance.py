@@ -52,7 +52,14 @@ from util.serialization import iso_space_seconds
 from util.user import get_user_display_name
 
 from . import ops_auth
-from .ops_tools import _admin_only, _cap, _draft
+from .ops_tools import (
+    _admin_only,
+    _as_bool,
+    _cap,
+    _draft,
+    parse_fields,
+    project_items,
+)
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
 
@@ -63,19 +70,20 @@ logger = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- #
 
 GATEWAY_DAYS_MIN = 1
-GATEWAY_DAYS_MAX = 30
+GATEWAY_DAYS_MAX = 365
 GATEWAY_DEFAULT_DAYS = 7
 # 7 天内到期算「即将失效」：key 的到期是硬失效，留一周给人换凭据。
 KEY_EXPIRY_SOON_DAYS = 7
 # 异常清单一条查询最多取多少行（治理面板不需要全量，也不该全量）。
-KEY_SCAN_MAX = 100
+KEY_SCAN_MAX = 500
 STATUS_TOP_USERS = 5
 STATUS_TOP_MODELS = 5
+STATUS_TOP_MAX = 50
 
 PROMPT_DAYS_MIN = 1
 PROMPT_DAYS_MAX = 90
 PROMPT_DEFAULT_DAYS = 7
-PROMPT_PAGE_MAX = 50
+PROMPT_PAGE_MAX = 200
 PROMPT_PAGE_DEFAULT = 20
 
 ATTACHMENT_GC_RETENTION_DEFAULT = 3
@@ -86,9 +94,11 @@ ATTACHMENT_GC_BATCH_DEFAULT = 3
 VOLUNTEER_DAYS_DEFAULT = 30
 VOLUNTEER_DAYS_MAX = 365
 # 逐个活动取成员是一活动一条查询；扫太多会让一次只读变成几十次往返。
-VOLUNTEER_SCAN_MAX = 30
+VOLUNTEER_SCAN_MAX = 100
+VOLUNTEER_SCAN_MAX_REQUEST = 300
 # 三类异常各列 10 条，合计 30 条（契约上限）。
 VOLUNTEER_ITEMS_PER_BUCKET = 10
+VOLUNTEER_ITEMS_MAX = 100
 
 QUOTA_LIMIT_MAX = 100_000
 # 用户侧额度只有一个 AF 池（V051）：agent 的 ai_quota_set 仅接受 ``af``，
@@ -253,6 +263,7 @@ def _params(properties: dict, required: tuple[str, ...]) -> dict:
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
 _OBJ = {"type": "object"}
+_BOOL = {"type": "boolean"}
 
 
 # --------------------------------------------------------------------------- #
@@ -358,9 +369,13 @@ async def _api_key_anomalies(now: datetime) -> dict:
 
 
 async def _impl_ai_gateway_status(
-    user: dict, user_oid: str | None = None, days: int = GATEWAY_DEFAULT_DAYS
+    user: dict,
+    user_oid: str | None = None,
+    days: int = GATEWAY_DEFAULT_DAYS,
+    top_n: int = STATUS_TOP_MODELS,
 ) -> dict:
     window = _clamp(days, GATEWAY_DAYS_MIN, GATEWAY_DAYS_MAX, GATEWAY_DEFAULT_DAYS)
+    top = max(1, min(int(top_n), STATUS_TOP_MAX))
     until = datetime.now()
     since = until - timedelta(days=window)
 
@@ -385,12 +400,12 @@ async def _impl_ai_gateway_status(
         stats.get("by_model") or [],
         key=lambda row: int(row.get("calls") or 0),
         reverse=True,
-    )[:STATUS_TOP_MODELS]
+    )[:top]
     top_users = sorted(
         stats.get("by_user") or [],
         key=lambda row: int(row.get("calls") or 0),
         reverse=True,
-    )[:STATUS_TOP_USERS]
+    )[:top]
 
     return _cap(
         {
@@ -426,6 +441,16 @@ async def _impl_ai_gateway_status(
 # --------------------------------------------------------------------------- #
 
 
+PROMPT_ENTRY_FIELDS = (
+    "oid",
+    "user_oid",
+    "purpose",
+    "roles_snapshot",
+    "prompt_chars",
+    "created_at",
+)
+
+
 async def _impl_ai_prompt_audit_list(
     user: dict,
     oid: str | None = None,
@@ -434,7 +459,9 @@ async def _impl_ai_prompt_audit_list(
     days: int = PROMPT_DEFAULT_DAYS,
     page: int = 1,
     page_size: int = PROMPT_PAGE_DEFAULT,
+    fields: str | None = None,
 ) -> dict:
+    wanted_fields = parse_fields(fields, allowed=PROMPT_ENTRY_FIELDS)
     repo = backends.get_ai_prompt_audit_repo()
 
     if oid:
@@ -484,7 +511,21 @@ async def _impl_ai_prompt_audit_list(
 
     rows = await repo.list_page(page=page_no, page_size=size, **filters)
     total = await repo.count(**filters)
-
+    entries = project_items(
+        [
+            {
+                "oid": str(row.get("_id") or ""),
+                "user_oid": row.get("user_oid"),
+                "purpose": row.get("purpose"),
+                "roles_snapshot": row.get("roles_snapshot"),
+                "prompt_chars": int(row.get("prompt_chars") or 0),
+                "created_at": _iso(row.get("created_at")),
+            }
+            for row in rows
+        ],
+        wanted_fields,
+    )
+    total_int = int(total or 0)
     return _cap(
         {
             "kind": "ai_prompt_audit_list",
@@ -492,19 +533,11 @@ async def _impl_ai_prompt_audit_list(
             "pagination": {
                 "page": page_no,
                 "page_size": size,
-                "total": int(total or 0),
+                "total": total_int,
+                "total_pages": max(0, (total_int + size - 1) // size),
             },
-            "entries": [
-                {
-                    "oid": str(row.get("_id") or ""),
-                    "user_oid": row.get("user_oid"),
-                    "purpose": row.get("purpose"),
-                    "roles_snapshot": row.get("roles_snapshot"),
-                    "prompt_chars": int(row.get("prompt_chars") or 0),
-                    "created_at": _iso(row.get("created_at")),
-                }
-                for row in rows
-            ],
+            "entries": entries,
+            "fields": wanted_fields or list(PROMPT_ENTRY_FIELDS),
             "note": "列表只回元数据，不含正文；要看正文用 oid 参数（会写访问审计）",
         }
     )
@@ -526,14 +559,15 @@ def _bucket(groups: list[dict], field: str) -> list[dict]:
     return sorted(buckets.values(), key=lambda item: (-item["files"], item["key"]))
 
 
-async def _impl_attachment_stats(user: dict) -> dict:
+async def _impl_attachment_stats(
+    user: dict, include_groups: bool = False
+) -> dict:
     snapshot = await backends.get_files_repo().count_snapshot()
     groups = list(snapshot.get("groups") or [])
     total_files = sum(int(group.get("files") or 0) for group in groups)
     total_bytes = sum(int(group.get("bytes") or 0) for group in groups)
     orphans = dict(snapshot.get("orphans") or {})
-    return _cap(
-        {
+    payload = {
             "kind": "attachment_stats",
             "totals": {"files": total_files, "bytes": total_bytes},
             "by_kind": _bucket(groups, "kind"),
@@ -551,8 +585,10 @@ async def _impl_attachment_stats(user: dict) -> dict:
                 ),
             },
             "note": "计数来自单条 GROUP BY 聚合，字节数取 SIZE_BYTES，从不读 CONTENT",
-        }
-    )
+    }
+    if _as_bool(include_groups):
+        payload["groups"] = groups
+    return _cap(payload)
 
 
 async def _impl_attachment_gc_preview(
@@ -592,14 +628,19 @@ async def _impl_attachment_gc_preview(
 
 
 async def _impl_volunteer_audit(
-    user: dict, days: int = VOLUNTEER_DAYS_DEFAULT
+    user: dict,
+    days: int = VOLUNTEER_DAYS_DEFAULT,
+    limit: int = VOLUNTEER_ITEMS_PER_BUCKET,
+    max_activities: int = VOLUNTEER_SCAN_MAX,
 ) -> dict:
     window = _clamp(days, 1, VOLUNTEER_DAYS_MAX, VOLUNTEER_DAYS_DEFAULT)
+    item_limit = max(1, min(int(limit), VOLUNTEER_ITEMS_MAX))
+    scan_limit = max(1, min(int(max_activities), VOLUNTEER_SCAN_MAX_REQUEST))
     since = datetime.now() - timedelta(days=window)
 
     activities, total = await backends.get_activities_repo().list_raw(
         search="", atypes=None, status=None, sort="date", asc=False, page=1,
-        size=VOLUNTEER_SCAN_MAX,
+        size=scan_limit,
     )
     scanned = [
         activity
@@ -623,7 +664,7 @@ async def _impl_volunteer_audit(
         }
         if not members:
             counts["zero_member_activities"] += 1
-            if len(zero_member) < VOLUNTEER_ITEMS_PER_BUCKET:
+            if len(zero_member) < item_limit:
                 zero_member.append(dict(identity))
             continue
 
@@ -652,13 +693,13 @@ async def _impl_volunteer_audit(
             }
             if duration == 0:
                 counts["zero_duration_records"] += 1
-                if len(zero_duration) < VOLUNTEER_ITEMS_PER_BUCKET:
+                if len(zero_duration) < item_limit:
                     zero_duration.append(record)
                 continue
             baseline = standard.get(mode, 0.0)
             if baseline > 0 and duration < baseline:
                 counts["duration_gaps"] += 1
-                if len(gaps) < VOLUNTEER_ITEMS_PER_BUCKET:
+                if len(gaps) < item_limit:
                     gaps.append(
                         {
                             **record,
@@ -685,11 +726,12 @@ async def _impl_volunteer_audit(
             "zero_duration_records": zero_duration,
             "listed": listed,
             "truncated": truncated,
+            "filters": {"limit_per_bucket": item_limit, "max_activities": scan_limit},
             "standard_basis": "max_duration_within_activity_mode",
             "note": (
                 "ACTIVITIES 没有标准时长列，缺口基准取同一活动同一 mode 的满额时长；"
                 "activities_scanned 只覆盖最近 "
-                f"{VOLUNTEER_SCAN_MAX} 个活动（每活动一条成员查询）"
+                f"{scan_limit} 个活动（每活动一条成员查询）"
             ),
         }
     )
@@ -1085,8 +1127,8 @@ _register(
         name="ai_gateway_status",
         description=(
             "AI 网关治理面板：站点与指定用户的额度快照、按模型/状态的调用统计、"
-            "平台 key 的异常清单（已禁用/已过期/7 天内到期，只回元数据）、"
-            "调用量 Top 5 用户。只读。"
+            f"平台 key 的异常清单（已禁用/已过期/{KEY_EXPIRY_SOON_DAYS} 天内到期，只回元数据）、"
+            f"调用量 Top {STATUS_TOP_USERS} 用户（top_n 可调）。只读。"
         ),
         kind=READ,
         params=_params(
@@ -1097,6 +1139,12 @@ _register(
                     "minimum": GATEWAY_DAYS_MIN,
                     "maximum": GATEWAY_DAYS_MAX,
                     "description": f"统计窗口天数（1-{GATEWAY_DAYS_MAX}，默认 7）",
+                },
+                "top_n": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": STATUS_TOP_MAX,
+                    "description": f"Top 模型/用户条数（1-{STATUS_TOP_MAX}，默认 5）",
                 },
             },
             (),
@@ -1133,6 +1181,10 @@ _register(
                     "maximum": PROMPT_PAGE_MAX,
                     "description": f"每页条数（1-{PROMPT_PAGE_MAX}，默认 20）",
                 },
+                "fields": {
+                    **_STR,
+                    "description": "可选：列表条目逗号分隔字段（" + ",".join(PROMPT_ENTRY_FIELDS) + "）",
+                },
             },
             (),
         ),
@@ -1147,10 +1199,19 @@ _register(
         name="attachment_stats",
         description=(
             "附件与存储概览：按 kind/purpose/status/ocr_status 的计数与总字节，"
-            "以及孤儿检测（thumb 的父行不存在、original 缺 thumb）。只读。"
+            "以及孤儿检测（thumb 的父行不存在、original 缺 thumb）；"
+            "include_groups=true 时附带原始交叉分组明细。只读。"
         ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {
+                "include_groups": {
+                    **_BOOL,
+                    "description": "是否返回 kind×purpose×status×ocr_status 原始分组（默认 false）",
+                }
+            },
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_attachment_stats,
         guard=ops_auth.ensure_system_admin,
@@ -1189,7 +1250,8 @@ _register(
         name="volunteer_audit",
         description=(
             "活动与义工记录核查：窗口内零报名的活动、时长为 0 的记录、"
-            "低于同活动同 mode 满额时长的缺口（各最多 10 条 + 总数）。只读。"
+            f"低于同活动同 mode 满额时长的缺口（每桶最多 limit 条 + 总数、"
+            f"默认最多扫描 {VOLUNTEER_SCAN_MAX} 个活动）。只读。"
         ),
         kind=READ,
         params=_params(
@@ -1199,7 +1261,22 @@ _register(
                     "minimum": 1,
                     "maximum": VOLUNTEER_DAYS_MAX,
                     "description": f"时间窗天数（1-{VOLUNTEER_DAYS_MAX}，默认 30）",
-                }
+                },
+                "limit": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": VOLUNTEER_ITEMS_MAX,
+                    "description": f"每桶最多列出多少条（1-{VOLUNTEER_ITEMS_MAX}，默认 10）",
+                },
+                "max_activities": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": VOLUNTEER_SCAN_MAX_REQUEST,
+                    "description": (
+                        f"最多扫描多少个最近活动（1-{VOLUNTEER_SCAN_MAX_REQUEST}，"
+                        f"默认 {VOLUNTEER_SCAN_MAX}）"
+                    ),
+                },
             },
             (),
         ),
@@ -1214,7 +1291,7 @@ _register(
         name="ai_api_key_revoke",
         description=(
             "软吊销一把平台 API key（enabled=0 + 清空校验缓存，行保留供审计）。"
-            "写操作：先生成提案，确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1240,7 +1317,7 @@ _register(
         name="ai_quota_set",
         description=(
             "设置某用户统一 AF 池（af）的月度额度上限，不清已用量。"
-            "写操作：先生成提案，确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1272,7 +1349,7 @@ _register(
         name="attachment_gc_run",
         description=(
             "执行 OCR 上传图清理（硬删过期原图及其缩略图/OCR/事件行，"
-            "按批提交、批数封顶）。写操作：先生成提案，确认后执行。"
+            "按批提交、批数封顶）。写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1309,7 +1386,7 @@ _register(
         description=(
             "发布站内公告（全局公告板，标题标注受众）。target 限定 user 或 role，"
             f"目标最多 {NOTIFY_RECIPIENTS_MAX} 人，all 一律拒绝。"
-            "写操作：先生成提案，确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(

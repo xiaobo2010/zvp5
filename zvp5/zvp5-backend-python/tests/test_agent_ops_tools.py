@@ -191,7 +191,9 @@ def test_prepare_arguments_enforces_bounds() -> None:
     with pytest.raises(AgentError):
         tools.prepare_arguments(_tool("fs_chmod"), {"path": "/x", "mode": 0o777 + 1})
     with pytest.raises(AgentError):
-        tools.prepare_arguments(_tool("fs_list"), {"path": "/var/log", "limit": 500})
+        tools.prepare_arguments(
+            _tool("fs_list"), {"path": "/var/log", "limit": ops_tools.FS_LIST_MAX_ENTRIES + 1}
+        )
     with pytest.raises(AgentError):
         tools.prepare_arguments(_tool("db_query"), {"sql": "SELECT 1", "extra": 1})
 
@@ -533,7 +535,9 @@ async def test_ssh_exec_clips_streams_and_closes(monkeypatch) -> None:
         async def run(self, command, *, check, timeout):
             self.calls.append((command, check, timeout))
             return SimpleNamespace(
-                exit_status=2, stdout=b"a" * 9000, stderr=b"boom"
+                exit_status=2,
+                stdout=b"a" * (ssh_exec.MAX_STREAM_CHARS + 500),
+                stderr=b"boom",
             )
 
         def close(self) -> None:
@@ -599,9 +603,13 @@ async def test_fs_list_caps_entries_per_contract(monkeypatch) -> None:
 
     monkeypatch.setattr(file_ops, "list_dir", _list_dir)
 
-    data = await _impl("fs_list", path="/var/log", limit=500)
+    data = await _impl(
+        "fs_list", path="/var/log", limit=ops_tools.FS_LIST_MAX_ENTRIES + 500
+    )
 
-    assert calls == [{"path": "/var/log", "offset": 0, "limit": 100}]
+    assert calls == [
+        {"path": "/var/log", "offset": 0, "limit": ops_tools.FS_LIST_MAX_ENTRIES}
+    ]
     assert data["kind"] == "list"
     assert data["entries"] == [{"name": "a.log", "type": "file"}]
 
@@ -629,9 +637,122 @@ async def test_fs_read_clips_text_and_flags_truncation(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_fs_read_supports_offset_paging(monkeypatch) -> None:
+    content = "0123456789" * 2000
+    monkeypatch.setattr(
+        file_ops,
+        "preview_file",
+        lambda path: {
+            "kind": "text",
+            "mime": "text/plain",
+            "size": len(content),
+            "encoding": "utf-8",
+            "content": content,
+            "truncated": False,
+        },
+    )
+
+    first = await _impl("fs_read", path="/var/log/big.log", max_bytes=9000)
+    second = await _impl(
+        "fs_read",
+        path="/var/log/big.log",
+        max_bytes=9000,
+        offset=first["next_offset"],
+    )
+
+    assert first["content"].startswith("0123456789")
+    assert first["next_offset"] == 9000
+    assert second["offset"] == 9000
+    assert second["content"].startswith(content[9000:9010])
+
+
+@pytest.mark.asyncio
+async def test_fs_edit_replaces_unique_text(monkeypatch) -> None:
+    written: list[tuple] = []
+
+    monkeypatch.setattr(
+        file_ops,
+        "preview_file",
+        lambda path: {
+            "kind": "text",
+            "encoding": "utf-8",
+            "content": "alpha\nbeta\ngamma\n",
+            "truncated": False,
+        },
+    )
+
+    def _write(path, content, encoding, *, create=False):
+        written.append((path, content, encoding, create))
+        return {"path": path, "bytes": len(content)}
+
+    monkeypatch.setattr(file_ops, "write_text", _write)
+
+    data = await _impl(
+        "fs_edit", path="/www/zvp5/x.py", old_string="beta", new_string="BETA"
+    )
+
+    assert data["kind"] == "edited"
+    assert data["replacements"] == 1
+    assert written == [("/www/zvp5/x.py", "alpha\nBETA\ngamma\n", "utf-8", False)]
+    assert "-beta" in data["diff"] and "+BETA" in data["diff"]
+
+
+@pytest.mark.asyncio
+async def test_fs_edit_rejects_ambiguous_and_missing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        file_ops,
+        "preview_file",
+        lambda path: {
+            "kind": "text",
+            "encoding": "utf-8",
+            "content": "x x",
+            "truncated": False,
+        },
+    )
+
+    with pytest.raises(AgentError) as ambiguous:
+        await _impl(
+            "fs_edit", path="/www/zvp5/x.py", old_string="x", new_string="y"
+        )
+    assert ambiguous.value.code == "AI_AGENT_EDIT_AMBIGUOUS"
+
+    with pytest.raises(AgentError) as missing:
+        await _impl(
+            "fs_edit", path="/www/zvp5/x.py", old_string="z", new_string="y"
+        )
+    assert missing.value.code == "AI_AGENT_EDIT_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_fs_grep_and_glob_find_matches(tmp_path, monkeypatch) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.py").write_text("hello World\nsecond line\n", encoding="utf-8")
+    (tmp_path / "sub" / "b.py").write_text("world again\n", encoding="utf-8")
+    (tmp_path / "note.txt").write_text("world in txt\n", encoding="utf-8")
+    monkeypatch.setattr(file_ops, "resolve_path", lambda path: str(path))
+
+    grep = await _impl(
+        "fs_grep", pattern="world", path=str(tmp_path), include="*.py"
+    )
+    globbed = await _impl("fs_glob", pattern="*.py", path=str(tmp_path))
+
+    assert grep["count"] == 2
+    assert {m["path"] for m in grep["matches"]} == {
+        str(tmp_path / "a.py"),
+        str(tmp_path / "sub" / "b.py"),
+    }
+    assert sorted(globbed["paths"]) == [
+        str(tmp_path / "a.py"),
+        str(tmp_path / "sub" / "b.py"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_fs_stats_result_is_capped(monkeypatch) -> None:
     monkeypatch.setattr(
-        file_ops, "stat_entry", lambda path: {"path": path, "blob": "a" * 9000}
+        file_ops,
+        "stat_entry",
+        lambda path: {"path": path, "blob": "a" * (ops_tools.MAX_TOOL_RESULT_CHARS + 500)},
     )
 
     data = await _impl("fs_stat", path="/var/log")

@@ -444,6 +444,65 @@ async def test_ai_call_logs_projects_metadata_only(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_ai_call_logs_supports_filters_page_and_field_projection(monkeypatch) -> None:
+    class _Repo:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.total_calls: list[dict] = []
+
+        async def list_page(self, **kwargs):
+            self.calls.append(kwargs)
+            return [
+                {
+                    "_id": "a" * 24,
+                    "created_at": datetime(2026, 1, 2, 3, 4, 5),
+                    "capability": "chat",
+                    "status": "success",
+                    "model": "m1",
+                    "purpose": "agent",
+                    "key_scope": "shared",
+                }
+            ]
+
+        async def total_count(self, **kwargs):
+            self.total_calls.append(kwargs)
+            return 41
+
+    repo = _Repo()
+    monkeypatch.setattr(tools_ops_extra.backends, "get_ai_call_logs_repo", lambda: repo)
+
+    data = await _impl(
+        "ai_call_logs",
+        page=2,
+        limit=10,
+        model="m1",
+        key_scope="shared",
+        purpose="agent",
+        request_id="req-1",
+        provider="lab",
+        fields="oid,model,status",
+    )
+
+    assert repo.calls[0]["page"] == 2
+    assert repo.calls[0]["page_size"] == 10
+    assert repo.calls[0]["model"] == "m1"
+    assert repo.calls[0]["key_scope"] == "shared"
+    assert repo.calls[0]["purpose"] == "agent"
+    assert repo.calls[0]["request_id"] == "req-1"
+    assert repo.calls[0]["provider"] == "lab"
+    assert repo.total_calls[0]["model"] == "m1"
+    assert data["pagination"] == {
+        "page": 2,
+        "limit": 10,
+        "total": 41,
+        "total_pages": 5,
+    }
+    assert data["items"] == [
+        {"oid": "a" * 24, "model": "m1", "status": "success"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_ai_call_logs_rejects_window_over_a_week() -> None:
     with pytest.raises(AgentError) as caught:
         await _impl("ai_call_logs", days=tools_ops_extra.LOG_WINDOW_MAX_DAYS + 1)
@@ -764,7 +823,7 @@ async def test_user_lookup_rejects_missing_or_ambiguous_arguments(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_user_lookup_truncates_at_twenty(monkeypatch) -> None:
+async def test_user_lookup_truncates_at_default_twenty(monkeypatch) -> None:
     rows = [
         {**_FULL_ROW, "_id": f"{index:024x}", "name": f"张{index}"} for index in range(25)
     ]
@@ -772,9 +831,14 @@ async def test_user_lookup_truncates_at_twenty(monkeypatch) -> None:
 
     data = await _impl_lookup(name="张")
 
-    assert data["count"] == tools_ops_extra.LOOKUP_LIMIT == 20
+    assert data["count"] == tools_ops_extra.LOOKUP_DEFAULT == 20
+    assert data["limit"] == 20
     assert data["truncated"] is True
     assert len(data["users"]) == 20
+
+    bigger = await _impl_lookup(name="张", limit=25)
+    assert bigger["count"] == 25
+    assert bigger["truncated"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -1145,7 +1209,13 @@ async def test_ban_history_rejects_missing_ambiguous_or_bad_arguments(
         ({}, "neither"),
         ({"user_oid": "not-an-oid"}, "bad oid"),
         ({"business_id": "2023010101", "limit": 0}, "limit low"),
-        ({"business_id": "2023010101", "limit": 21}, "limit high"),
+        (
+            {
+                "business_id": "2023010101",
+                "limit": tools_ops_extra.BAN_HISTORY_LIMIT_MAX + 1,
+            },
+            "limit high",
+        ),
     ):
         with pytest.raises(AgentError) as caught:
             await _impl_history(**kwargs)

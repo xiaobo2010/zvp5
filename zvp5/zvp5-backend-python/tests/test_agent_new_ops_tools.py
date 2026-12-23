@@ -209,6 +209,36 @@ async def test_port_list_reads_listening_sockets_only(monkeypatch, tmp_path) -> 
 
 
 @pytest.mark.asyncio
+async def test_port_and_process_filters_and_fields(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        tools_ops_observe,
+        "_listening_ports_sync",
+        lambda: [
+            {"protocol": "tcp", "address": "127.0.0.1", "port": 80, "uid": 0, "inode": "1"},
+            {"protocol": "tcp6", "address": "::", "port": 443, "uid": 0, "inode": "2"},
+        ],
+    )
+    ports = await tools_ops_observe._impl_port_list(
+        ADMIN, protocol="tcp", fields="port,address"
+    )
+    assert ports["total"] == 1
+    assert ports["ports"] == [{"port": 80, "address": "127.0.0.1"}]
+
+    rows = [
+        {"pid": 10, "name": "b", "rss_kb": 300, "rss_mb": 0.29, "cmdline": "b --x"},
+        {"pid": 2, "name": "a", "rss_kb": 100, "rss_mb": 0.1, "cmdline": "a --y"},
+    ]
+    monkeypatch.setattr(tools_ops_observe, "_process_list_sync", lambda: rows)
+    procs = await tools_ops_observe._impl_process_list(
+        ADMIN, sort="name", fields="pid,name"
+    )
+    assert procs["processes"] == [
+        {"pid": 2, "name": "a"},
+        {"pid": 10, "name": "b"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_process_list_sorts_by_rss_and_filters(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(tools_ops_observe, "PROC_ROOT", str(_write_proc_fixture(tmp_path)))
     data = await tools_ops_observe._impl_process_list(ADMIN)

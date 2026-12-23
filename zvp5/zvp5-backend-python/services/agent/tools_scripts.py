@@ -87,7 +87,7 @@ def _script_params() -> dict:
             },
             "apply": {
                 "type": "boolean",
-                "description": "true = 真正写库（需另一位管理员确认）；默认 false 只预演",
+                "description": "true = 真正写库；默认 false 只预演",
             },
             "backup_dir": {
                 "type": "string",
@@ -249,7 +249,8 @@ def _argv(
 # --------------------------------------------------------------------------- #
 
 
-async def _impl_script_catalog(user: dict) -> dict:
+async def _impl_script_catalog(user: dict, query: str = "") -> dict:
+    needle = str(query or "").strip().lower()
     scripts = [
         {
             "name": entry["name"],
@@ -260,14 +261,20 @@ async def _impl_script_catalog(user: dict) -> dict:
             "dry_run_default": True,
         }
         for entry in sorted(SCRIPT_REGISTRY.values(), key=lambda item: item["name"])
+        if not needle
+        or needle in str(entry.get("name") or "").lower()
+        or needle in str(entry.get("title") or "").lower()
+        or needle in str(entry.get("description") or "").lower()
     ]
     return _cap(
         {
             "kind": "scripts",
+            "filter": {"query": needle or None},
+            "count": len(scripts),
             "scripts": scripts,
             "note": (
-                "白名单固定，不接受任意脚本路径。运行走 script_run：先提案，"
-                "另一位管理员确认（含动态码）后才执行；apply=false 只预演。"
+                "白名单固定，不接受任意脚本路径。运行走 script_run（写操作直接"
+                "执行；apply=false 只预演）。"
                 f"不传 backup_dir 时备份默认写到 {BACKUP_ROOT}"
                 "（后端持久目录，重启不丢；脚本自己 mkdir）。"
             ),
@@ -417,7 +424,10 @@ _register(
             "dry-run）。只读，不执行任何脚本；调用 script_run 前先看这里。"
         ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {"query": {"type": "string", "description": "可选：按脚本名/标题/用途关键词过滤"}},
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_script_catalog,
         guard=ops_auth.ensure_system_admin,
@@ -428,9 +438,8 @@ _register(
     ToolDef(
         name="script_run",
         description=(
-            "运行白名单内的运维脚本（默认 dry-run，只预演不写库）。写操作：先生成"
-            "提案，另一位管理员确认后才执行；apply=true 才会真正写库，且脚本自己"
-            "还会先导出 JSON 备份。"
+            "运行白名单内的运维脚本（默认 dry-run，只预演不写库）。写操作直接"
+            "执行；apply=true 才会真正写库，且脚本自己还会先导出 JSON 备份。"
         ),
         kind=WRITE,
         params=_params(

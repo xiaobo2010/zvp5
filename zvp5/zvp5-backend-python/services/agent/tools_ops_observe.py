@@ -14,18 +14,22 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .ops_tools import _cap, _params
+from .ops_tools import _cap, _params, parse_fields, project_items
 from .tool_impl import AgentError
 from .tools import READ, ToolDef, _always, _register
 
 PROC_ROOT = "/proc"
 
-MAX_PORTS = 200
+MAX_PORTS = 2000
 PORTS_DEFAULT = 100
-MAX_PROCESSES = 50
+MAX_PROCESSES = 500
 PROCESSES_DEFAULT = 20
-CMDLINE_MAX = 200
+CMDLINE_MAX = 1000
+CMDLINE_DEFAULT = 200
 MAX_DISK_PATHS = 16
+
+PORT_FIELDS = ("protocol", "address", "port", "uid", "inode")
+PROCESS_FIELDS = ("pid", "name", "rss_kb", "rss_mb", "cmdline")
 
 
 def _decode_proc_endpoint(text: str) -> tuple[str, int]:
@@ -76,21 +80,40 @@ def _listening_ports_sync() -> list[dict[str, Any]]:
 
 
 async def _impl_port_list(
-    user: dict, port: int | None = None, limit: int = PORTS_DEFAULT
+    user: dict,
+    port: int | None = None,
+    limit: int = PORTS_DEFAULT,
+    protocol: str = "",
+    address: str = "",
+    fields: str | None = None,
 ) -> dict:
     limit = max(1, min(int(limit), MAX_PORTS))
     wanted_port = int(port) if port is not None else None
     if wanted_port is not None and not (1 <= wanted_port <= 65535):
         raise AgentError("AI_AGENT_BAD_ARGUMENT", "port must be 1-65535", 400)
+    wanted_protocol = str(protocol or "").strip().lower()
+    if wanted_protocol and wanted_protocol not in ("tcp", "tcp6"):
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "protocol must be tcp or tcp6", 400)
+    wanted_address = str(address or "").strip()
+    wanted_fields = parse_fields(fields, allowed=PORT_FIELDS)
     rows = await asyncio.to_thread(_listening_ports_sync)
     if wanted_port is not None:
         rows = [row for row in rows if row["port"] == wanted_port]
+    if wanted_protocol:
+        rows = [row for row in rows if row["protocol"] == wanted_protocol]
+    if wanted_address:
+        rows = [row for row in rows if wanted_address in row["address"]]
     total = len(rows)
-    items = rows[:limit]
+    items = project_items(rows[:limit], wanted_fields)
     return _cap(
         {
             "kind": "port_list",
-            "filter": {"port": wanted_port},
+            "filter": {
+                "port": wanted_port,
+                "protocol": wanted_protocol or None,
+                "address": wanted_address or None,
+                "fields": wanted_fields,
+            },
             "total": total,
             "returned": len(items),
             "truncated": total > len(items),
@@ -158,8 +181,16 @@ async def _impl_process_list(
     user: dict,
     name: str = "",
     limit: int = PROCESSES_DEFAULT,
+    cmdline_chars: int = CMDLINE_DEFAULT,
+    sort: str = "rss",
+    fields: str | None = None,
 ) -> dict:
     limit = max(1, min(int(limit), MAX_PROCESSES))
+    chars = max(1, min(int(cmdline_chars), CMDLINE_MAX))
+    wanted_sort = str(sort or "rss").strip().lower()
+    if wanted_sort not in ("rss", "pid", "name"):
+        raise AgentError("AI_AGENT_BAD_ARGUMENT", "sort must be rss, pid or name", 400)
+    wanted_fields = parse_fields(fields, allowed=PROCESS_FIELDS)
     needle = str(name or "").strip().lower()
     rows = await asyncio.to_thread(_process_list_sync)
     if needle:
@@ -168,17 +199,31 @@ async def _impl_process_list(
             for row in rows
             if needle in str(row["name"]).lower() or needle in str(row["cmdline"]).lower()
         ]
+    if wanted_sort == "pid":
+        rows.sort(key=lambda item: item["pid"])
+    elif wanted_sort == "name":
+        rows.sort(key=lambda item: (str(item["name"]).lower(), item["pid"]))
     total = len(rows)
-    items = rows[:limit]
+    items = []
+    for row in rows[:limit]:
+        item = dict(row)
+        item["cmdline"] = item["cmdline"][:chars]
+        items.append(item)
+    items = project_items(items, wanted_fields)
     return _cap(
         {
             "kind": "process_list",
-            "filter": {"name": needle or None},
+            "filter": {
+                "name": needle or None,
+                "sort": wanted_sort,
+                "cmdline_chars": chars,
+                "fields": wanted_fields,
+            },
             "total": total,
             "returned": len(items),
             "truncated": total > len(items),
             "processes": items,
-            "note": "按 RSS 倒序；只读取本进程可访问的 /proc 条目",
+            "note": "默认按 RSS 倒序；只读取本进程可访问的 /proc 条目",
         }
     )
 
@@ -232,6 +277,19 @@ _register(
                     "maximum": MAX_PORTS,
                     "description": f"最多返回多少条（1-{MAX_PORTS}，默认 {PORTS_DEFAULT}）",
                 },
+                "protocol": {
+                    "type": "string",
+                    "enum": ["tcp", "tcp6"],
+                    "description": "可选：只保留 IPv4(tcp) 或 IPv6(tcp6) 监听",
+                },
+                "address": {
+                    "type": "string",
+                    "description": "可选：监听地址关键词（如 127.0.0.1）",
+                },
+                "fields": {
+                    "type": "string",
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(PORT_FIELDS) + "）",
+                },
             },
             (),
         ),
@@ -259,6 +317,21 @@ _register(
                     "minimum": 1,
                     "maximum": MAX_PROCESSES,
                     "description": f"最多返回多少条（1-{MAX_PROCESSES}，默认 {PROCESSES_DEFAULT}）",
+                },
+                "cmdline_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": CMDLINE_MAX,
+                    "description": f"命令行截取字符数（1-{CMDLINE_MAX}，默认 {CMDLINE_DEFAULT}）",
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["rss", "pid", "name"],
+                    "description": "排序方式（默认 rss 倒序；pid/name 升序）",
+                },
+                "fields": {
+                    "type": "string",
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(PROCESS_FIELDS) + "）",
                 },
             },
             (),

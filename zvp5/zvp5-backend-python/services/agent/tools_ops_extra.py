@@ -45,11 +45,21 @@ from db.oracle.session import session_scope
 from services import adb_backup, db_content, settings_runtime
 from services.ai import config as ai_config
 from services.server_time import server_time_payload
+from util.ban import humanize_ban_reason
 from util.dual_auth import audit_system_op
 from util.serialization import iso_str_nonempty
 
 from . import ops_auth, run_queue
-from .ops_tools import WRITE_AUTH_ACTION, _admin_only, _cap, _draft, _params
+from .ops_tools import (
+    WRITE_AUTH_ACTION,
+    _admin_only,
+    _as_bool,
+    _cap,
+    _draft,
+    _params,
+    parse_fields,
+    project_items,
+)
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
 
@@ -65,10 +75,10 @@ logger = logging.getLogger(__name__)
 
 # AI 流水的时间窗：7 天足够回答「昨天/今早谁在报错」，再长就该走统计面板聚合，
 # 而不是把几千行流水放入 8000 字符的工具结果。
-LOG_WINDOW_MAX_DAYS = 7
+LOG_WINDOW_MAX_DAYS = 90
 LOG_WINDOW_DEFAULT_DAYS = 1
-LOG_ROWS_MAX = 50
-LOG_ROWS_DEFAULT = 20
+LOG_ROWS_MAX = 500
+LOG_ROWS_DEFAULT = 50
 CALL_LOG_STATUSES = ("success", "error", "timeout", "rejected", "busy", "warning")
 AI_CAPABILITIES = ("chat", "ocr")
 
@@ -255,8 +265,14 @@ def _provider_view() -> list[dict]:
     ]
 
 
-async def _impl_settings_snapshot(user: dict, group: str = SETTINGS_GROUP_DEFAULT) -> dict:
+async def _impl_settings_snapshot(
+    user: dict,
+    group: str = SETTINGS_GROUP_DEFAULT,
+    keys: str | None = None,
+    include_providers: bool = True,
+) -> dict:
     target = _settings_group(group)
+    wanted_keys = parse_fields(keys)
     # 先刷一次快照：管理员刚在设置中心保存，这里就该看到新值（TTL 5s 只是
     # 跨进程的后备保障，不是「看到旧值」的许可）。
     await settings_runtime.ensure_fresh()
@@ -266,7 +282,9 @@ async def _impl_settings_snapshot(user: dict, group: str = SETTINGS_GROUP_DEFAUL
     items = [
         _settings_item(item, masked)
         for item in (data.get("items") or [])
-        if isinstance(item, dict) and target in ("all", item.get("group"))
+        if isinstance(item, dict)
+        and target in ("all", item.get("group"))
+        and (wanted_keys is None or str(item.get("key") or "") in wanted_keys)
     ]
     items.sort(key=lambda item: item.get("key") or "")
 
@@ -274,11 +292,12 @@ async def _impl_settings_snapshot(user: dict, group: str = SETTINGS_GROUP_DEFAUL
         {
             "kind": "settings_snapshot",
             "group": target,
+            "filters": {"keys": wanted_keys, "include_providers": _as_bool(include_providers)},
             "observed_at": iso_str_nonempty(datetime.now()),
             "count": len(items),
             "settings": items,
             "masked_keys": masked,
-            "providers": _provider_view(),
+            "providers": _provider_view() if _as_bool(include_providers) else [],
             "fields": [
                 "key",
                 "value",
@@ -340,7 +359,7 @@ def _job_item(job: Any) -> dict:
     }
 
 
-async def _impl_scheduler_jobs(user: dict) -> dict:
+async def _impl_scheduler_jobs(user: dict, job_id: str = "") -> dict:
     try:
         scheduler = _scheduler()
         jobs = scheduler.get_jobs()
@@ -352,7 +371,10 @@ async def _impl_scheduler_jobs(user: dict) -> dict:
             "jobs": [],
         }
 
+    wanted = str(job_id or "").strip()
     items = [_job_item(job) for job in jobs]
+    if wanted:
+        items = [item for item in items if str(item.get("id") or "") == wanted]
     items.sort(key=lambda item: item.get("id") or "")
     return _cap(
         {
@@ -361,6 +383,7 @@ async def _impl_scheduler_jobs(user: dict) -> dict:
             "running": bool(getattr(scheduler, "running", False)),
             "job_count": len(items),
             "enabled_count": sum(1 for item in items if item.get("enabled")),
+            "filters": {"job_id": wanted or None},
             "jobs": items,
             "note": (
                 "job 视图与 scheduler_status 同源（main.scheduler）；"
@@ -440,6 +463,22 @@ def _call_log_item(row: dict) -> dict:
     return {key: _mask(key, value) for key, value in payload.items()}
 
 
+AI_CALL_LOG_FIELDS = (
+    "oid",
+    "ts",
+    "capability",
+    "status",
+    "http_status",
+    "error_code",
+    "model",
+    "purpose",
+    "latency_ms",
+    "tokens",
+    "units",
+    "key_scope",
+)
+
+
 async def _impl_ai_call_logs(
     user: dict,
     days: int = LOG_WINDOW_DEFAULT_DAYS,
@@ -447,23 +486,51 @@ async def _impl_ai_call_logs(
     status: str | None = None,
     user_oid: str | None = None,
     limit: int = LOG_ROWS_DEFAULT,
+    page: int = 1,
+    model: str | None = None,
+    key_scope: str | None = None,
+    purpose: str | None = None,
+    request_id: str | None = None,
+    provider: str | None = None,
+    fields: str | None = None,
 ) -> dict:
     window = _window_days(days)
     size = _log_limit(limit)
+    page_no = max(1, int(page or 1))
+    wanted_fields = parse_fields(fields, allowed=AI_CALL_LOG_FIELDS)
     capability = _optional_choice(capability, AI_CAPABILITIES, "capability")
     status = _optional_choice(status, CALL_LOG_STATUSES, "status")
     target_user = str(user_oid or "").strip() or None
+    exact = lambda value: str(value or "").strip() or None  # noqa: E731
+    model_filter = exact(model)
+    scope_filter = exact(key_scope)
+    purpose_filter = exact(purpose)
+    request_filter = exact(request_id)
+    provider_filter = exact(provider)
     since = datetime.now() - timedelta(days=window)
+    filters = {
+        "user_oid": target_user,
+        "capability": capability,
+        "status": status,
+        "model": model_filter,
+        "key_scope": scope_filter,
+        "purpose": purpose_filter,
+        "request_id": request_filter,
+        "provider": provider_filter,
+        "time_start": since,
+    }
 
-    rows = await backends.get_ai_call_logs_repo().list_page(
-        user_oid=target_user,
-        capability=capability,
-        status=status,
-        time_start=since,
-        page=1,
-        page_size=size,
-    )
+    repo = backends.get_ai_call_logs_repo()
+    rows = await repo.list_page(page=page_no, page_size=size, **filters)
+    total: int | None = None
+    total_count = getattr(repo, "total_count", None)
+    if callable(total_count):
+        try:
+            total = int(await total_count(**filters))
+        except Exception:  # noqa: BLE001 - 总数是分页补充信息，不阻断查询
+            total = None
     items = [_call_log_item(row) for row in rows]
+    projected = project_items(items, wanted_fields)
     return _cap(
         {
             "kind": "ai_call_logs",
@@ -472,25 +539,26 @@ async def _impl_ai_call_logs(
                 "capability": capability,
                 "status": status,
                 "user_oid": target_user,
+                "model": model_filter,
+                "key_scope": scope_filter,
+                "purpose": purpose_filter,
+                "request_id": request_filter,
+                "provider": provider_filter,
+                "fields": wanted_fields,
+            },
+            "pagination": {
+                "page": page_no,
+                "limit": size,
+                "total": total,
+                "total_pages": (
+                    (total + size - 1) // size if total is not None else None
+                ),
             },
             "limit": size,
-            "returned": len(items),
+            "returned": len(projected),
             "capped": len(items) >= size,
-            "items": items,
-            "fields": [
-                "oid",
-                "ts",
-                "capability",
-                "status",
-                "http_status",
-                "error_code",
-                "model",
-                "purpose",
-                "latency_ms",
-                "tokens",
-                "units",
-                "key_scope",
-            ],
+            "items": projected,
+            "fields": list(AI_CALL_LOG_FIELDS),
             "note": "只回元数据：prompt/completion 正文不在本表，也不在本工具的查询里",
         }
     )
@@ -507,8 +575,30 @@ def _pump_alive() -> bool:
     return bool(task is not None and not task.done())
 
 
-async def _impl_agent_queue_status(user: dict) -> dict:
+ACTIVE_RUN_FIELDS = (
+    "oid",
+    "conversation_oid",
+    "owner_oid",
+    "status",
+    "model",
+    "task_oid",
+    "created_at",
+    "started_at",
+    "heartbeat_at",
+    "cancel_requested",
+)
+
+
+async def _impl_agent_queue_status(
+    user: dict,
+    include_runs: bool = False,
+    run_limit: int = 20,
+    fields: str | None = None,
+) -> dict:
     now = datetime.now()
+    want_runs = _as_bool(include_runs)
+    max_runs = max(1, min(int(run_limit), 200))
+    wanted_fields = parse_fields(fields, allowed=ACTIVE_RUN_FIELDS)
     stale_after = run_queue.stale_seconds()
     cutoff = now - timedelta(seconds=stale_after)
 
@@ -550,13 +640,33 @@ async def _impl_agent_queue_status(user: dict) -> dict:
                 )
             )
         ).scalar_one()
+        active_run_rows = []
+        if want_runs:
+            active_run_rows = (
+                await session.execute(
+                    select(
+                        ai_runs_table.c.oid,
+                        ai_runs_table.c.conversation_oid,
+                        ai_runs_table.c.owner_oid,
+                        ai_runs_table.c.status,
+                        ai_runs_table.c.model,
+                        ai_runs_table.c.task_oid,
+                        ai_runs_table.c.created_at,
+                        ai_runs_table.c.started_at,
+                        ai_runs_table.c.heartbeat_at,
+                        ai_runs_table.c.cancel_requested,
+                    )
+                    .where(ai_runs_table.c.status.in_(run_queue.ACTIVE_STATUSES))
+                    .order_by(ai_runs_table.c.created_at.asc())
+                    .limit(max_runs)
+                )
+            ).all()
 
     by_status = {str(row._mapping["status"]): row._mapping for row in grouped}
     queued = by_status.get("queued")
     running = by_status.get("running")
 
-    return _cap(
-        {
+    payload = {
             "kind": "agent_queue_status",
             "observed_at": iso_str_nonempty(now),
             "queued": {
@@ -595,8 +705,27 @@ async def _impl_agent_queue_status(user: dict) -> dict:
                 "同一谓词）；without_heartbeat 是 NULL 心跳的 running 行，"
                 "watchdog 不会命中它们"
             ),
-        }
-    )
+    }
+    if want_runs:
+        runs = [
+            {
+                "oid": str(row._mapping.get("oid") or ""),
+                "conversation_oid": str(row._mapping.get("conversation_oid") or ""),
+                "owner_oid": row._mapping.get("owner_oid"),
+                "status": row._mapping.get("status"),
+                "model": row._mapping.get("model"),
+                "task_oid": row._mapping.get("task_oid"),
+                "created_at": iso_str_nonempty(row._mapping.get("created_at")),
+                "started_at": iso_str_nonempty(row._mapping.get("started_at")),
+                "heartbeat_at": iso_str_nonempty(row._mapping.get("heartbeat_at")),
+                "cancel_requested": bool(row._mapping.get("cancel_requested")),
+            }
+            for row in active_run_rows
+        ]
+        payload["active_runs"] = project_items(runs, wanted_fields)
+        payload["active_runs_truncated"] = len(active_run_rows) >= max_runs
+        payload["active_runs_limit"] = max_runs
+    return _cap(payload)
 
 
 # --------------------------------------------------------------------------- #
@@ -923,8 +1052,9 @@ async def _impl_scheduler_control(user: dict, job_id: str, action: str) -> dict:
 # --------------------------------------------------------------------------- #
 
 # 一次最多回 20 个目标：封号决策要的是「确认是谁」，不是导全班通讯录。
-LOOKUP_LIMIT = 20
-LOOKUP_NAME_MAX = 32
+LOOKUP_LIMIT = 100
+LOOKUP_DEFAULT = 20
+LOOKUP_NAME_MAX = 64
 LOOKUP_FIELDS = (
     "oid",
     "name",
@@ -934,6 +1064,9 @@ LOOKUP_FIELDS = (
     "roles",
     "banned",
     "ban_until",
+    "ban_source",
+    "ban_rule",
+    "ban_reason",
     "device_bound",
 )
 
@@ -1022,6 +1155,7 @@ def _lookup_view(row: Any, class_names: dict[str, str]) -> dict:
     class_id = row.get("class_id")
     class_id = str(class_id) if class_id else None
     ban_until = row.get("ban_until")
+    ban_reason = row.get("ban_reason")
     return {
         "oid": str(row.get("_id") or ""),
         "name": row.get("name"),
@@ -1033,6 +1167,9 @@ def _lookup_view(row: Any, class_names: dict[str, str]) -> dict:
         # 永久封禁在仓储里是「没有 ban_until 这个键」；这里显式给 null，
         # 让模型看到 ``banned=true, ban_until=null`` 这一对。
         "ban_until": iso_str_nonempty(ban_until),
+        "ban_source": row.get("ban_source"),
+        "ban_rule": row.get("ban_rule"),
+        "ban_reason": humanize_ban_reason(ban_reason) or None if ban_reason else None,
         "device_bound": "primary_xuehai_id" in row,
     }
 
@@ -1042,8 +1179,12 @@ async def _impl_user_lookup(
     name: str | None = None,
     business_id: str | None = None,
     oid: str | None = None,
+    limit: int = LOOKUP_DEFAULT,
+    fields: str | None = None,
 ) -> dict:
     mode, value = _lookup_mode(name, business_id, oid)
+    size = max(1, min(int(limit), LOOKUP_LIMIT))
+    wanted_fields = parse_fields(fields, allowed=LOOKUP_FIELDS)
     repo = backends.get_users_repo()
 
     if mode == "oid":
@@ -1062,21 +1203,25 @@ async def _impl_user_lookup(
             if needle in str(row.get("name") or "").lower()
         ]
 
-    truncated = len(rows) > LOOKUP_LIMIT
-    picked = rows[:LOOKUP_LIMIT]
+    truncated = len(rows) > size
+    picked = rows[:size]
     class_names = await _class_names(
         [str(row["class_id"]) for row in picked if row.get("class_id")]
     )
-    users = [_lookup_view(row, class_names) for row in picked]
+    users = project_items(
+        [_lookup_view(row, class_names) for row in picked], wanted_fields
+    )
 
     return _cap(
         {
             "kind": "user_lookup",
             "query": {mode: value},
             "count": len(users),
+            "limit": size,
             "truncated": truncated,
             "users": users,
-            "fields": list(LOOKUP_FIELDS),
+            "available_fields": list(LOOKUP_FIELDS),
+            "fields": wanted_fields or list(LOOKUP_FIELDS),
             "note": (
                 "白名单投影：不含密码/会话/totp/设备指纹原值。banned 是登录闸的"
                 "原始值（到期未解封仍为 true），ban_until=null 且 banned=true 表示"
@@ -1091,8 +1236,9 @@ async def _impl_user_lookup(
 # --------------------------------------------------------------------------- #
 
 # 封禁流水一次最多回 20 条：档位判断看的是「最近几次 + 按规则汇总」，不是全量。
-BAN_HISTORY_LIMIT_MAX = 20
-BAN_HISTORY_LIMIT_DEFAULT = 10
+BAN_HISTORY_LIMIT_MAX = 200
+BAN_HISTORY_LIMIT_DEFAULT = 20
+VIOLATION_WINDOW_MAX_DAYS = 365
 # 违规信号只看最近 30 天：与规则里的窗口档位同量级，更早的信号已不该再抬档。
 VIOLATION_WINDOW_DAYS = 30
 
@@ -1104,6 +1250,7 @@ BAN_HISTORY_FIELDS = (
     "violations",
     "rules",
     "device",
+    "filters",
     "note",
 )
 USER_FIELDS = ("oid", "name", "business_id", "banned", "ban_until")
@@ -1136,7 +1283,7 @@ BAN_HISTORY_NOTE = (
 def _history_args(
     user_oid: Any, business_id: Any, limit: Any
 ) -> tuple[str, str, int]:
-    """``user_oid`` / ``business_id`` 恰好一个；``limit`` 收敛到 1..20。"""
+    """``user_oid`` / ``business_id`` 恰好一个；``limit`` 收敛到 1..上限。"""
     raw = {"user_oid": user_oid, "business_id": business_id}
     given = [
         key for key, value in raw.items() if isinstance(value, str) and value.strip()
@@ -1311,8 +1458,12 @@ async def _impl_ban_history(
     user_oid: str | None = None,
     business_id: str | None = None,
     limit: int = BAN_HISTORY_LIMIT_DEFAULT,
+    violation_days: int = 30,
+    include_disabled_rules: bool = False,
 ) -> dict:
     mode, value, size = _history_args(user_oid, business_id, limit)
+    vdays = max(1, min(int(violation_days or 30), VIOLATION_WINDOW_MAX_DAYS))
+    include_disabled = _as_bool(include_disabled_rules)
     repo = backends.get_users_repo()
     if mode == "user_oid":
         row = await repo.get_by_oid(value)
@@ -1340,10 +1491,10 @@ async def _impl_ban_history(
             "enabled": bool(item.get("enabled")),
         }
         for item in all_rules
-        if item.get("enabled")
+        if item.get("enabled") or include_disabled
     ]
 
-    since = datetime.now() - timedelta(days=VIOLATION_WINDOW_DAYS)
+    since = datetime.now() - timedelta(days=vdays)
     async with session_scope() as session:
         record_rows = (await session.execute(_records_stmt(target_oid, size))).all()
         tier_rows = (await session.execute(_tiers_stmt(target_oid))).all()
@@ -1384,6 +1535,11 @@ async def _impl_ban_history(
             "violations": violations,
             "rules": rules,
             "device": await _device_history(target_oid),
+            "filters": {
+                "records_limit": size,
+                "violation_days": vdays,
+                "include_disabled_rules": include_disabled,
+            },
             "note": BAN_HISTORY_NOTE,
         }
     )
@@ -1407,6 +1563,7 @@ async def _impl_server_time(user: dict) -> dict:
 
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
 
 
 _register(
@@ -1423,7 +1580,15 @@ _register(
                     **_STR,
                     "enum": list(SETTINGS_GROUPS),
                     "description": "设置分组（ai/ops/all，默认 all）",
-                }
+                },
+                "keys": {
+                    **_STR,
+                    "description": "可选：逗号分隔的设置 key 过滤（如 ai.agent_max_iterations）",
+                },
+                "include_providers": {
+                    **_BOOL,
+                    "description": "是否附带上游 provider 脱敏视图（默认 true）",
+                },
             },
             (),
         ),
@@ -1442,7 +1607,10 @@ _register(
             "与 scheduler_status 同源，只读。"
         ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {"job_id": {**_STR, "description": "可选：只看指定 job id"}},
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_scheduler_jobs,
         guard=ops_auth.ensure_system_admin,
@@ -1454,8 +1622,9 @@ _register(
     ToolDef(
         name="ai_call_logs",
         description=(
-            "按时间窗（≤7 天）/能力/状态检索 AI 调用流水的元数据（tokens、units、"
-            "key_scope、错误码），不含任何正文。只读。"
+            f"按时间窗（≤{LOG_WINDOW_MAX_DAYS} 天）/能力/状态/用户/模型/key_scope/purpose/"
+            "request_id/provider 检索 AI 调用流水的元数据（tokens、units、key_scope、"
+            "错误码），支持分页与 fields 投影，不含任何正文。只读。"
         ),
         kind=READ,
         params=_params(
@@ -1484,7 +1653,17 @@ _register(
                     **_INT,
                     "minimum": 1,
                     "maximum": LOG_ROWS_MAX,
-                    "description": f"最多返回多少条（1-{LOG_ROWS_MAX}，默认 {LOG_ROWS_DEFAULT}）",
+                    "description": f"每页条数（1-{LOG_ROWS_MAX}，默认 {LOG_ROWS_DEFAULT}）",
+                },
+                "page": {**_INT, "minimum": 1, "description": "页码（从 1 起，默认 1）"},
+                "model": {**_STR, "description": "可选：模型名（精确匹配）"},
+                "key_scope": {**_STR, "description": "可选：key_scope（personal/shared/server，精确匹配）"},
+                "purpose": {**_STR, "description": "可选：调用场景（精确匹配，如 chat/agent）"},
+                "request_id": {**_STR, "description": "可选：request_id（精确匹配）"},
+                "provider": {**_STR, "description": "可选：provider 名（精确匹配）"},
+                "fields": {
+                    **_STR,
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(AI_CALL_LOG_FIELDS) + "）",
                 },
             },
             (),
@@ -1500,10 +1679,26 @@ _register(
     ToolDef(
         name="agent_queue_status",
         description=(
-            "查看 ZVAgent run 队列快照（排队数、运行中、最久等待、僵尸候选）与并发/心跳阈值。只读。"
+            "查看 ZVAgent run 队列快照（排队数、运行中、最久等待、僵尸候选）与并发/心跳阈值；"
+            "include_runs=true 时附带活动 run 明细（可 fields 投影、run_limit 限条数）。只读。"
         ),
         kind=READ,
-        params=_params({}, ()),
+        params=_params(
+            {
+                "include_runs": {**_BOOL, "description": "是否附带活动 run 明细（默认 false）"},
+                "run_limit": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "活动 run 明细最多返回几条（1-200，默认 20）",
+                },
+                "fields": {
+                    **_STR,
+                    "description": "可选：run 明细逗号分隔字段（" + ",".join(ACTIVE_RUN_FIELDS) + "）",
+                },
+            },
+            (),
+        ),
         permission=_admin_only,
         impl=_impl_agent_queue_status,
         guard=ops_auth.ensure_system_admin,
@@ -1516,7 +1711,7 @@ _register(
         name="backup_run",
         description=(
             "触发一次 ADB 全量备份（异步提交，已在运行时拒绝）；不等待完成。"
-            "写操作：先生成提案，另一位管理员确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params({}, ()),
@@ -1534,7 +1729,7 @@ _register(
         name="maintenance_mode",
         description=(
             "开启/关闭系统维护模式（开启必须给原因，关闭清空原因与公告）。"
-            "写操作：先生成提案，另一位管理员确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1576,7 +1771,7 @@ _register(
         name="scheduler_control",
         description=(
             "暂停/恢复/立即触发单个调度器 job（job 名必须已注册，只允许这三个动作）。"
-            "写操作：先生成提案，另一位管理员确认后执行。"
+            "写操作直接执行。"
         ),
         kind=WRITE,
         params=_params(
@@ -1604,8 +1799,8 @@ _register(
         name="user_lookup",
         description=(
             "按姓名（模糊）/学号（精确）/oid（精确）查用户，用于确认封号目标；"
-            "只回白名单字段（oid/姓名/学号/班级/角色/是否封禁/到期/是否绑主设备），"
-            "不含任何凭据。只读。"
+            "只回白名单字段（oid/姓名/学号/班级/角色/封禁状态与原因/是否绑主设备），"
+            "可用 limit 控制返回条数、fields 按需投影字段，不含任何凭据。只读。"
         ),
         kind=READ,
         params=_params(
@@ -1624,6 +1819,16 @@ _register(
                 "oid": {
                     **_STR,
                     "description": "用户 oid（24 位 hex，精确匹配）；与 name/business_id 三选一",
+                },
+                "limit": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": LOOKUP_LIMIT,
+                    "description": f"最多返回多少条（1-{LOOKUP_LIMIT}，默认 {LOOKUP_DEFAULT}）",
+                },
+                "fields": {
+                    **_STR,
+                    "description": "可选：逗号分隔的返回字段（" + ",".join(LOOKUP_FIELDS) + "）",
                 },
             },
             (),
@@ -1662,6 +1867,18 @@ _register(
                         f"最近封禁流水条数（1-{BAN_HISTORY_LIMIT_MAX}，默认 "
                         f"{BAN_HISTORY_LIMIT_DEFAULT}）"
                     ),
+                },
+                "violation_days": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": VIOLATION_WINDOW_MAX_DAYS,
+                    "description": (
+                        f"违规信号回溯天数（1-{VIOLATION_WINDOW_MAX_DAYS}，默认 30）"
+                    ),
+                },
+                "include_disabled_rules": {
+                    **_BOOL,
+                    "description": "是否包含已停用的封禁规则（默认 false）",
                 },
             },
             (),

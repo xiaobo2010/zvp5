@@ -178,6 +178,18 @@ def _schema(properties: dict, required: tuple[str, ...]) -> dict:
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
 _NUM = {"type": "number"}
+_BOOL = {"type": "boolean"}
+
+
+def _bool_arg(value: Any) -> bool:
+    """模型给的布尔参数有时是字符串；按 JSON 语义宽松解析。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+    return False
 
 TOOLS: dict[str, ToolDef] = {}
 
@@ -275,8 +287,8 @@ _register(
                 "limit": {
                     **_INT,
                     "minimum": 1,
-                    "maximum": 20,
-                    "description": "最多返回多少条（1-20，默认 10）",
+                    "maximum": 100,
+                    "description": "最多返回多少条（1-100，默认 10）",
                 },
             },
             ("query",),
@@ -288,17 +300,30 @@ _register(
 
 
 async def _impl_list_activities(
-    user: dict, page: int = 1, perpage: int = 10, activity_type: str = "all"
+    user: dict,
+    page: int = 1,
+    perpage: int = 10,
+    activity_type: str = "all",
+    search: str = "",
+    status: str = "",
+    sort: str = "_id",
+    asc: bool = False,
 ) -> dict:
     return await tool_impl.list_activities(
-        page=page, perpage=perpage, activity_type=activity_type
+        page=page,
+        perpage=perpage,
+        activity_type=activity_type,
+        search=search,
+        status=status or None,
+        sort=sort,
+        asc=_bool_arg(asc),
     )
 
 
 _register(
     ToolDef(
         name="list_activities",
-        description="分页列出义工活动，可按活动类型过滤。",
+        description="分页列出义工活动，可按关键词/类型/状态过滤并排序。",
         kind=READ,
         params=_schema(
             {
@@ -306,14 +331,26 @@ _register(
                 "perpage": {
                     **_INT,
                     "minimum": 1,
-                    "maximum": 100,
-                    "description": "每页条数（1-100）",
+                    "maximum": 500,
+                    "description": "每页条数（1-500）",
                 },
                 "activity_type": {
                     **_STR,
                     "enum": ["all", *tool_impl.ACTIVITY_TYPES],
                     "description": "活动类型；all 表示全部",
                 },
+                "search": {**_STR, "description": "可选：活动名/描述关键词"},
+                "status": {
+                    **_STR,
+                    "enum": ["", *tool_impl.ACTIVITY_STATUSES],
+                    "description": "可选：活动状态（空=全部）",
+                },
+                "sort": {
+                    **_STR,
+                    "enum": ["_id", "name", "date", "status", "createdAt", "updatedAt"],
+                    "description": "排序列（默认 _id）",
+                },
+                "asc": {**_BOOL, "description": "是否升序（默认 false）"},
             },
             (),
         ),
@@ -323,32 +360,61 @@ _register(
 )
 
 
-async def _impl_get_activity(user: dict, activity_id: str) -> dict:
-    return await tool_impl.get_activity_detail(activity_id)
+async def _impl_get_activity(
+    user: dict, activity_id: str, include_statistics: bool = False
+) -> dict:
+    return await tool_impl.get_activity_detail(
+        activity_id, include_statistics=_bool_arg(include_statistics)
+    )
 
 
 _register(
     ToolDef(
         name="get_activity",
-        description="读取单个活动的详情（含成员数）。",
+        description="读取单个活动的完整详情（含成员数；可选附带时长统计）。",
         kind=READ,
-        params=_schema({"activity_id": {**_STR, "description": "活动 oid"}}, ("activity_id",)),
+        params=_schema(
+            {
+                "activity_id": {**_STR, "description": "活动 oid"},
+                "include_statistics": {
+                    **_BOOL,
+                    "description": "是否附带该活动的时长统计（默认 false）",
+                },
+            },
+            ("activity_id",),
+        ),
         permission=_always,
         impl=_impl_get_activity,
     )
 )
 
 
-async def _impl_activity_statistics(user: dict, activity_id: str) -> dict:
-    return await tool_impl.activity_statistics(activity_id)
+async def _impl_activity_statistics(
+    user: dict, activity_id: str, include_mode_breakdown: bool = False
+) -> dict:
+    return await tool_impl.activity_statistics(
+        activity_id, include_mode_breakdown=_bool_arg(include_mode_breakdown)
+    )
 
 
 _register(
     ToolDef(
         name="activity_statistics",
-        description="读取活动的时长统计（参与人数、均值、中位数、分位数等，仅统计已生效成员）。",
+        description=(
+            "读取活动的时长统计（参与人数、均值、中位数、分位数等，仅统计已生效成员）；"
+            "include_mode_breakdown=true 时附带按 mode 分组统计。"
+        ),
         kind=READ,
-        params=_schema({"activity_id": {**_STR, "description": "活动 oid"}}, ("activity_id",)),
+        params=_schema(
+            {
+                "activity_id": {**_STR, "description": "活动 oid"},
+                "include_mode_breakdown": {
+                    **_BOOL,
+                    "description": "是否附带按 mode 分组的统计（默认 false）",
+                },
+            },
+            ("activity_id",),
+        ),
         # 镜像 ``activity_statistics_router._require_statistics_reader``：
         # 团支书及以上才能看统计。
         permission=lambda user: bool(
@@ -384,9 +450,16 @@ async def _impl_list_activity_members(
     page: int = 1,
     perpage: int = 10,
     search: str = "",
+    sort: str = "_id",
+    asc: bool = True,
 ) -> dict:
     return await tool_impl.list_activity_members(
-        activity_id=activity_id, page=page, perpage=perpage, search=search
+        activity_id=activity_id,
+        page=page,
+        perpage=perpage,
+        search=search,
+        sort=sort,
+        asc=_bool_arg(asc),
     )
 
 
@@ -402,10 +475,16 @@ _register(
                 "perpage": {
                     **_INT,
                     "minimum": 1,
-                    "maximum": 100,
-                    "description": "每页条数（1-100）",
+                    "maximum": 500,
+                    "description": "每页条数（1-500）",
                 },
                 "search": {**_STR, "description": "姓名或学号关键词"},
+                "sort": {
+                    **_STR,
+                    "enum": ["_id", "member", "status", "duration", "mode"],
+                    "description": "排序列（默认 _id）",
+                },
+                "asc": {**_BOOL, "description": "是否升序（默认 true）"},
             },
             ("activity_id",),
         ),
@@ -416,17 +495,40 @@ _register(
 
 
 async def _impl_user_volunteer_time(
-    user: dict, user_id: str | None = None
+    user: dict,
+    user_id: str | None = None,
+    date_start: str = "",
+    date_end: str = "",
+    attach_description: bool = False,
 ) -> dict:
-    return await tool_impl.user_volunteer_time(user_id or user["id"])
+    return await tool_impl.user_volunteer_time(
+        user_id or user["id"],
+        date_start=date_start or None,
+        date_end=date_end or None,
+        attach_description=_bool_arg(attach_description),
+    )
 
 
 _register(
     ToolDef(
         name="user_volunteer_time",
-        description="读取某用户的义工时长；不传 user_id 就是查询自己的。",
+        description=(
+            "读取某用户的义工时长；不传 user_id 就是查询自己的。"
+            "可选 date_start/date_end 过滤活动日期，attach_description=true 附带说明。"
+        ),
         kind=READ,
-        params=_schema({"user_id": {**_STR, "description": "用户 oid，缺省=自己"}}, ()),
+        params=_schema(
+            {
+                "user_id": {**_STR, "description": "用户 oid，缺省=自己"},
+                "date_start": {**_STR, "description": "可选：起始时间（ISO-8601）"},
+                "date_end": {**_STR, "description": "可选：结束时间（ISO-8601）"},
+                "attach_description": {
+                    **_BOOL,
+                    "description": "是否附带统计口径说明（默认 false）",
+                },
+            },
+            (),
+        ),
         permission=_always,
         impl=_impl_user_volunteer_time,
     )
@@ -434,9 +536,22 @@ _register(
 
 
 async def _impl_user_activities(
-    user: dict, user_id: str | None = None, page: int = 1
+    user: dict,
+    user_id: str | None = None,
+    page: int = 1,
+    perpage: int = 10,
+    search: str = "",
+    sort: str = "_id",
+    asc: bool = False,
 ) -> dict:
-    return await tool_impl.user_activities(user_id=user_id or user["id"], page=page)
+    return await tool_impl.user_activities(
+        user_id=user_id or user["id"],
+        page=page,
+        perpage=perpage,
+        search=search,
+        sort=sort,
+        asc=_bool_arg(asc),
+    )
 
 
 _register(
@@ -448,6 +563,19 @@ _register(
             {
                 "user_id": {**_STR, "description": "用户 oid，缺省=自己"},
                 "page": {**_INT, "minimum": 1, "description": "页码（从 1 起）"},
+                "perpage": {
+                    **_INT,
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "每页条数（1-200，默认 10）",
+                },
+                "search": {**_STR, "description": "可选：活动名关键词"},
+                "sort": {
+                    **_STR,
+                    "enum": ["_id", "duration", "status", "mode"],
+                    "description": "排序列（默认 _id）",
+                },
+                "asc": {**_BOOL, "description": "是否升序（默认 false）"},
             },
             (),
         ),
@@ -457,16 +585,26 @@ _register(
 )
 
 
-async def _impl_list_groups(user: dict, page: int = 1, size: int = 10) -> list[dict]:
+async def _impl_list_groups(
+    user: dict,
+    page: int = 1,
+    size: int = 10,
+    search: str = "",
+    group_type: str = "all",
+) -> dict:
     return await tool_impl.list_groups(
-        page=page, size=size, include_permission=_privileged(user)
+        page=page,
+        size=size,
+        include_permission=_privileged(user),
+        search=search,
+        group_type=group_type,
     )
 
 
 _register(
     ToolDef(
         name="list_groups",
-        description="列出班级分组（有管理权限时附带权限组）。",
+        description="列出班级分组（有管理权限时附带权限组），可按名称/类型过滤。",
         kind=READ,
         params=_schema(
             {
@@ -474,8 +612,14 @@ _register(
                 "size": {
                     **_INT,
                     "minimum": 1,
-                    "maximum": 100,
-                    "description": "每页条数（1-100）",
+                    "maximum": 500,
+                    "description": "每页条数（1-500）",
+                },
+                "search": {**_STR, "description": "可选：分组名称关键词"},
+                "group_type": {
+                    **_STR,
+                    "enum": ["all", "class", "permission"],
+                    "description": "分组类型（默认 all）",
                 },
             },
             (),
@@ -502,7 +646,7 @@ async def _impl_update_member_duration(
 _register(
     ToolDef(
         name="update_member_duration",
-        description="修改某成员在某活动中的义工时长（小时）。写操作：会先生成待确认提案。",
+        description="修改某成员在某活动中的义工时长（小时）。写操作直接执行。",
         kind=WRITE,
         params=_schema(
             {
@@ -537,7 +681,7 @@ async def _impl_set_member_status(
 _register(
     ToolDef(
         name="set_member_status",
-        description="审核某成员在某活动中的报名状态（effective/pending/refused）。写操作：会先生成待确认提案。",
+        description="审核某成员在某活动中的报名状态（effective/pending/refused）。写操作直接执行。",
         kind=WRITE,
         params=_schema(
             {
@@ -565,7 +709,7 @@ _register(
 # ---------------------------------------------------------------------------
 
 
-async def _impl_platform_help(user: dict, query: str) -> dict:
+async def _impl_platform_help(user: dict, query: str = "") -> dict:
     result = help_docs.find_help(query)
     return {
         "answer": result["answer"],
@@ -586,10 +730,10 @@ _register(
             {
                 "query": {
                     **_STR,
-                    "description": "用户的问题或关键词（如：临时密码、义工时长、封禁）",
+                    "description": "用户的问题或关键词（如：临时密码、义工时长、封禁；空=帮助索引）",
                 }
             },
-            ("query",),
+            (),
         ),
         permission=lambda user: bool(
             {"admin", "department"} & set(user.get("per") or [])

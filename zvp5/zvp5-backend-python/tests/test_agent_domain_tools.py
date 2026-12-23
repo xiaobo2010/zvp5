@@ -562,6 +562,58 @@ async def test_user_search_projects_out_credentials(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_user_search_projects_requested_fields(monkeypatch) -> None:
+    row = {
+        "_id": STUDENT["id"],
+        "id": "20260001",
+        "name": "张三",
+        "roles": ["student"],
+        "class_id": "e" * 24,
+    }
+
+    class _Repo:
+        async def list_page(self, query, role, page, size):
+            return [row], 1
+
+    monkeypatch.setattr(
+        tool_impl.backends, "get_users_repo", lambda session=None: _Repo()
+    )
+    result = await _impl_user_search_fields(ADMIN)
+    assert result["users"] == [{"_id": STUDENT["id"], "name": "张三"}]
+
+
+async def _impl_user_search_fields(user):
+    from services.agent.tools_domain import _impl_user_search
+
+    return await _impl_user_search(user, query="张", fields="_id,name")
+
+
+@pytest.mark.asyncio
+async def test_activity_statistics_mode_breakdown(monkeypatch) -> None:
+    class _Activities:
+        async def get(self, oid):
+            return {"_id": oid, "name": "x"}
+
+    class _Members:
+        async def list_by_activity(self, oid, status=None):
+            return [
+                {"_id": "1", "mode": "on-campus", "duration": 1.0, "status": "effective"},
+                {"_id": "2", "mode": "on-campus", "duration": 3.0, "status": "effective"},
+                {"_id": "3", "mode": "off-campus", "duration": 2.0, "status": "effective"},
+            ]
+
+    monkeypatch.setattr(
+        tool_impl.backends, "get_activities_repo", lambda session=None: _Activities()
+    )
+    monkeypatch.setattr(
+        tool_impl.backends, "get_members_repo", lambda session=None: _Members()
+    )
+    data = await tool_impl.activity_statistics("a" * 24, include_mode_breakdown=True)
+    assert data["by_mode"]["on-campus"]["total_members"] == 2
+    assert data["by_mode"]["off-campus"]["mean_duration"] == 2.0
+
+
+@pytest.mark.asyncio
 async def test_user_search_role_filter_is_open_to_department(monkeypatch) -> None:
     class _Repo:
         async def list_page(self, query, role, page, size):
