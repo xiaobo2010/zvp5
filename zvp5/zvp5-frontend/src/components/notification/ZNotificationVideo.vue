@@ -26,6 +26,7 @@ const loading = ref(false)
 const failed = ref(false)
 const resolvedSrc = ref('')
 const resolvedPoster = ref('')
+const preferDirect = ref(false)
 let requestSeq = 0
 let directSeq = 0
 let releaseSrc: (() => void) | null = null
@@ -43,6 +44,11 @@ async function loadDirectMedia() {
   releaseDirectMedia()
   const rawSrc = props.src
   const rawPoster = props.poster ?? ''
+  if (preferDirect.value) {
+    resolvedSrc.value = rawSrc
+    resolvedPoster.value = rawPoster
+    return
+  }
   // Without IndexedDB (tests / unsupported browsers) use the direct URL right
   // away; otherwise wait for the cache/fetch result to avoid a duplicate request.
   const hasCache = typeof indexedDB !== 'undefined'
@@ -114,9 +120,15 @@ async function load() {
   }
 }
 
+function retryDirect() {
+  preferDirect.value = true
+  void load()
+}
+
 watch(
   [() => props.oid, () => props.src, () => props.poster],
   () => {
+    preferDirect.value = false
     void load()
   },
   { immediate: true }
@@ -136,7 +148,7 @@ onBeforeUnmount(() => {
       :src="resolvedSrc"
       :poster="resolvedPoster || undefined"
       :title="props.title"
-      @retry="load"
+      @retry="retryDirect"
     />
     <div v-else-if="loading" class="z-notification-video__state" role="status">
       {{ t('notificationCenter.videoLoading') }}

@@ -70,3 +70,53 @@ describe('NotificationVideo 前端媒体缓存', () => {
     }
   })
 })
+
+describe('NotificationVideo 缓存播放失败回退直连', () => {
+  let host: HTMLElement | undefined
+  let app: ReturnType<typeof createApp> | undefined
+
+  beforeEach(() => {
+    mocks.resolveStaticMediaSource.mockReset()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cached-media')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    host?.remove()
+    app = undefined
+    host = undefined
+    vi.restoreAllMocks()
+  })
+
+  it('blob 视频报错时自动改用原始静态地址', async () => {
+    mocks.resolveStaticMediaSource.mockImplementation(async (url: string) => ({
+      src: `blob:cached:${url}`,
+      revoke: vi.fn()
+    }))
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    app = createApp({
+      render: () =>
+        h(NotificationVideo, {
+          src: '/media/zvp5-intro.mp4',
+          poster: '/media/zvp5-intro-poster.jpg',
+          title: '宣传片'
+        })
+    })
+    app.mount(host)
+    await flush()
+
+    let video = host.querySelector('video')
+    expect(video?.getAttribute('src')).toBe('blob:cached:/media/zvp5-intro.mp4')
+    expect(video?.getAttribute('poster')).toBe('blob:cached:/media/zvp5-intro-poster.jpg')
+
+    video?.dispatchEvent(new Event('error'))
+    await flush()
+
+    video = host.querySelector('video')
+    expect(video).not.toBeNull()
+    expect(video?.getAttribute('src')).toBe('/media/zvp5-intro.mp4')
+    expect(video?.getAttribute('poster')).toBe('/media/zvp5-intro-poster.jpg')
+  })
+})

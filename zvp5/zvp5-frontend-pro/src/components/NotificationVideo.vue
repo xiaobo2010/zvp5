@@ -33,6 +33,7 @@ const playbackFailed = ref(false)
 const directFailed = ref(false)
 const resolvedSrc = ref('')
 const resolvedPoster = ref('')
+const preferDirect = ref(false)
 let requestSeq = 0
 let directSeq = 0
 let releaseSrc: (() => void) | null = null
@@ -50,6 +51,11 @@ async function loadDirectMedia() {
   releaseDirectMedia()
   const rawSrc = props.src
   const rawPoster = props.poster ?? ''
+  if (preferDirect.value) {
+    resolvedSrc.value = rawSrc
+    resolvedPoster.value = rawPoster
+    return
+  }
   // Without IndexedDB (tests / unsupported browsers) use the direct URL right
   // away; otherwise wait for the cache/fetch result to avoid a duplicate request.
   const hasCache = typeof indexedDB !== 'undefined'
@@ -141,14 +147,25 @@ function retryPlayback() {
   void load()
 }
 
+function handleDirectError() {
+  if (!preferDirect.value && props.src && resolvedSrc.value !== props.src) {
+    preferDirect.value = true
+    void load()
+    return
+  }
+  directFailed.value = true
+}
+
 function retryDirect() {
   directFailed.value = false
+  preferDirect.value = true
   void load()
 }
 
 watch(
   [() => props.oid, () => props.src, () => props.poster],
   () => {
+    preferDirect.value = false
     void load()
   },
   { immediate: true }
@@ -173,7 +190,7 @@ onBeforeUnmount(() => {
         controls
         playsinline
         preload="metadata"
-        @error="directFailed = true"
+        @error="handleDirectError"
       ></video>
       <div v-else class="notification-video__state is-error" role="alert">
         <span>视频播放失败，请重试。</span>
