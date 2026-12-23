@@ -9,6 +9,7 @@ import {
   cancelRun,
   confirmProposal,
   createConversation,
+  deleteConversation,
   fetchActiveRuns,
   fetchPendingProposals,
   fetchRunDetail,
@@ -122,6 +123,11 @@ const conversations = ref<AiConversation[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
 const creatingSession = ref(false)
+/** Conversation awaiting inline delete confirmation (empty = none). */
+const pendingDeleteOid = ref('')
+/** Conversation whose DELETE request is in flight. */
+const deletingOid = ref('')
+const deleteError = ref('')
 
 const activeOid = ref('')
 const activeConversation = ref<AiConversation | null>(null)
@@ -656,6 +662,10 @@ function openMobileSessions() {
 function closeMobileSessions(restoreFocus = true) {
   if (!mobileSessionsOpen.value) return
   mobileSessionsOpen.value = false
+  if (!deletingOid.value && pendingDeleteOid.value) {
+    pendingDeleteOid.value = ''
+    deleteError.value = ''
+  }
   if (restoreFocus) {
     const target = drawerReturnFocus
     drawerReturnFocus = null
@@ -839,6 +849,14 @@ async function loadSessions() {
     const page = await listConversations({ status: 'active', limit: 50 })
     if (token !== sessionsToken) return
     conversations.value = page.conversations
+    if (
+      pendingDeleteOid.value &&
+      !deletingOid.value &&
+      !page.conversations.some((item) => item.oid === pendingDeleteOid.value)
+    ) {
+      pendingDeleteOid.value = ''
+      deleteError.value = ''
+    }
     if (activeOid.value) {
       const current = page.conversations.find((item) => item.oid === activeOid.value)
       if (current) {
@@ -876,6 +894,10 @@ function resetRunState() {
 
 async function selectSession(oid: string, options: { initialActiveRun?: AiRun | null } = {}) {
   if (!oid) return
+  if (pendingDeleteOid.value && !deletingOid.value) {
+    pendingDeleteOid.value = ''
+    deleteError.value = ''
+  }
   closeMobileSessions()
 
   if (oid === activeOid.value) {
@@ -1025,6 +1047,62 @@ async function createSession(): Promise<string | null> {
     return null
   } finally {
     creatingSession.value = false
+  }
+}
+
+/* Session deletion (users manage their own conversations) ------------------ */
+
+async function requestDeleteSession(conversation: AiConversation) {
+  if (deletingOid.value || !conversation.oid) return
+  pendingDeleteOid.value = conversation.oid
+  deleteError.value = ''
+  await nextTick()
+  drawerRef.value?.querySelector<HTMLElement>('.session-confirm__cancel')?.focus()
+}
+
+function cancelDeleteSession() {
+  if (deletingOid.value) return
+  const oid = pendingDeleteOid.value
+  pendingDeleteOid.value = ''
+  deleteError.value = ''
+  if (!oid) return
+  void nextTick(() => {
+    document.getElementById(`session-delete-${oid}`)?.focus()
+  })
+}
+
+function clearActiveConversation() {
+  stopPolling()
+  resetRunState()
+  viewEpoch += 1
+  historyToken += 1
+  adoptToken += 1
+  activeOid.value = ''
+  activeConversation.value = null
+  historyMessages.value = []
+  historyTotal.value = 0
+  historyError.value = ''
+  historyLoading.value = false
+  stickToBottom.value = true
+  newMessagesBelow.value = 0
+}
+
+async function confirmDeleteSession(conversation: AiConversation) {
+  const oid = conversation.oid
+  if (!oid || deletingOid.value || pendingDeleteOid.value !== oid) return
+  deletingOid.value = oid
+  deleteError.value = ''
+  try {
+    await deleteConversation(oid)
+    conversations.value = conversations.value.filter((item) => item.oid !== oid)
+    if (pendingDeleteOid.value === oid) pendingDeleteOid.value = ''
+    if (activeOid.value === oid) clearActiveConversation()
+    // Deleting a conversation invalidates its pending proposals server-side.
+    void loadPendingProposals()
+  } catch (reason) {
+    deleteError.value = errorText(reason, '删除会话失败，请重试。')
+  } finally {
+    if (deletingOid.value === oid) deletingOid.value = ''
   }
 }
 
@@ -1705,25 +1783,94 @@ onUnmounted(() => {
           还没有持久会话。新建后，发送的消息会写入服务端。
         </p>
         <ul v-else class="session-list">
-          <li v-for="conversation in conversations" :key="conversation.oid">
-            <button
-              type="button"
-              class="session-item"
-              :class="{ 'is-active': conversation.oid === activeOid }"
-              :aria-current="conversation.oid === activeOid ? 'true' : undefined"
-              @click="selectSession(conversation.oid)"
-            >
-              <span class="session-item__title">
-                {{ conversation.title || '未命名会话' }}
-              </span>
-              <span class="session-item__meta">
-                <span class="session-badge">
-                  {{ conversation.mode === 'agent' ? '智能体' : '历史' }}
+          <li
+            v-for="conversation in conversations"
+            :key="conversation.oid"
+            class="session-row"
+            :class="{
+              'is-active': conversation.oid === activeOid,
+              'is-confirming': pendingDeleteOid === conversation.oid
+            }"
+          >
+            <div class="session-row__main">
+              <button
+                type="button"
+                class="session-item"
+                :class="{ 'is-active': conversation.oid === activeOid }"
+                :aria-current="conversation.oid === activeOid ? 'true' : undefined"
+                @click="selectSession(conversation.oid)"
+              >
+                <span class="session-item__title">
+                  {{ conversation.title || '未命名会话' }}
                 </span>
-                <span>{{ conversation.message_count }} 条</span>
-                <span>{{ formatSessionTime(conversation.updated_at) }}</span>
-              </span>
-            </button>
+                <span class="session-item__meta">
+                  <span class="session-badge">
+                    {{ conversation.mode === 'agent' ? '智能体' : '历史' }}
+                  </span>
+                  <span>{{ conversation.message_count }} 条</span>
+                  <span>{{ formatSessionTime(conversation.updated_at) }}</span>
+                </span>
+              </button>
+              <button
+                :id="`session-delete-${conversation.oid}`"
+                type="button"
+                class="session-delete"
+                :aria-label="`删除会话 ${conversation.title || '未命名会话'}`"
+                :title="`删除会话：${conversation.title || '未命名会话'}`"
+                :disabled="deletingOid !== ''"
+                @click="requestDeleteSession(conversation)"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
+            <div
+              v-if="pendingDeleteOid === conversation.oid"
+              class="session-confirm"
+              role="group"
+              :aria-label="`确认删除会话 ${conversation.title || '未命名会话'}`"
+            >
+              <p class="session-confirm__text">
+                删除「{{ conversation.title || '未命名会话' }}」？消息与运行记录会一并删除，无法恢复。
+              </p>
+              <BubbleFeedback
+                v-if="deleteError"
+                class="glass-feedback--error session-confirm__error"
+                role="alert"
+              >
+                {{ deleteError }}
+              </BubbleFeedback>
+              <div class="session-confirm__actions">
+                <button
+                  type="button"
+                  class="ghost-button ghost-button--small session-confirm__cancel"
+                  :disabled="deletingOid === conversation.oid"
+                  @click="cancelDeleteSession"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="danger-button danger-button--solid session-confirm__danger"
+                  :disabled="deletingOid === conversation.oid"
+                  @click="confirmDeleteSession(conversation)"
+                >
+                  <span
+                    v-if="deletingOid === conversation.oid"
+                    class="spinner"
+                    aria-hidden="true"
+                  ></span>
+                  {{ deletingOid === conversation.oid ? '删除中…' : '确认删除' }}
+                </button>
+              </div>
+            </div>
           </li>
         </ul>
         <p class="session-rail__footnote">
@@ -2340,36 +2487,157 @@ onUnmounted(() => {
   overscroll-behavior: contain;
 }
 
+.session-row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition:
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth);
+}
+
+.session-row:hover {
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.session-row.is-active {
+  background: var(--tone-blue-bg);
+  border-color: rgba(0, 113, 227, 0.24);
+}
+
+.session-row.is-confirming {
+  border-color: rgba(180, 35, 24, 0.24);
+}
+
+.session-row__main {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
 .session-item {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--radius-md);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition:
-    background var(--duration-fast) var(--ease-smooth),
-    border-color var(--duration-fast) var(--ease-smooth);
-}
-
-.session-item:hover {
-  background: rgba(255, 255, 255, 0.62);
-}
-
-.session-item.is-active {
-  background: var(--tone-blue-bg);
-  border-color: rgba(0, 113, 227, 0.24);
 }
 
 .session-item:focus-visible {
   outline: 2px solid var(--color-brand);
+  outline-offset: -1px;
+}
+
+.session-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-right: 4px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  opacity: 0.72;
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-smooth),
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth),
+    opacity var(--duration-fast) var(--ease-smooth);
+}
+
+.session-delete:hover:not(:disabled) {
+  color: #b42318;
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(180, 35, 24, 0.18);
+  opacity: 1;
+}
+
+.session-delete:focus-visible {
+  outline: 2px solid var(--color-brand);
   outline-offset: 1px;
+  opacity: 1;
+}
+
+.session-delete:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.session-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px dashed var(--color-border-hairline);
+}
+
+.session-confirm__text {
+  margin: 0;
+  font-size: var(--font-size-caption);
+  color: var(--color-text-secondary);
+  line-height: var(--line-height-normal);
+  overflow-wrap: anywhere;
+}
+
+.session-confirm__error {
+  max-width: 100%;
+  font-size: var(--font-size-caption);
+}
+
+.session-confirm__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.session-confirm__danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.session-confirm__danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.session-confirm__danger:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.session-confirm__danger .spinner {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
 }
 
 .session-item__title {

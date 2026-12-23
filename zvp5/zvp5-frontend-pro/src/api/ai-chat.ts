@@ -298,6 +298,12 @@ export interface AiConversationPage {
   size: number
 }
 
+export interface AiConversationDeleteResult {
+  deleted: boolean
+  messages: number
+  runs: number
+}
+
 export interface AiMessageUsage {
   prompt_tokens: number | null
   completion_tokens: number | null
@@ -413,6 +419,27 @@ export async function getConversation(conversationOid: string): Promise<AiConver
     `/ai/conversations/${oidPath(conversationOid)}`
   )
   return data
+}
+
+/**
+ * Hard-delete one of the current user's conversations (messages and runs go
+ * with it). Ownership is enforced server-side.
+ *
+ * The server answers 409 `AI_RUN_CONFLICT` while a run is still queued/running
+ * for that conversation; cancel it first.
+ */
+export async function deleteConversation(
+  conversationOid: string
+): Promise<AiConversationDeleteResult> {
+  const { data } = await aiEnvelopeRequest<Partial<AiConversationDeleteResult> | null>(
+    `/ai/conversations/${oidPath(conversationOid)}`,
+    { method: 'DELETE' }
+  )
+  return {
+    deleted: data?.deleted === true,
+    messages: Number(data?.messages ?? 0),
+    runs: Number(data?.runs ?? 0)
+  }
 }
 
 /**
