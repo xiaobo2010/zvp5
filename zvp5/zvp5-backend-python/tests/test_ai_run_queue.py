@@ -31,6 +31,7 @@ from db.repos.oracle.users import UserGoneError
 from db.repos.protocols import ActiveRunConflict
 from services.agent import live, run_cache, run_queue
 from services.agent.tool_impl import AgentError
+from services.ai import session as ai_session
 from util import agent_unlock
 
 OWNER = "0" * 24
@@ -553,6 +554,7 @@ def install_executor(monkeypatch, handler):
             "on_compaction": on_compaction,
             "on_delta": on_delta,
             "on_tool": on_tool,
+            "session_id": ai_session.current_session(),
         }
         calls.append(record)
         forwarded = {
@@ -715,6 +717,7 @@ async def test_pump_claims_and_finishes_the_queued_run(env, monkeypatch) -> None
     # 新增的执行期封禁事实（提交到执行之间可能已经落封）。
     assert calls[0]["user"] == {"id": OWNER, "per": ["admin"], "banned": False}
     assert calls[0]["request_id"] == submitted["run_id"]
+    assert calls[0]["session_id"] == f"zvp5-{CONV}"
     # 历史里带着刚写进去的那条用户消息。
     assert calls[0]["messages"][-1]["role"] == "user"
 

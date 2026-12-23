@@ -21,7 +21,7 @@ import settings
 from db import backends
 from routers import ai_router
 from services.ai import config as ai_config
-from services.ai import credentials, providers, quota, rate_limit, routing, safety_guard
+from services.ai import credentials, providers, quota, rate_limit, routing, safety_guard, session as ai_session
 from typings.log import inject_log
 from util.object_id import get_current_user
 
@@ -445,6 +445,39 @@ def _chat(client=None, **payload):
     body = {"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]}
     body.update(payload)
     return (client or _client()).post("/api/ai/v1/chat/completions", json=body)
+
+
+def test_chat_forwards_opencode_session_and_derives_when_missing(
+    catalog, monkeypatch, audit_repo
+):
+    catalog([_entry("team", "b" * 24, scope="shared")])
+
+    async def _resolve(entry):
+        return SECRET
+
+    sessions: list[str | None] = []
+
+    async def _chat_completion(payload: dict, entry: dict, api_key: str) -> dict:
+        sessions.append(ai_session.current_session())
+        return {"id": "ok", "usage": {"total_tokens": 1}}
+
+    monkeypatch.setattr(credentials, "resolve_api_key", _resolve)
+    monkeypatch.setattr(quota, "peek", Recorder((True, 0, 100)))
+    monkeypatch.setattr(quota, "consume", Recorder((True, 1, 100)))
+    monkeypatch.setattr(providers, "chat_completion", _chat_completion)
+
+    response = _client().post(
+        "/api/ai/v1/chat/completions",
+        headers={"x-opencode-session": "client-session"},
+        json={"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert sessions == ["client-session"]
+
+    body = {"model": "gpt-x", "messages": [{"role": "user", "content": "另一个对话"}]}
+    response = _client().post("/api/ai/v1/chat/completions", json=body)
+    assert response.status_code == 200
+    assert sessions[1] == ai_session.derive_session_id(body, ADMIN)
 
 
 def test_chat_without_any_provider_is_503_in_openai_shape(catalog, audit_repo):

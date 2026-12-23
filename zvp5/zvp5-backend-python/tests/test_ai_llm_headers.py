@@ -25,7 +25,7 @@ from sqlalchemy.dialects import oracle
 import settings
 from db import backends
 from db.repos.oracle import ai_credentials as ai_credentials_repo
-from services.ai import audit, config as ai_config, credentials, crypto, providers
+from services.ai import audit, config as ai_config, credentials, crypto, providers, session as ai_session
 
 ADMIN = "000000000000000000000001"
 USER = "000000000000000000000003"
@@ -364,6 +364,97 @@ async def test_stream_uses_the_custom_path_and_headers(upstream):
     request = upstream.requests[0]
     assert request["url"] == "https://plan.example.com/v1/messages"
     assert request["headers"]["X-Api-Key"] == HEADER_SECRET
+
+
+# ---------------------------------------------------------------------------
+# providers：OpenCode Go 的会话头
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_opencode_session_header_comes_from_scope_and_overrides_static(upstream):
+    entry = {
+        "base_url": "https://opencode.ai/zen/go/v1",
+        "headers": {
+            "x-opencode-session": "static-session",
+            "User-Agent": "zvp5-agent/1.0",
+        },
+        "name": "go",
+    }
+
+    with ai_session.session_scope("zvp5-conversation-a"):
+        await providers.chat_completion({"model": "m"}, entry, SECRET)
+
+    headers = upstream.requests[0]["headers"]
+    assert headers["x-opencode-session"] == "zvp5-conversation-a"
+    assert headers["User-Agent"] == "zvp5-agent/1.0"
+    assert [k for k in headers if k.lower() == "x-opencode-session"] == [
+        "x-opencode-session"
+    ]
+    assert ai_session.current_session() is None
+
+
+@pytest.mark.asyncio
+async def test_opencode_session_keeps_static_fallback_without_scope(upstream):
+    entry = {
+        "base_url": "https://opencode.ai/inference/go/v1",
+        "headers": {"x-opencode-session": "static-session"},
+        "name": "go",
+    }
+
+    await providers.chat_completion({"model": "m"}, entry, SECRET)
+
+    assert upstream.requests[0]["headers"]["x-opencode-session"] == "static-session"
+
+
+@pytest.mark.asyncio
+async def test_opencode_session_always_present_with_default_fallback(upstream):
+    entry = {"base_url": "https://opencode.ai/zen/go/v1", "name": "go"}
+
+    await providers.chat_completion({"model": "m"}, entry, SECRET)
+
+    assert upstream.requests[0]["headers"]["x-opencode-session"] == "zvp5"
+
+
+@pytest.mark.asyncio
+async def test_session_scope_does_not_leak_header_to_other_hosts(upstream):
+    entry = {"base_url": "https://api.example.com/v1", "name": "plain"}
+
+    with ai_session.session_scope("zvp5-conversation-a"):
+        await providers.chat_completion({"model": "m"}, entry, SECRET)
+
+    assert "x-opencode-session" not in upstream.requests[0]["headers"]
+
+
+def test_derive_session_id_is_stable_when_the_conversation_grows():
+    first = {
+        "model": "go-model",
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "开场问题"},
+        ],
+    }
+    second = {
+        "model": "go-model",
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "开场问题"},
+            {"role": "assistant", "content": "回答"},
+            {"role": "user", "content": "追问"},
+        ],
+    }
+    other = {
+        "model": "go-model",
+        "messages": [{"role": "user", "content": "另一个问题"}],
+    }
+
+    assert ai_session.derive_session_id(first, USER) == ai_session.derive_session_id(
+        second, USER
+    )
+    assert ai_session.derive_session_id(first, USER) != ai_session.derive_session_id(
+        other, USER
+    )
+    assert ai_session.derive_session_id(first, USER).startswith("zvp5-")
 
 
 # ---------------------------------------------------------------------------

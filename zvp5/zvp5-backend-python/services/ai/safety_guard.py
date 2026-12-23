@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from services.ai import config as ai_config
-from services.ai import credentials, providers, routing
+from services.ai import credentials, providers, routing, session as ai_session
 from services.ai.credentials import CredentialError
 from services.ai.moderation import REJECTED_MESSAGE
 from services.ai.routing import RouteError
@@ -240,10 +240,12 @@ async def screen(
     }
 
     timeout = ai_config.safety_guard_timeout_seconds()
+    safety_session = ai_session.current_session() or f"zvp5-safety-{user_oid}"
     try:
-        response = await asyncio.wait_for(
-            providers.chat_completion(payload, entry, api_key), timeout=timeout
-        )
+        with ai_session.session_scope(safety_session):
+            response = await asyncio.wait_for(
+                providers.chat_completion(payload, entry, api_key), timeout=timeout
+            )
     except asyncio.TimeoutError:
         await _log_error(user_oid, f"AI 安全认证超时（{timeout:.0f}s），本次拒绝回答")
         return unavailable()

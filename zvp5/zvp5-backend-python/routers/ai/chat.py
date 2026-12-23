@@ -38,6 +38,7 @@ from services.ai import (
     quota,
     rate_limit,
     routing,
+    session as ai_session,
 )
 from services.ai import config as ai_config
 from services.ai import safety_guard
@@ -206,6 +207,17 @@ def _payload_limit_error(payload: dict, request_id: str) -> JSONResponse | None:
     return None
 
 
+def _session_id_for(
+    request: Request, payload: dict, user_oid: str
+) -> str:
+    """请求级会话 ID：优先透传调用方的 session 头，其次按对话内容稳定派生。"""
+    for name in ("x-opencode-session", "x-ai-session-id"):
+        value = ai_session.clean_session_id(request.headers.get(name))
+        if value:
+            return value
+    return ai_session.derive_session_id(payload, user_oid)
+
+
 def _last_user_text(messages: object) -> str:
     """OpenAI ``messages`` 里最后一条 user 的纯文本。
 
@@ -348,6 +360,7 @@ async def chat_completions(
     structure_error = _payload_limit_error(payload, request_id)
     if structure_error is not None:
         return structure_error
+    session_id = _session_id_for(request, payload, user_oid)
 
     # prompt 受控留存（AI_PROMPT_AUDIT）：只在这里挂一次，覆盖 chat 与
     # markdown-assistant 两种 Scene（OCR 没有 prompt，不涉及）。是否真的留、留
@@ -397,16 +410,17 @@ async def chat_completions(
 
     # 灰区校验：department 的「无关 + 破坏性」请求在选路/频控/额度之前拦截。
     # 被拒时这里已经落过审计行（``_reject_http`` 写 status=rejected）。
-    safety_error = await _screen_chat_request(
-        user=user,
-        payload=payload,
-        user_oid=user_oid,
-        request=request,
-        request_id=request_id,
-        purpose=purpose,
-        scene_roles=scene_roles,
-        audit_oid=audit_oid,
-    )
+    with ai_session.session_scope(session_id):
+        safety_error = await _screen_chat_request(
+            user=user,
+            payload=payload,
+            user_oid=user_oid,
+            request=request,
+            request_id=request_id,
+            purpose=purpose,
+            scene_roles=scene_roles,
+            audit_oid=audit_oid,
+        )
     if safety_error is not None:
         return safety_error
 
@@ -531,8 +545,20 @@ async def chat_completions(
     upstream_payload = {**payload, "model": upstream_model}
     upstream_payload.pop("provider", None)
 
-    if bool(payload.get("stream")):
-        return await _stream_completion(
+    with ai_session.session_scope(session_id):
+        if bool(payload.get("stream")):
+            return await _stream_completion(
+                upstream_payload,
+                model,
+                candidates,
+                user_oid,
+                request_id,
+                user.get("per"),
+                purpose=purpose,
+                audit_oid=audit_oid,
+            )
+
+        return await _blocking_completion(
             upstream_payload,
             model,
             candidates,
@@ -542,14 +568,3 @@ async def chat_completions(
             purpose=purpose,
             audit_oid=audit_oid,
         )
-
-    return await _blocking_completion(
-        upstream_payload,
-        model,
-        candidates,
-        user_oid,
-        request_id,
-        user.get("per"),
-        purpose=purpose,
-        audit_oid=audit_oid,
-    )

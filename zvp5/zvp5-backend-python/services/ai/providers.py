@@ -26,7 +26,7 @@ from typing import AsyncIterator, Mapping
 import httpx
 
 from . import config as ai_config
-from . import credentials, prompt_cache
+from . import credentials, prompt_cache, session as ai_session
 from .routing import RouteError
 
 _logger = logging.getLogger(__name__)
@@ -181,12 +181,28 @@ def stream_request_body(payload: dict, entry: dict) -> dict:
     return body
 
 
-def _headers(entry: dict, api_key: str) -> dict[str, str]:
+#: OpenCode Go 的会话头只发给官方 host；兜底值用于无上下文的遗漏路径，避免缺头 400。
+OPENCODE_HOST = "opencode.ai"
+_FALLBACK_SESSION_ID = "zvp5"
+
+
+def _is_opencode_host(entry: dict) -> bool:
+    host = _host(entry)
+    return host == OPENCODE_HOST or host.endswith("." + OPENCODE_HOST)
+
+
+def _headers(
+    entry: dict, api_key: str, *, session_id: str | None = None
+) -> dict[str, str]:
     """key 由调用方在发请求前才解密出来，本模块不碰库、也不缓存它。
 
     ``entry["headers"]`` 是额外/覆盖头（例如 ``X-Api-Key`` 代替 Bearer）：同名
     （大小写不敏感，HTTP 头即如此）覆盖默认值，新键合并进来。值可能含 token，
     所以本函数不记录任何日志，异常 message 也只说「credentials are missing」。
+
+    OpenCode 官方 host 另外补 ``x-opencode-session``：优先用显式/上下文里的会话
+    ID，它会覆盖凭据表单里静态填的同名头；没有上下文时保留静态值，静态值也没有
+    就落 ``zvp5`` 兜底，避免请求因缺头被 400。
     """
     if not api_key:
         # 正常路径上 resolve_api_key() 已经拦截；这里是防御，且 message 不含 key。
@@ -199,18 +215,27 @@ def _headers(entry: dict, api_key: str) -> dict[str, str]:
         "Accept-Encoding": "identity",
     }
     extra = entry.get("headers")
-    if not isinstance(extra, dict):
-        return headers
-    for key, value in extra.items():
-        if not isinstance(key, str) or not isinstance(value, str) or not key:
-            continue
-        if "\r" in key or "\n" in key or "\r" in value or "\n" in value:
-            # 服务层已校验；这里再检查一次，避免非法数据走到 httpx 抛出异常。
-            continue
-        lowered = key.lower()
-        for existing in [k for k in headers if k.lower() == lowered]:
-            del headers[existing]
-        headers[key] = value
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            if not isinstance(key, str) or not isinstance(value, str) or not key:
+                continue
+            if "\r" in key or "\n" in key or "\r" in value or "\n" in value:
+                # 服务层已校验；这里再检查一次，避免非法数据走到 httpx 抛出异常。
+                continue
+            lowered = key.lower()
+            for existing in [k for k in headers if k.lower() == lowered]:
+                del headers[existing]
+            headers[key] = value
+
+    if _is_opencode_host(entry):
+        effective = ai_session.clean_session_id(session_id) or ai_session.current_session()
+        header = ai_session.OPENCODE_SESSION_HEADER
+        if effective is not None:
+            for existing in [k for k in headers if k.lower() == header]:
+                del headers[existing]
+            headers[header] = effective
+        elif not any(k.lower() == header for k in headers):
+            headers[header] = _FALLBACK_SESSION_ID
     return headers
 
 

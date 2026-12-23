@@ -59,6 +59,7 @@ from services.ai import (
     conversations,
     prompt_audit,
     safety_guard,
+    session as ai_session,
 )
 from services.ai.routing import RouteError
 from typings.log import ZVMSLog
@@ -912,11 +913,12 @@ async def submit(
     # 会话的模型在入队前判定一次「是否属于平台事务」，无关即拒绝并执行首档封号。规则
     # 词表不再参与拦截（词表本身保留在 :mod:`services.ai.moderation` 备查）。
     if not is_admin(user):
-        verdict = await safety_guard.screen(
-            user,
-            text,
-            model_hint=(str(model).strip() or None) if model else conversation.get("model"),
-        )
+        with ai_session.session_scope(ai_session.conversation_session(conversation_oid)):
+            verdict = await safety_guard.screen(
+                user,
+                text,
+                model_hint=(str(model).strip() or None) if model else conversation.get("model"),
+            )
         if not verdict.allowed:
             # 被拒原文不留就永远查不到「用户实际说了什么」；留存仍受
             # ``ai.prompt_capture_roles`` 白名单约束（capture 内部判断）。
@@ -1245,17 +1247,18 @@ async def compact_conversation(
 
     summary = conversation.get("summary")
     text = summary.strip() if isinstance(summary, str) else ""
-    _, result = await executor.compact_messages(
-        user=dict(user),
-        messages=messages,
-        summary=text or None,
-        model=conversation.get("model"),
-        provider=provider,
-        request_id=uuid4().hex,
-        prompt_tokens=_optional_int(conversation.get("context_tokens")),
-        scene=conversations.scene_of(conversation),
-        force=True,
-    )
+    with ai_session.session_scope(ai_session.conversation_session(oid)):
+        _, result = await executor.compact_messages(
+            user=dict(user),
+            messages=messages,
+            summary=text or None,
+            model=conversation.get("model"),
+            provider=provider,
+            request_id=uuid4().hex,
+            prompt_tokens=_optional_int(conversation.get("context_tokens")),
+            scene=conversations.scene_of(conversation),
+            force=True,
+        )
 
     if result.get("compacted"):
         upto = _optional_int(result.get("upto_seq"))
@@ -1608,32 +1611,33 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
         if selected_provider is not None:
             run_kwargs["provider"] = selected_provider
 
-        result = await executor.run(
-            user=user,
-            messages=messages,
-            # 模型与思考强度默认取**会话**（R2/R3）：``AI_RUNS.model`` 只是提交时的
-            # 记录，不是执行依据。只读场景可以**按次覆盖**（终端/文件编辑卡片上的
-            # 模型与档位选择），覆盖只活这一次 run，不改写会话行。
-            model=overrides.get("model") or conversation.get("model"),
-            thinking=overrides.get("thinking") or conversation.get("thinking"),
-            request_id=run_id,
-            # 摘要**不走 messages**（executor 只允许 user/assistant/tool，客户端
-            # 传入 system 一律 400）：它由 executor 按 §5.1 拼成第二条 system。
-            summary=summary,
-            on_round=_on_round(run_id, conversation_oid, owner_oid, state),
-            should_stop=_should_stop(run_id, owner_oid, state),
-            on_summary=_on_summary(conversation, conversation_oid, state),
-            on_compaction=_on_compaction(conversation_oid, state),
-            # 上一个 run 的实测 prompt 规模：executor 用它做「请求前预检」，避免新
-            # run 先把全量历史发上去再压缩。
-            context_tokens=_optional_int(conversation.get("context_tokens")),
-            # 场景决定工具声明的裁剪与 system 追加句；参考内容只在本次 run 内有效。
-            scene=scene,
-            reference=reference,
-            on_delta=_on_delta,
-            on_tool=_on_tool,
-            **run_kwargs,
-        )
+        with ai_session.session_scope(ai_session.conversation_session(conversation_oid)):
+            result = await executor.run(
+                user=user,
+                messages=messages,
+                # 模型与思考强度默认取**会话**（R2/R3）：``AI_RUNS.model`` 只是提交时的
+                # 记录，不是执行依据。只读场景可以**按次覆盖**（终端/文件编辑卡片上的
+                # 模型与档位选择），覆盖只活这一次 run，不改写会话行。
+                model=overrides.get("model") or conversation.get("model"),
+                thinking=overrides.get("thinking") or conversation.get("thinking"),
+                request_id=run_id,
+                # 摘要**不走 messages**（executor 只允许 user/assistant/tool，客户端
+                # 传入 system 一律 400）：它由 executor 按 §5.1 拼成第二条 system。
+                summary=summary,
+                on_round=_on_round(run_id, conversation_oid, owner_oid, state),
+                should_stop=_should_stop(run_id, owner_oid, state),
+                on_summary=_on_summary(conversation, conversation_oid, state),
+                on_compaction=_on_compaction(conversation_oid, state),
+                # 上一个 run 的实测 prompt 规模：executor 用它做「请求前预检」，避免新
+                # run 先把全量历史发上去再压缩。
+                context_tokens=_optional_int(conversation.get("context_tokens")),
+                # 场景决定工具声明的裁剪与 system 追加句；参考内容只在本次 run 内有效。
+                scene=scene,
+                reference=reference,
+                on_delta=_on_delta,
+                on_tool=_on_tool,
+                **run_kwargs,
+            )
         status, stop_reason = _outcome(result, state)
         # 执行期被封：终态与错误码以封禁为准（``_outcome`` 只会说「cancelled」，
         # 而「用户自己点的取消」与「账号被封」对运维与前端是两件事）。

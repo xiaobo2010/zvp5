@@ -20,7 +20,7 @@ import time
 from typing import NoReturn
 from uuid import uuid4
 
-from . import audit, credentials, providers, quota, rate_limit, routing, usage
+from . import audit, credentials, providers, quota, rate_limit, routing, session as ai_session, usage
 from . import config as ai_config
 from . import model_rates
 from . import thinking as thinking_param
@@ -344,7 +344,8 @@ async def suggest_ssh_command(
             # 不接 safety_guard：本入口是 admin-only（SSH 命令起草），调用者的
             # ``per`` 必含 admin，``is_department`` 恒为 False。增加校验只会额外消耗
             # 一次上游调用。覆盖清单里登记为 GATED（理由同此）。
-            result = await providers.chat_completion(payload, entry, api_key)
+            with ai_session.session_scope(f"zvp5-ssh-{user_oid}"):
+                result = await providers.chat_completion(payload, entry, api_key)
     except routing.RouteError as exc:
         # 并发限制已满不是上游的错：计入熔断会错误熔断健康供应商（同 chat 面）。
         if exc.code != "AI_BUSY":
