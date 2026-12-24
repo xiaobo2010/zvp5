@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_BASE } from './http'
-import { deleteConversation } from './ai-chat'
+import { deleteConversation, updateConversation } from './ai-chat'
 
 beforeEach(() => {
   localStorage.setItem('token', 'access-token')
@@ -9,6 +9,71 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear()
   vi.unstubAllGlobals()
+})
+
+describe('updateConversation', () => {
+  it('sends PATCH /ai/conversations/{oid} with the title payload and unwraps the envelope', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          status: 'ok',
+          code: 200,
+          data: {
+            oid: 'abc123',
+            mode: 'agent',
+            title: '新标题',
+            model: 'model-a',
+            status: 'active',
+            tokens: { prompt: 0, completion: 0, total: 0 },
+            context: { tokens: 0, limit: 0, ratio: 0 },
+            compaction: { upto_seq: 0, summarized: false, degraded_at: null },
+            message_count: 2,
+            created_at: '2026-12-22 10:00:00',
+            updated_at: '2026-12-22 10:05:00'
+          }
+        }),
+        { status: 200 }
+      )
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const updated = await updateConversation('abc123', { title: '新标题' })
+
+    expect(updated.title).toBe('新标题')
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe(`${API_BASE}/ai/conversations/abc123`)
+    expect(init.method).toBe('PATCH')
+    expect(init.credentials).toBe('include')
+    expect(JSON.parse(String(init.body))).toEqual({ title: '新标题' })
+    const headers = init.headers as Headers
+    expect(headers.get('Authorization')).toBe('Bearer access-token')
+    expect(headers.get('Content-Type')).toBe('application/json')
+  })
+
+  it('encodes the conversation oid and surfaces AI errors', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            message: 'conversation not found',
+            type: 'not_found',
+            code: 'AI_CONVERSATION_NOT_FOUND'
+          }
+        }),
+        { status: 404, headers: { 'X-AI-Request-Id': 'req-404' } }
+      )
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(updateConversation('a/b', { title: 'x' })).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 404,
+      code: 'AI_CONVERSATION_NOT_FOUND',
+      requestId: 'req-404'
+    })
+    const [url] = fetchMock.mock.calls[0] as unknown as [string]
+    expect(url).toBe(`${API_BASE}/ai/conversations/a%2Fb`)
+  })
 })
 
 describe('deleteConversation', () => {

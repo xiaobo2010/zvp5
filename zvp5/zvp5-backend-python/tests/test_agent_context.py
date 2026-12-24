@@ -590,6 +590,8 @@ def test_parse_summary_strips_and_truncates():
 
 
 def test_compose_summary_prompt_renders_roles_and_clips_tool_output():
+    assert "待确认提案" not in context.SUMMARY_SYSTEM_PROMPT
+    assert "已经执行的写操作" in context.SUMMARY_SYSTEM_PROMPT
     older = [
         {"role": "user", "content": "查活动"},
         {"role": "assistant", "content": "", "tool_calls": [

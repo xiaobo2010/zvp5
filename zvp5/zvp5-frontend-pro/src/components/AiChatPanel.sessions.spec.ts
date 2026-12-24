@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
   listConversations: vi.fn(),
   createConversation: vi.fn(),
+  updateConversation: vi.fn(),
   deleteConversation: vi.fn(),
   getConversation: vi.fn(),
   listMessages: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('@/api/ai-chat', () => ({
   listModels: mocks.listModels,
   listConversations: mocks.listConversations,
   createConversation: mocks.createConversation,
+  updateConversation: mocks.updateConversation,
   deleteConversation: mocks.deleteConversation,
   getConversation: mocks.getConversation,
   listMessages: mocks.listMessages,
@@ -122,6 +124,10 @@ beforeEach(() => {
     size: 2
   })
   mocks.createConversation.mockImplementation(async () => conversation('c-new', '新会话'))
+  mocks.updateConversation.mockImplementation(
+    async (oid: string, payload: { title?: string }) =>
+      conversation(oid, payload.title ?? (oid === 'c1' ? '会话一' : '会话二'))
+  )
   mocks.deleteConversation.mockResolvedValue({ deleted: true, messages: 0, runs: 0 })
   mocks.getConversation.mockImplementation(async (oid: string) =>
     conversation(
@@ -141,6 +147,161 @@ afterEach(() => {
   host = undefined
   localStorage.clear()
   vi.restoreAllMocks()
+})
+
+describe('AiChatPanel 会话重命名（用户自管理）', () => {
+  it('打开内联重命名表单并预填原标题，取消不发请求且恢复焦点', async () => {
+    const target = await mountPanel()
+
+    expect(target.querySelector('.session-item .session-rename-button')).toBeNull()
+    const renameButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="重命名会话 会话二"]'
+    )
+    expect(renameButton).not.toBeNull()
+    expect(renameButton!.closest('.session-item')).toBeNull()
+
+    renameButton!.click()
+    await flush()
+
+    const input = target.querySelector<HTMLInputElement>('.session-rename__input')
+    expect(input).not.toBeNull()
+    expect(input!.value).toBe('会话二')
+    expect(input!.maxLength).toBe(120)
+    expect(document.activeElement).toBe(input)
+    expect(target.querySelector('.session-row.is-editing .session-item')).toBeNull()
+
+    input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+
+    expect(target.querySelector('.session-rename')).toBeNull()
+    expect(mocks.updateConversation).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(
+      target.querySelector('button[aria-label="重命名会话 会话二"]')
+    )
+  })
+
+  it('空标题或纯空白不提交并就地提示', async () => {
+    const target = await mountPanel()
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="重命名会话 会话二"]')!.click()
+    await flush()
+    const input = target.querySelector<HTMLInputElement>('.session-rename__input')!
+    input.value = '   '
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    target.querySelector<HTMLFormElement>('.session-rename')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    )
+    await flush()
+
+    expect(mocks.updateConversation).not.toHaveBeenCalled()
+    expect(target.querySelector('.session-rename__error')?.textContent).toContain(
+      '会话名不能为空'
+    )
+    expect(input.disabled).toBe(false)
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('保存时去除首尾空白，成功后更新列表与当前会话标题并退出编辑', async () => {
+    const target = await mountPanel()
+
+    target.querySelectorAll<HTMLButtonElement>('.session-item')[1]!.click()
+    await flush()
+    expect(target.querySelector('.history-head__title')?.textContent).toContain('会话二')
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="重命名会话 会话二"]')!.click()
+    await flush()
+    const input = target.querySelector<HTMLInputElement>('.session-rename__input')!
+    input.value = '  新标题  '
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    target.querySelector<HTMLFormElement>('.session-rename')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    )
+    await flush()
+    await flush()
+
+    expect(mocks.updateConversation).toHaveBeenCalledWith('c2', { title: '新标题' })
+    expect(target.querySelector('.session-rename')).toBeNull()
+    expect(target.querySelector('.history-head__title')?.textContent).toContain('新标题')
+    expect(target.querySelectorAll('.session-item__title')[1]?.textContent).toContain('新标题')
+    expect(mocks.updateConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('保存失败时保留编辑内容并显示错误，可再次提交重试', async () => {
+    mocks.updateConversation
+      .mockRejectedValueOnce(new ApiError('重命名失败', 500, 'AI_HTTP_500'))
+      .mockImplementationOnce(async (oid: string, payload: { title?: string }) =>
+        conversation(oid, payload.title ?? '')
+      )
+    const target = await mountPanel()
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="重命名会话 会话二"]')!.click()
+    await flush()
+    const input = target.querySelector<HTMLInputElement>('.session-rename__input')!
+    input.value = '新标题'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    target.querySelector<HTMLFormElement>('.session-rename')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    )
+    await flush()
+    await flush()
+
+    expect(mocks.updateConversation).toHaveBeenCalledTimes(1)
+    expect(target.querySelector('.session-rename')).not.toBeNull()
+    expect(input.value).toBe('新标题')
+    expect(target.querySelector('.session-rename__error')?.textContent).toContain('重命名失败')
+    expect(target.querySelectorAll('.session-item__title')).toHaveLength(1)
+
+    target.querySelector<HTMLFormElement>('.session-rename')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    )
+    await flush()
+    await flush()
+
+    expect(mocks.updateConversation).toHaveBeenCalledTimes(2)
+    expect(target.querySelector('.session-rename')).toBeNull()
+    expect(target.querySelectorAll('.session-item__title')[1]?.textContent).toContain('新标题')
+  })
+
+  it('保存进行中禁用输入与按钮，避免重复提交', async () => {
+    let resolveUpdate!: (value: ReturnType<typeof conversation>) => void
+    const pending = new Promise<ReturnType<typeof conversation>>((resolve) => {
+      resolveUpdate = resolve
+    })
+    mocks.updateConversation.mockReturnValueOnce(pending)
+    const target = await mountPanel()
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="重命名会话 会话二"]')!.click()
+    await flush()
+    const input = target.querySelector<HTMLInputElement>('.session-rename__input')!
+    input.value = '新标题'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+
+    const form = target.querySelector<HTMLFormElement>('.session-rename')!
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+
+    expect(mocks.updateConversation).toHaveBeenCalledTimes(1)
+    expect(input.disabled).toBe(true)
+    expect(target.querySelector<HTMLButtonElement>('.session-rename__cancel')!.disabled).toBe(true)
+    const save = target.querySelector<HTMLButtonElement>('.session-rename__save')!
+    expect(save.disabled).toBe(true)
+    expect(save.textContent).toContain('保存中…')
+
+    resolveUpdate(conversation('c2', '新标题'))
+    await flush()
+    await flush()
+
+    expect(target.querySelector('.session-rename')).toBeNull()
+    expect(mocks.updateConversation).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('AiChatPanel 会话删除（用户自管理）', () => {

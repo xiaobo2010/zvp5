@@ -15,6 +15,7 @@ import {
   listMessages,
   listModels,
   submitRun,
+  updateConversation,
   type AiConversation,
   type AiMessage,
   type AiModel,
@@ -63,6 +64,8 @@ import { renderMarkdown } from '@/utils/markdown'
 
 /** Server caps one message page at 100. */
 const HISTORY_PAGE_SIZE = 100
+/** Conversation title column is VARCHAR2(120); keep client input in lockstep. */
+const RENAME_MAX_LENGTH = 120
 
 /** Polling: first few ticks are fast, then settle; hidden tabs back off. */
 const POLL_FAST_MS = 750
@@ -163,6 +166,12 @@ const pendingDeleteOid = ref('')
 /** Conversation whose DELETE request is in flight. */
 const deletingOid = ref('')
 const deleteError = ref('')
+/** Conversation title being edited inline (empty = none). */
+const renamingOid = ref('')
+const renameTitle = ref('')
+/** Conversation whose PATCH request is in flight. */
+const renamingSaving = ref(false)
+const renameError = ref('')
 
 const activeOid = ref('')
 const activeConversation = ref<AiConversation | null>(null)
@@ -684,6 +693,11 @@ function closeMobileSessions(restoreFocus = true) {
     pendingDeleteOid.value = ''
     deleteError.value = ''
   }
+  if (!renamingSaving.value && renamingOid.value) {
+    renamingOid.value = ''
+    renameTitle.value = ''
+    renameError.value = ''
+  }
   if (restoreFocus) {
     const target = drawerReturnFocus
     drawerReturnFocus = null
@@ -875,6 +889,15 @@ async function loadSessions() {
       pendingDeleteOid.value = ''
       deleteError.value = ''
     }
+    if (
+      renamingOid.value &&
+      !renamingSaving.value &&
+      !page.conversations.some((item) => item.oid === renamingOid.value)
+    ) {
+      renamingOid.value = ''
+      renameTitle.value = ''
+      renameError.value = ''
+    }
     if (activeOid.value) {
       const current = page.conversations.find((item) => item.oid === activeOid.value)
       if (current) {
@@ -914,6 +937,11 @@ async function selectSession(oid: string, options: { initialActiveRun?: AiRun | 
   if (pendingDeleteOid.value && !deletingOid.value) {
     pendingDeleteOid.value = ''
     deleteError.value = ''
+  }
+  if (renamingOid.value && !renamingSaving.value) {
+    renamingOid.value = ''
+    renameTitle.value = ''
+    renameError.value = ''
   }
   closeMobileSessions()
 
@@ -1067,10 +1095,87 @@ async function createSession(): Promise<string | null> {
   }
 }
 
+/* Session renaming (users manage their own conversations) ---------------- */
+
+function focusSessionRenameButton(oid: string) {
+  void nextTick(() => {
+    document.getElementById(`session-rename-${oid}`)?.focus()
+  })
+}
+
+function focusSessionRenameInput(oid: string) {
+  void nextTick(() => {
+    const input = document.getElementById(`session-rename-input-${oid}`) as HTMLInputElement | null
+    input?.focus()
+    input?.select()
+  })
+}
+
+async function startRenameSession(conversation: AiConversation) {
+  const oid = conversation.oid
+  if (!oid || renamingSaving.value || deletingOid.value) return
+  if (pendingDeleteOid.value) {
+    pendingDeleteOid.value = ''
+    deleteError.value = ''
+  }
+  renamingOid.value = oid
+  renameTitle.value = conversation.title || ''
+  renameError.value = ''
+  await nextTick()
+  const input = document.getElementById(`session-rename-input-${oid}`) as HTMLInputElement | null
+  input?.focus()
+  input?.select()
+}
+
+function cancelRenameSession() {
+  if (renamingSaving.value) return
+  const oid = renamingOid.value
+  renamingOid.value = ''
+  renameTitle.value = ''
+  renameError.value = ''
+  if (oid) focusSessionRenameButton(oid)
+}
+
+async function submitRenameSession(conversation: AiConversation) {
+  const oid = conversation.oid
+  if (!oid || renamingSaving.value || renamingOid.value !== oid) return
+  const title = renameTitle.value.trim()
+  if (!title) {
+    renameError.value = '会话名不能为空。'
+    focusSessionRenameInput(oid)
+    return
+  }
+  renamingSaving.value = true
+  renameError.value = ''
+  try {
+    const updated = await updateConversation(oid, { title })
+    if (renamingOid.value !== oid) return
+    conversations.value = conversations.value.map((item) =>
+      item.oid === oid ? updated : item
+    )
+    if (activeOid.value === oid) activeConversation.value = updated
+    renamingOid.value = ''
+    renameTitle.value = ''
+    renameError.value = ''
+    focusSessionRenameButton(oid)
+  } catch (reason) {
+    if (renamingOid.value !== oid) return
+    renameError.value = errorText(reason, '重命名会话失败，请重试。')
+    focusSessionRenameInput(oid)
+  } finally {
+    renamingSaving.value = false
+  }
+}
+
 /* Session deletion (users manage their own conversations) ------------------ */
 
 async function requestDeleteSession(conversation: AiConversation) {
-  if (deletingOid.value || !conversation.oid) return
+  if (deletingOid.value || renamingSaving.value || !conversation.oid) return
+  if (renamingOid.value) {
+    renamingOid.value = ''
+    renameTitle.value = ''
+    renameError.value = ''
+  }
   pendingDeleteOid.value = conversation.oid
   deleteError.value = ''
   await nextTick()
@@ -1649,10 +1754,59 @@ onUnmounted(() => {
             class="session-row"
             :class="{
               'is-active': conversation.oid === activeOid,
-              'is-confirming': pendingDeleteOid === conversation.oid
+              'is-confirming': pendingDeleteOid === conversation.oid,
+              'is-editing': renamingOid === conversation.oid
             }"
           >
-            <div class="session-row__main">
+            <form
+              v-if="renamingOid === conversation.oid"
+              class="session-rename"
+              :aria-label="`重命名会话 ${conversation.title || '未命名会话'}`"
+              @submit.prevent="submitRenameSession(conversation)"
+            >
+              <input
+                :id="`session-rename-input-${conversation.oid}`"
+                v-model="renameTitle"
+                class="session-rename__input"
+                type="text"
+                :maxlength="RENAME_MAX_LENGTH"
+                autocomplete="off"
+                aria-label="会话名称"
+                :disabled="renamingSaving"
+                @keydown.enter.prevent="submitRenameSession(conversation)"
+                @keydown.esc.prevent="cancelRenameSession()"
+              />
+              <BubbleFeedback
+                v-if="renameError"
+                class="glass-feedback--error session-rename__error"
+                role="alert"
+              >
+                {{ renameError }}
+              </BubbleFeedback>
+              <div class="session-rename__actions">
+                <button
+                  type="button"
+                  class="ghost-button ghost-button--small session-rename__cancel"
+                  :disabled="renamingSaving"
+                  @click="cancelRenameSession()"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  class="primary-button session-rename__save"
+                  :disabled="renamingSaving"
+                >
+                  <span
+                    v-if="renamingSaving"
+                    class="spinner"
+                    aria-hidden="true"
+                  ></span>
+                  {{ renamingSaving ? '保存中…' : '保存' }}
+                </button>
+              </div>
+            </form>
+            <div v-else class="session-row__main">
               <button
                 type="button"
                 class="session-item"
@@ -1672,12 +1826,31 @@ onUnmounted(() => {
                 </span>
               </button>
               <button
+                :id="`session-rename-${conversation.oid}`"
+                type="button"
+                class="session-rename-button"
+                :aria-label="`重命名会话 ${conversation.title || '未命名会话'}`"
+                :title="`重命名会话：${conversation.title || '未命名会话'}`"
+                :disabled="deletingOid !== '' || renamingSaving"
+                @click="startRenameSession(conversation)"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3zM13.5 6.5l3 3"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
                 :id="`session-delete-${conversation.oid}`"
                 type="button"
                 class="session-delete"
                 :aria-label="`删除会话 ${conversation.title || '未命名会话'}`"
                 :title="`删除会话：${conversation.title || '未命名会话'}`"
-                :disabled="deletingOid !== ''"
+                :disabled="deletingOid !== '' || renamingSaving"
                 @click="requestDeleteSession(conversation)"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1692,7 +1865,7 @@ onUnmounted(() => {
               </button>
             </div>
             <div
-              v-if="pendingDeleteOid === conversation.oid"
+              v-if="pendingDeleteOid === conversation.oid && renamingOid !== conversation.oid"
               class="session-confirm"
               role="group"
               :aria-label="`确认删除会话 ${conversation.title || '未命名会话'}`"
@@ -2353,6 +2526,11 @@ onUnmounted(() => {
   border-color: rgba(180, 35, 24, 0.24);
 }
 
+.session-row.is-editing {
+  border-color: rgba(0, 113, 227, 0.24);
+  background: rgba(255, 255, 255, 0.72);
+}
+
 .session-row__main {
   display: flex;
   align-items: center;
@@ -2381,6 +2559,7 @@ onUnmounted(() => {
   outline-offset: -1px;
 }
 
+.session-rename-button,
 .session-delete {
   flex: none;
   display: inline-flex;
@@ -2388,7 +2567,6 @@ onUnmounted(() => {
   justify-content: center;
   width: 30px;
   height: 30px;
-  margin-right: 4px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
@@ -2403,6 +2581,30 @@ onUnmounted(() => {
     opacity var(--duration-fast) var(--ease-smooth);
 }
 
+.session-delete {
+  margin-right: 4px;
+}
+
+.session-rename-button:hover:not(:disabled) {
+  color: var(--color-brand);
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(0, 113, 227, 0.18);
+  opacity: 1;
+}
+
+.session-rename-button:focus-visible,
+.session-delete:focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
+  opacity: 1;
+}
+
+.session-rename-button:disabled,
+.session-delete:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .session-delete:hover:not(:disabled) {
   color: #b42318;
   background: rgba(255, 255, 255, 0.72);
@@ -2410,15 +2612,61 @@ onUnmounted(() => {
   opacity: 1;
 }
 
-.session-delete:focus-visible {
-  outline: 2px solid var(--color-brand);
-  outline-offset: 1px;
-  opacity: 1;
+.session-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
 }
 
-.session-delete:disabled {
-  opacity: 0.4;
+.session-rename__input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--color-border-moderate);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-normal);
+}
+
+.session-rename__input:focus {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+
+.session-rename__input:disabled {
+  opacity: 0.6;
   cursor: not-allowed;
+}
+
+.session-rename__error {
+  max-width: 100%;
+  font-size: var(--font-size-caption);
+}
+
+.session-rename__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.session-rename__save {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-caption);
+}
+
+.session-rename__save .spinner {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
 }
 
 .session-confirm {
@@ -2766,58 +3014,6 @@ onUnmounted(() => {
 .scroll-to-bottom:focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
-}
-
-.pending-proposals {
-  flex: none;
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-moderate);
-  border-left: 3px solid var(--color-brand);
-  background: rgba(255, 255, 255, 0.68);
-}
-
-.pending-proposals__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.pending-proposals__title-group {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.pending-proposals__title {
-  font-size: var(--font-size-callout);
-  font-weight: 600;
-}
-
-.pending-proposals__count {
-  font-size: var(--font-size-footnote);
-  color: var(--tone-amber, #9a5b00);
-}
-
-.pending-proposals__actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.proposal-list,
-.run-proposals {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.proposal-list {
-  max-height: 280px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .toggle-switch {

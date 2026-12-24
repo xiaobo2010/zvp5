@@ -422,6 +422,27 @@ export async function getConversation(conversationOid: string): Promise<AiConver
 }
 
 /**
+ * Patch one of the current user's conversations (title / status / thinking /
+ * model). The model can only be changed while the conversation has no messages;
+ * once messages exist the server answers 409 `AI_CONVERSATION_MODEL_LOCKED`.
+ */
+export async function updateConversation(
+  conversationOid: string,
+  payload: {
+    title?: string
+    status?: AiConversationStatus
+    thinking?: AiThinkingLevel | null
+    model?: string | null
+  }
+): Promise<AiConversation> {
+  const { data } = await aiEnvelopeRequest<AiConversation>(
+    `/ai/conversations/${oidPath(conversationOid)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) }
+  )
+  return data
+}
+
+/**
  * Hard-delete one of the current user's conversations (messages and runs go
  * with it). Ownership is enforced server-side.
  *

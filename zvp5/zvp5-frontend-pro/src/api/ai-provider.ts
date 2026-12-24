@@ -303,7 +303,7 @@ const AI_ERROR_MAP: Record<string, ProAiErrorCopy> = {
   },
   AI_RUN_INTERRUPTED: {
     title: '任务被中断',
-    hint: '服务重启或运行心跳超时，已完成轮次与提案仍保留，可直接重试。'
+    hint: '服务重启或运行心跳超时，已完成轮次仍保留，可直接重试。'
   },
   AI_RUN_PROVIDER_CONFLICT: {
     title: '发送请求的服务商冲突',
@@ -326,52 +326,52 @@ const AI_ERROR_MAP: Record<string, ProAiErrorCopy> = {
     hint: '执行前需验证账号密码，验证后 30 分钟内有效。'
   },
   AI_AGENT_TOTP_REQUIRED: {
-    title: '该写操作需要动态码',
-    hint: '请另一位管理员提供 6 位动态码后重试。'
+    title: '旧版动态码授权已下线',
+    hint: '写操作现在由 AI 直接执行，无需动态码或批准按钮；请重新发送操作请求。'
   },
   AI_AGENT_TOTP_INVALID: {
-    title: '动态码不正确',
-    hint: '请核对另一位管理员提供的 6 位动态码后重试。'
+    title: '旧版动态码校验失败',
+    hint: '旧版提案授权流程已下线，请重新发送操作请求，AI 会直接执行。'
   },
   AI_AGENT_TOTP_USED: {
-    title: '动态码已被使用',
-    hint: '同一动态码仅能使用一次，请等待下一个动态码后再试。'
+    title: '旧版动态码已被使用',
+    hint: '旧版提案授权流程已下线，请重新发送操作请求。'
   },
   AI_AGENT_TOTP_RATE_LIMITED: {
-    title: '动态码校验过于频繁',
-    hint: '请稍等几分钟后再试。'
+    title: '旧版动态码校验过于频繁',
+    hint: '旧版提案授权流程已下线，请重新发送操作请求。'
   },
   AI_AGENT_PROPOSAL_FORBIDDEN: {
-    title: '无权处理该提案',
-    hint: '写操作提案只能由发起人确认或驳回。'
+    title: '旧版提案不可操作',
+    hint: '提案审批已下线，写操作会直接执行；请重新发送操作请求。'
   },
   AI_AGENT_PROPOSAL_CONFLICT: {
-    title: '提案已被处理',
-    hint: '该提案可能已经被确认、驳回或正在执行，请刷新列表查看最新状态。'
+    title: '旧版提案已处理',
+    hint: '提案审批已下线，请直接重新发送操作请求。'
   },
   AI_AGENT_PROPOSAL_EXPIRED: {
-    title: '提案已过期',
-    hint: '写操作提案 10 分钟内有效，请重新发起对话生成新提案。'
+    title: '旧版提案已过期',
+    hint: '提案审批已下线，请直接重新发送操作请求。'
   },
   AI_AGENT_PROPOSAL_DENIED: {
     title: '没有执行权限',
-    hint: '当前角色无权执行该写操作，请联系管理员。'
+    hint: '当前账号无权执行该写操作，请联系管理员。'
   },
   AI_AGENT_PROPOSAL_TAMPERED: {
-    title: '提案参数校验失败',
-    hint: '提案记录与确认参数不一致，请重新生成提案。'
+    title: '旧版提案参数校验失败',
+    hint: '提案审批已下线，请直接重新发送操作请求。'
   },
   AI_AGENT_PROPOSAL_UNKNOWN_TOOL: {
-    title: '提案工具不可用',
+    title: '旧版提案工具不可用',
     hint: '该工具已下线或改名，请重新发起对话。'
   },
   AI_AGENT_TOOL_FAILED: {
     title: '写操作执行失败',
-    hint: '服务端执行写操作时报错，请检查参数后重新生成提案。'
+    hint: '服务端执行写操作时报错，请检查参数后重试。'
   },
   AI_AGENT_TOOL_TIMEOUT: {
     title: '写操作执行超时',
-    hint: '工具执行时间超过上限，请缩短操作范围后重试，或稍后重新生成提案。'
+    hint: '工具执行时间超过上限，请缩短操作范围后重试。'
   },
   AI_UPSTREAM_AUTH: {
     title: '上游鉴权失败',

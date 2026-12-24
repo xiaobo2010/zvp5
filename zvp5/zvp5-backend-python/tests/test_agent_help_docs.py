@@ -85,3 +85,19 @@ def test_unknown_query_falls_back_to_the_quick_reference(query) -> None:
     for section in help_docs.HELP_SECTIONS:
         if section["id"] != help_docs.QUICK_REFERENCE_ID:
             assert section["title"] in result["answer"]
+
+
+def test_agent_help_matches_direct_write_flow() -> None:
+    """平台帮助不能把模型带回已下线的提案/确认按钮流程。"""
+    answer = help_docs.find_help("ZVAgent 怎么用")["answer"]
+
+    assert "直接执行" in answer
+    assert "没有批准按钮" in answer
+    assert "不会生成待确认提案" in answer
+    assert "不需要本人确认、管理员授权或双人动态码" in answer
+    assert "只生成**待确认提案**" not in answer
+    assert "点确认才执行" not in answer
+
+    faq = help_docs.HELP_SECTIONS_BY_ID["faq"]["body"]
+    assert "无需提案确认" in faq
+    assert "只出提案" not in faq
