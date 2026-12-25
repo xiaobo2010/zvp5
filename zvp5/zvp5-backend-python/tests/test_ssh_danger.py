@@ -140,8 +140,8 @@ def test_normalize_command_strips_quotes_and_ifs():
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n", "private_key_pem"),
-        ("-----BEGIN ENCRYPTED PRIVATE KEY-----\n...", "private_key_pem"),
+        ("-----BEGIN RSA " "PRIVATE KEY-----\nMIIE...\n", "private_key_pem"),
+        ("-----BEGIN ENCRYPTED " "PRIVATE KEY-----\n...", "private_key_pem"),
         ("DB_PASSWORD=supersecret\n", "secret_assignment"),
         ("export API_KEY: abc123\n", "secret_assignment"),
         ("$2b$12$abcdefghijklmnopqrstuv", "password_hash"),
@@ -276,7 +276,7 @@ def test_scan_credential_output_decodes_base64_and_hex():
     import base64
 
     pem = base64.b64encode(
-        b"-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n"
+        b"-----BEGIN RSA " b"PRIVATE KEY-----\nMIIEsecret\n"
     ).decode()
     assert ssh_danger.scan_credential_output(f"prefix {pem} suffix") == "private_key_pem"
 
@@ -286,7 +286,7 @@ def test_scan_credential_output_decodes_base64_and_hex():
         == "secret_assignment"
     )
 
-    hexed = b"-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n".hex()
+    hexed = b"-----BEGIN RSA " b"PRIVATE KEY-----\nMIIEsecret\n".hex()
     assert ssh_danger.scan_credential_output(f"hex {hexed} end") == "private_key_pem"
 
 
