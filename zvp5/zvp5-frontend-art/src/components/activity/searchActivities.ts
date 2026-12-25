@@ -149,7 +149,12 @@ async function* searchScopedRegistrations(
       return {
         rows: members.map((member) => ({
           activity: { id, name },
-          person: member.user ?? { name: member.member_name, id: '' },
+          person: member.user
+            ? {
+                id: member.user.id ?? member.user._id ?? '',
+                name: member.user.name ?? member.member_name
+              }
+            : { name: member.member_name, id: '' },
           member
         })),
         more: members.length > 0 && page * scopePageSize < total

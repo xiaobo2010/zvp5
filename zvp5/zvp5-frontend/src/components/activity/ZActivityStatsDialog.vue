@@ -62,8 +62,6 @@ const { t } = useI18n()
 const { width, height } = useWindowSize()
 const chartTheme = useChartTheme()
 
-const STATS_CACHE_TTL_MS = 5 * 60 * 1000
-const STATS_CACHE_MAX = 20
 const DISTRIBUTION_CHART_HEIGHT = 280
 const ROSTER_TOOLTIP_LIMIT = 6
 
@@ -73,37 +71,6 @@ const MODE_COLORS: Record<string, { base: string; hover: string }> = {
   'social-practice': { base: '#e6a23c', hover: '#cf9236' }
 }
 const FALLBACK_MODE_COLOR = { base: '#909399', hover: '#73767a' }
-
-interface StatsCacheEntry {
-  payload: ActivityStatistics
-  cachedAt: number
-}
-
-const statsCache = new Map<string, StatsCacheEntry>()
-
-function readCache(aid: string): ActivityStatistics | undefined {
-  const entry = statsCache.get(aid)
-  if (!entry) {
-    return undefined
-  }
-  if (Date.now() - entry.cachedAt > STATS_CACHE_TTL_MS) {
-    statsCache.delete(aid)
-    return undefined
-  }
-  return entry.payload
-}
-
-function writeCache(aid: string, payload: ActivityStatistics) {
-  statsCache.delete(aid)
-  while (statsCache.size >= STATS_CACHE_MAX) {
-    const oldest = statsCache.keys().next().value
-    if (oldest === undefined) {
-      break
-    }
-    statsCache.delete(oldest)
-  }
-  statsCache.set(aid, { payload, cachedAt: Date.now() })
-}
 
 const open = ref(false)
 const loading = ref(false)
@@ -459,22 +426,14 @@ const classOptions = computed<ChartOptions<'bar'>>(() => ({
   }
 }))
 
-async function load(aid: string, force = false) {
+async function load(aid: string) {
   if (!aid) {
     return
-  }
-  if (!force) {
-    const cached = readCache(aid)
-    if (cached) {
-      statistics.value = cached
-      return
-    }
   }
   loading.value = true
   error.value = false
   try {
     statistics.value = await api.activity.stats.analysis(aid)
-    writeCache(aid, statistics.value)
   } catch {
     statistics.value = null
     error.value = true
@@ -484,7 +443,7 @@ async function load(aid: string, force = false) {
 }
 
 function reload() {
-  void load(props.aid, true)
+  void load(props.aid)
   emits('refresh')
 }
 

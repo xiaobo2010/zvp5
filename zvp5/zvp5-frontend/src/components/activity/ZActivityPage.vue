@@ -134,6 +134,7 @@ watch(height, () => {
         mode="campus"
         :members-count="membersCount"
         show-members-inline
+        @refresh="getInfo"
       />
       <ZActivityMemberList
         class="py-2"

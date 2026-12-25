@@ -1,7 +1,6 @@
 import axios from '@/plugins/axios'
 import { temporaryToken } from '@/plugins/short-token'
 import type { ActivityMember, NewActivityMember } from '@/../types/v2'
-import type { User } from '@/../types'
 
 /**
  * 批量新增活动成员。
@@ -94,7 +93,7 @@ export async function reads_v3(
   ).data as {
     members: (ActivityMember & {
       member_name: string
-      user?: (Pick<User, 'name'> & { id: string | number }) | null
+      user?: { _id?: string; id?: string; name?: string } | null
     })[]
     total: number
   }

@@ -123,7 +123,7 @@ async function openActivityAnalysis() {
     const aid = activity.value._id
     const [detail, stats, creator] = await Promise.allSettled([
       api.activity.read.single(aid),
-      api.activity.stats.analysis(aid),
+      api.activity.stats.analysis(aid, { includeRosters: false }),
       api.user.readOne(activity.value.creator)
     ])
     if (detail.status === 'rejected' || stats.status === 'rejected') {

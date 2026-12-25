@@ -87,7 +87,10 @@ export async function reads_v3(
       timeout: options.timeout
     })
   ).data as {
-    members: (ActivityMember & { member_name: string })[]
+    members: (ActivityMember & {
+      member_name: string
+      user?: { _id?: string; id?: string; name?: string } | null
+    })[]
     total: number
   }
 }

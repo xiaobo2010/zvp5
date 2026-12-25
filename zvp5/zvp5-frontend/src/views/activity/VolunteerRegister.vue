@@ -1678,10 +1678,10 @@ async function fetchExistingMemberPage(
   page: number,
   query = ''
 ): Promise<{ rows: ExistingMemberRow[]; total: number }> {
-  const result = (await api.activity.member.reads_v3(aid, page, EXISTING_PAGE_SIZE, query, {
+  const result = await api.activity.member.reads_v3(aid, page, EXISTING_PAGE_SIZE, query, {
     timeout: BATCH_TIMEOUT
-  })) as unknown as { members?: ExistingMemberRow[]; total?: number }
-  return { rows: result.members ?? [], total: Number(result.total) || 0 }
+  })
+  return { rows: result.members, total: Number(result.total) || 0 }
 }
 
 async function loadExistingMembers(aid: string): Promise<void> {
