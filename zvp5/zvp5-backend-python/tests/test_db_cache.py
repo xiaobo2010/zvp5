@@ -291,10 +291,12 @@ class FakeActivitiesRepo:
         self.calls = 0
         self.status = status
         self.cas_calls: list[tuple[str, str, dict]] = []
+        self.name = "old"
+        self.exists = True
 
     async def get(self, oid: str):
         self.calls += 1
-        return {"_id": oid, "status": self.status}
+        return {"_id": oid, "status": self.status, "name": self.name} if self.exists else None
 
     async def list_effective(self, date_start=None, date_end=None):
         self.calls += 1
@@ -306,6 +308,16 @@ class FakeActivitiesRepo:
             return False
         self.status = fields["status"]
         return True
+
+    async def create(self, *args, **kwargs) -> str:
+        self.exists = True
+        return OID
+
+    async def update(self, oid: str, fields: dict) -> None:
+        self.name = fields.get("name", self.name)
+
+    async def delete(self, oid: str) -> None:
+        self.exists = False
 
 
 def test_activities_effective_only_cached_without_range() -> None:
@@ -361,6 +373,70 @@ def test_activities_failed_cas_also_drops_the_stale_detail_cache() -> None:
     changed, after, inner = run(main())
     assert changed is False
     assert after["status"] == "effective"
+    assert inner.calls == 2
+
+
+def test_activities_transactional_writes_do_not_invalidate_before_commit(
+    fake_cache: FakeClient,
+) -> None:
+    """``use_cache=False``（caller-owned session）里的写不得提前 forget/bump。
+
+    否则提交前读路径会把旧值回填，提交后缓存长期陈旧。
+    """
+    inner = FakeActivitiesRepo()
+    repo = CachedActivitiesRepo(inner, use_cache=False)
+
+    async def main():
+        await repo.create("新活动", "desc", "on-campus", OID, OID, "labor", None)
+        await repo.update(OID, {"name": "新名字"})
+        await repo.delete(OID)
+        await repo.cas_status(OID, "pending", {"status": "effective"})
+
+    run(main())
+    assert fake_cache.data == {}
+    assert fake_cache.calls["delete"] == 0
+    assert fake_cache.calls["incr"] == 0
+
+
+def test_activity_invalidation_after_commit_drops_stale_detail(
+    fake_cache: FakeClient,
+) -> None:
+    """提交后显式失效一次，下一次读拿到新值（而不是提交前缓存的旧值）。"""
+    from db.cached_repos import invalidate_activity
+
+    inner = FakeActivitiesRepo()
+    writer = CachedActivitiesRepo(inner, use_cache=False)
+    reader = CachedActivitiesRepo(inner)
+
+    async def main():
+        before = await reader.get(OID)
+        await asyncio.sleep(0)  # 让异步回填写完，避免测试里的竞态
+        await writer.update(OID, {"name": "新名字"})
+        stale_hit = await reader.get(OID)  # 提交前写不失效，仍命中旧缓存
+        await invalidate_activity(OID)
+        fresh = await reader.get(OID)
+        return before, stale_hit, fresh
+
+    before, stale_hit, fresh = run(main())
+    assert before["name"] == "old"
+    assert stale_hit["name"] == "old"
+    assert fresh["name"] == "新名字"
+    assert fake_cache.data[f"zvms:epoch:activities"] == "1"
+
+
+def test_activities_direct_writes_still_invalidate() -> None:
+    inner = FakeActivitiesRepo()
+    repo = CachedActivitiesRepo(inner)
+
+    async def main():
+        first = await repo.get(OID)
+        await repo.update(OID, {"name": "新名字"})
+        second = await repo.get(OID)
+        return first, second, inner
+
+    first, second, inner = run(main())
+    assert first["name"] == "old"
+    assert second["name"] == "新名字"
     assert inner.calls == 2
 
 

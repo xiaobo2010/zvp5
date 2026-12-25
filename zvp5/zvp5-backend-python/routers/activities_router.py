@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.exc import IntegrityError
 
 from db import backends
+from db.cached_repos import invalidate_activity
 from db.oracle.session import session_scope
 from typings.activity_v2 import Activity
 from typings.log import inject_log
@@ -247,6 +248,8 @@ async def create_activity_v2(
             )
             await log.insert_log(session)
 
+    # 事务内写走 caller-owned session，缓存代理按设计跳过失效；提交成功后再补。
+    await invalidate_activity(oid)
     return JSONResponse({"id": str(oid)}, status_code=201)
 
 
@@ -324,6 +327,9 @@ async def delete_activity_v2(
                 type="activity_delete",
             )
             await log.insert_log(session)
+
+    # 提交成功后再失效缓存（回滚时不会走到这里）。
+    await invalidate_activity(activity_id)
 
     # 提交后按「抓到的成员」重算：这些行已经不存在，按活动反查只会得到空集。
     # 人数过多就交给每日全量处理（与 _TIME_REFRESH_MEMBER_LIMIT 的上限检查同语义），
@@ -794,11 +800,14 @@ async def get_activity_members_v3(
     if "admin" not in per and "department" not in per:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    validate_object_id(activity_id)
+    activity_id = str(validate_object_id(activity_id))
 
     # 成员行内嵌用户摘要（形状同 v1 read_user），一页行只批量取一次用户，
     # 避免前端每张成员卡再回打 GET /api/v1/users/{id}。
     async with session_scope() as session:
+        activity = await backends.get_activities_repo(session).get(activity_id)
+        if not activity:
+            raise HTTPException(status_code=404, detail="Activity not found")
         rows, total = await backends.get_members_repo(session).list_for_activity(
             activity_id, query, page, size
         )
@@ -970,6 +979,9 @@ async def add_activity_member_v3(
                 ),
             )
             await log.insert_log(session)
+
+    # 事务提交成功后再失效活动详情/epoch 缓存（回滚时不会走到这里）。
+    await invalidate_activity(activity_id)
 
     # 事务提交后再排后台重算：缓存里的 user_time 必须当场反映这批成员，
     # 否则要等到每日 01:00 的全量重建才更新。人数上限、信号量、批量 upsert

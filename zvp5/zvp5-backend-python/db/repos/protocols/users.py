@@ -187,6 +187,16 @@ class UsersRepo(Protocol):
         """
         ...
 
+    async def get_profiles_by_oids(self, oids: list[str]) -> dict[str, Row]:
+        """Map each existing ``oid`` to a narrow profile document.
+
+        Batch form for statistics/roster callers that only need
+        ``_id`` / ``id`` / ``name`` / ``class_id``. Must not read credential
+        columns (``password_hash`` / ``session_id``); unknown ids are omitted
+        and inputs are de-duplicated and chunked like :meth:`get_many_by_oids`.
+        """
+        ...
+
     async def list_all(self) -> list[Row]:
         """Return every user document (``users.find({})``).
 

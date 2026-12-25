@@ -618,6 +618,20 @@ def _get_many_by_oids_stmt(oids: list[str]):
     return select(*_user_columns()).where(users_tbl.c.oid.in_(oids))
 
 
+def _profile_columns() -> tuple[Any, ...]:
+    """Narrow projection for statistics/roster callers: no credentials or CLOBs."""
+    return (
+        users_tbl.c.oid,
+        users_tbl.c.business_id,
+        users_tbl.c.name,
+        users_tbl.c.class_oid,
+    )
+
+
+def _get_profiles_by_oids_stmt(oids: list[str]):
+    return select(*_profile_columns()).where(users_tbl.c.oid.in_(oids))
+
+
 # Mongo ``{"past": {"$elemMatch": {"$regex": q, "$options": "i"}}}``: a
 # case-insensitive substring over the ``past`` JSON array. Oracle 19c's SQL/JSON
 # path does not support the ``like_regex ... flag "i"`` clause (21c+), so the
@@ -1103,6 +1117,22 @@ def _user_doc(mapping: Any) -> Row:
     return doc
 
 
+def _profile_doc(mapping: Any) -> Row:
+    """Narrow document for :meth:`OracleUsersRepo.get_profiles_by_oids`.
+
+    Contains only ``_id`` / ``id`` / ``name`` and (when non-NULL) ``class_id``.
+    Deliberately excludes ``password`` / ``session_id`` / ``roles`` and CLOBs.
+    """
+    doc: Row = {
+        "_id": mapping["oid"],
+        "id": mapping["business_id"],
+        "name": mapping["name"],
+    }
+    if mapping["class_oid"] is not None:
+        doc["class_id"] = mapping["class_oid"]
+    return doc
+
+
 def _auth_doc(mapping: Any) -> Row:
     """``_auth_columns`` 那一行对应的文档；键集合是认证路径的契约。
 
@@ -1554,6 +1584,28 @@ class OracleUsersRepo:
                 rows = (await session.execute(_get_many_by_oids_stmt(chunk))).all()
                 for row in rows:
                     doc = _user_doc(row._mapping)
+                    found[str(doc["_id"])] = doc
+        return found
+
+    async def get_profiles_by_oids(self, oids: list[str]) -> dict[str, Row]:
+        """Narrow profile documents for many oids in chunked batch reads.
+
+        Same dedup/``_OID_CHUNK`` behaviour as :meth:`get_many_by_oids`, but
+        selects only ``oid`` / ``business_id`` / ``name`` / ``class_oid`` so
+        statistics callers never read ``password_hash`` or ``session_id``.
+        """
+        unique = list(dict.fromkeys(normalize_oid(oid) for oid in oids))
+        if not unique:
+            return {}
+        found: dict[str, Row] = {}
+        async with _session_for(self._session) as (session, _owns):
+            for start in range(0, len(unique), _OID_CHUNK):
+                chunk = unique[start : start + _OID_CHUNK]
+                rows = (
+                    await session.execute(_get_profiles_by_oids_stmt(chunk))
+                ).all()
+                for row in rows:
+                    doc = _profile_doc(row._mapping)
                     found[str(doc["_id"])] = doc
         return found
 

@@ -90,6 +90,17 @@ def _norm(value: Any) -> str:
         return str(value)
 
 
+async def invalidate_activity(oid: Any) -> None:
+    """Invalidate one activity's detail cache and the whole activities scope.
+
+    Public helper for callers that write through a caller-owned session
+    (``use_cache=False``): the proxy deliberately skips invalidation there, so
+    the route must call this **after** the transaction commits.
+    """
+    await cache.forget(_k("activity", _norm(oid)))
+    await cache.bump_epoch("activities")
+
+
 class _CachedRepo:
     """代理基类：未覆盖的属性/方法原样透传给内层仓储。"""
 
@@ -400,14 +411,16 @@ class CachedActivitiesRepo(_CachedRepo):
 
     async def create(self, *args: Any, **kwargs: Any) -> str:
         oid = await self._inner.create(*args, **kwargs)
-        await cache.bump_epoch("activities")
+        if self._use_cache:
+            await cache.bump_epoch("activities")
         return oid
 
     async def update(self, *args: Any, **kwargs: Any) -> None:
         result = await self._inner.update(*args, **kwargs)
-        oid = _norm(args[0] if args else kwargs.get("oid"))
-        await cache.forget(_k("activity", oid))
-        await cache.bump_epoch("activities")
+        if self._use_cache:
+            oid = _norm(args[0] if args else kwargs.get("oid"))
+            await cache.forget(_k("activity", oid))
+            await cache.bump_epoch("activities")
         return result
 
     async def cas_status(self, oid: str, expected: str, fields: Any) -> bool:
@@ -431,9 +444,10 @@ class CachedActivitiesRepo(_CachedRepo):
 
     async def delete(self, *args: Any, **kwargs: Any) -> None:
         result = await self._inner.delete(*args, **kwargs)
-        oid = _norm(args[0] if args else kwargs.get("oid"))
-        await cache.forget(_k("activity", oid))
-        await cache.bump_epoch("activities")
+        if self._use_cache:
+            oid = _norm(args[0] if args else kwargs.get("oid"))
+            await cache.forget(_k("activity", oid))
+            await cache.bump_epoch("activities")
         return result
 
 
@@ -521,4 +535,5 @@ __all__ = [
     "CachedGroupsRepo",
     "CachedActivitiesRepo",
     "CachedAIConversationsRepo",
+    "invalidate_activity",
 ]

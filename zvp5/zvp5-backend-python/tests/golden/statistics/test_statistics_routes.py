@@ -76,8 +76,8 @@ class _SpyMembersRepo:
 class _ListRepo:
     """Users / groups stand-in returning a fixed list.
 
-    ``get_many_by_oids`` mirrors the batch users read: only the referenced oids
-    come back (the route no longer pulls the whole table).
+    ``get_profiles_by_oids`` mirrors the narrow batch users read: only the
+    referenced oids come back (the route no longer pulls the whole table).
     """
 
     def __init__(self, rows: list[dict]) -> None:
@@ -86,11 +86,24 @@ class _ListRepo:
     async def list_all(self):
         return list(self.rows)
 
-    async def get_many_by_oids(self, oids: list[str]):
+    async def get_profiles_by_oids(self, oids: list[str]):
         wanted = list(dict.fromkeys(oids))
         return {
             row["_id"]: row for row in self.rows if row["_id"] in set(wanted)
         }
+
+    async def get_many_by_oids(self, oids: list[str]):
+        raise AssertionError("analysis must use get_profiles_by_oids")
+
+
+class _ActivitiesRepo:
+    def __init__(self, existing: bool = True) -> None:
+        self.existing = existing
+        self.calls: list[str] = []
+
+    async def get(self, oid: str):
+        self.calls.append(oid)
+        return {"_id": oid, "name": "活动"} if self.existing else None
 
 
 class _ForbiddenRepo:
@@ -100,6 +113,9 @@ class _ForbiddenRepo:
         self.name = name
 
     async def list_all(self):
+        raise AssertionError(f"the route must not read {self.name} here")
+
+    async def get_profiles_by_oids(self, oids: list[str]):
         raise AssertionError(f"the route must not read {self.name} here")
 
     async def get_many_by_oids(self, oids: list[str]):
@@ -122,7 +138,13 @@ def _patch_repos(
     members: _SpyMembersRepo,
     users=None,
     classes=None,
+    activity=None,
 ) -> _SpyMembersRepo:
+    monkeypatch.setattr(
+        backends,
+        "get_activities_repo",
+        lambda *a, **k: activity or _ActivitiesRepo(),
+    )
     monkeypatch.setattr(backends, "get_members_repo", lambda *a, **k: members)
     monkeypatch.setattr(
         backends, "get_users_repo", lambda *a, **k: users or _ListRepo(_USERS)
@@ -202,4 +224,37 @@ def test_analysis_without_effective_members_returns_the_empty_payload(
     response = _client(_login(["secretary"])).get(f"{PREFIX}/{ACTIVITY_ID}/analysis")
     assert response.status_code == 200
     assert response.json() == _EMPTY_ANALYSIS
+    assert spy.calls == [{"activity_oid": ACTIVITY_ID, "status": "effective"}]
+
+
+def test_analysis_missing_activity_is_404(monkeypatch) -> None:
+    spy = _patch_repos(
+        monkeypatch,
+        _SpyMembersRepo([]),
+        users=_ForbiddenRepo("users"),
+        classes=_ForbiddenRepo("groups"),
+        activity=_ActivitiesRepo(existing=False),
+    )
+    response = _client(_login(["secretary"])).get(f"{PREFIX}/{ACTIVITY_ID}/analysis")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Activity not found"
+    assert spy.calls == []
+
+
+def test_analysis_invalid_activity_id_is_400(monkeypatch) -> None:
+    spy = _patch_repos(monkeypatch, _SpyMembersRepo([]))
+    response = _client(_login(["secretary"])).get(f"{PREFIX}/not-an-oid/analysis")
+    assert response.status_code == 400
+    assert spy.calls == []
+
+
+def test_analysis_drops_rosters_when_requested(monkeypatch) -> None:
+    spy = _patch_repos(monkeypatch, _SpyMembersRepo([
+        {"member": "u1", "status": "effective", "mode": "on-campus", "duration": 1.0},
+    ]))
+    response = _client(_login(["secretary"])).get(
+        f"{PREFIX}/{ACTIVITY_ID}/analysis?include_rosters=false"
+    )
+    assert response.status_code == 200
+    assert "mode_members" not in response.json()
     assert spy.calls == [{"activity_oid": ACTIVITY_ID, "status": "effective"}]

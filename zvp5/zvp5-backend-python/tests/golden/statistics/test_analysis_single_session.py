@@ -49,9 +49,20 @@ class _FakeUsersRepo:
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
 
-    async def get_many_by_oids(self, oids: list[str]):
+    async def get_profiles_by_oids(self, oids: list[str]):
         wanted = set(oids)
-        return {row["_id"]: row for row in self.rows if row["_id"] in wanted}
+        return {
+            row["_id"]: {
+                key: row[key]
+                for key in ("_id", "id", "name", "class_id")
+                if key in row
+            }
+            for row in self.rows
+            if row["_id"] in wanted
+        }
+
+    async def get_many_by_oids(self, oids: list[str]):
+        raise AssertionError("analysis must use the narrow profile projection")
 
 
 class _FakeGroupsRepo:
@@ -62,11 +73,19 @@ class _FakeGroupsRepo:
         return list(self.rows)
 
 
+class _FakeActivitiesRepo:
+    async def get(self, oid: str):
+        return {"_id": oid, "name": "活动"}
+
+
 class _ExplodingRepo:
     def __init__(self, name: str) -> None:
         self.name = name
 
     async def list_all(self):
+        raise AssertionError(f"the route must not read {self.name} here")
+
+    async def get_profiles_by_oids(self, oids: list[str]):
         raise AssertionError(f"the route must not read {self.name} here")
 
     async def get_many_by_oids(self, oids: list[str]):
@@ -80,9 +99,19 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
-def _wire(monkeypatch, *, members, users, classes):
-    """Patch the three factories, recording every session each one receives."""
-    sessions: dict[str, list] = {"members": [], "users": [], "classes": []}
+def _wire(monkeypatch, *, members, users, classes, activities=None):
+    """Patch the factories, recording every session each one receives."""
+    activities = activities or _FakeActivitiesRepo()
+    sessions: dict[str, list] = {
+        "activities": [],
+        "members": [],
+        "users": [],
+        "classes": [],
+    }
+
+    def activities_factory(session=None):
+        sessions["activities"].append(session)
+        return activities
 
     def members_factory(session=None):
         sessions["members"].append(session)
@@ -96,6 +125,7 @@ def _wire(monkeypatch, *, members, users, classes):
         sessions["classes"].append(session)
         return classes
 
+    monkeypatch.setattr(backends, "get_activities_repo", activities_factory)
     monkeypatch.setattr(backends, "get_members_repo", members_factory)
     monkeypatch.setattr(backends, "get_users_repo", users_factory)
     monkeypatch.setattr(backends, "get_groups_repo", classes_factory)
@@ -134,9 +164,10 @@ def test_members_and_profiles_share_a_session_and_classes_run_apart(
     assert response.json()["classes"] == [
         {"group_oid": "c1", "group_name": "高一(1)班", "count": 2, "sum": 3.0, "mean": 1.5}
     ]
-    # Memberships + profiles: one session, used twice. Sessions are only real
-    # when the factory is called without one, so the same object must come back.
-    assert sessions["members"] == sessions["users"]
+    # Activity lookup + memberships + profiles: one session. Sessions are only
+    # real when the factory is called without one, so the same object must come
+    # back.
+    assert sessions["activities"] == sessions["members"] == sessions["users"]
     assert sessions["members"][0] is not None
     # The class listing is a separate read: it must not borrow the shared
     # session (an AsyncSession cannot run two statements at once).
@@ -180,10 +211,10 @@ def test_the_two_independent_reads_actually_overlap(monkeypatch) -> None:
     started = {"users": asyncio.Event(), "classes": asyncio.Event()}
 
     class _RendezvousUsers(_FakeUsersRepo):
-        async def get_many_by_oids(self, oids: list[str]):
+        async def get_profiles_by_oids(self, oids: list[str]):
             started["users"].set()
             await asyncio.wait_for(started["classes"].wait(), timeout=5)
-            return await super().get_many_by_oids(oids)
+            return await super().get_profiles_by_oids(oids)
 
     class _RendezvousClasses(_FakeGroupsRepo):
         async def list_all(self):

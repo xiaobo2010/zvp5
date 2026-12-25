@@ -20,6 +20,8 @@ from sqlalchemy.dialects import oracle
 from db.repos.oracle.users import (
     OracleUsersRepo,
     _get_many_by_oids_stmt,
+    _get_profiles_by_oids_stmt,
+    _profile_columns,
     _user_columns,
 )
 
@@ -164,3 +166,57 @@ async def test_rows_come_back_as_full_documents_keyed_by_oid() -> None:
     assert "ban_until" not in found[OID_A]  # NULL = 永久封禁，字段不出现
     assert "class_id" not in found[OID_B]  # NULL 可选列不进文档（同 get_by_oid）
     assert found[OID_A]["password"] is None
+
+
+def test_profiles_stmt_is_narrow_and_filters_by_in() -> None:
+    stmt = _get_profiles_by_oids_stmt([OID_A, OID_B])
+    selected = [column.name for column in stmt.selected_columns]
+    assert selected == ["oid", "business_id", "name", "class_oid"]
+    assert len(stmt.selected_columns) == len(_profile_columns()) == 4
+    assert "password_hash" not in selected and "session_id" not in selected
+    assert "IN" in str(stmt.whereclause).upper()
+
+
+@pytest.mark.asyncio
+async def test_profiles_empty_input_never_touches_the_session() -> None:
+    session = _Session()
+    repo = OracleUsersRepo(session)
+
+    assert await repo.get_profiles_by_oids([]) == {}
+    assert session.statements == []
+
+
+@pytest.mark.asyncio
+async def test_profiles_are_chunked_and_return_only_the_narrow_fields() -> None:
+    oids = [f"{index:024x}" for index in range(1001)]
+    session = _Session()
+    repo = OracleUsersRepo(session)
+
+    assert await repo.get_profiles_by_oids(oids) == {}
+    assert [len(_bound_oids(stmt)) for stmt in session.statements] == [1000, 1]
+
+
+@pytest.mark.asyncio
+async def test_profiles_rows_drop_credentials_and_optional_class_id() -> None:
+    session = _Session(
+        [
+            _row(OID_A, password_hash="secret-hash", session_id="secret-sid"),
+            _row(OID_B, class_oid=None, password_hash="x", session_id="y"),
+        ]
+    )
+    repo = OracleUsersRepo(session)
+
+    found = await repo.get_profiles_by_oids([OID_A, OID_B, OID_C])
+
+    assert found == {
+        OID_A: {
+            "_id": OID_A,
+            "id": "2026001",
+            "name": "张三",
+            "class_id": "0000000000000000000000ff",
+        },
+        OID_B: {"_id": OID_B, "id": "2026001", "name": "张三"},
+    }
+    for doc in found.values():
+        assert "password" not in doc
+        assert "session_id" not in doc

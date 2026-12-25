@@ -108,18 +108,32 @@ class _UsersRepo:
         return self.users.get(oid)
 
 
+class _ActivityLookupRepo:
+    def __init__(self, existing: bool = True) -> None:
+        self.existing = existing
+        self.calls: list[str] = []
+
+    async def get(self, oid):
+        self.calls.append(oid)
+        return {"_id": oid, "name": "支教活动"} if self.existing else None
+
+
 @pytest.fixture()
 def embed(monkeypatch):
     """GET 成员页：假 session + 记录调用的假 users/members repo。"""
     session = object()
     members = _MembersRepo([_member_row(oid) for oid in MEMBER_OIDS])
     users = _UsersRepo({oid: _user_doc(oid) for oid in MEMBER_OIDS})
+    activities_repo = _ActivityLookupRepo()
 
     @asynccontextmanager
     async def scope():
         yield session
 
     monkeypatch.setattr(activities, "session_scope", scope)
+    monkeypatch.setattr(
+        backends, "get_activities_repo", lambda s=None: activities_repo
+    )
     monkeypatch.setattr(
         backends, "get_members_repo", lambda s=None: _bind(members, s)
     )
@@ -214,6 +228,9 @@ def test_missing_user_row_embeds_null(monkeypatch) -> None:
         yield session
 
     monkeypatch.setattr(activities, "session_scope", scope)
+    monkeypatch.setattr(
+        backends, "get_activities_repo", lambda s=None: _ActivityLookupRepo()
+    )
     monkeypatch.setattr(backends, "get_members_repo", lambda s=None: members)
     monkeypatch.setattr(backends, "get_users_repo", lambda s=None: users)
 
@@ -226,6 +243,44 @@ def test_missing_user_row_embeds_null(monkeypatch) -> None:
     assert row["user"] is None
     assert row["member"] == GHOST_OID
     assert row["member_name"] == f"成员{GHOST_OID[-2:]}"
+
+
+def test_member_page_missing_activity_is_404(monkeypatch) -> None:
+    session = object()
+    members = _MembersRepo([_member_row(MEMBER_OIDS[0])])
+    users = _UsersRepo({MEMBER_OIDS[0]: _user_doc(MEMBER_OIDS[0])})
+    activities_repo = _ActivityLookupRepo(existing=False)
+
+    @asynccontextmanager
+    async def scope():
+        yield session
+
+    monkeypatch.setattr(activities, "session_scope", scope)
+    monkeypatch.setattr(
+        backends, "get_activities_repo", lambda s=None: activities_repo
+    )
+    monkeypatch.setattr(backends, "get_members_repo", lambda s=None: members)
+    monkeypatch.setattr(backends, "get_users_repo", lambda s=None: users)
+
+    app = FastAPI()
+    app.include_router(activities.router, prefix=PREFIX)
+    app.dependency_overrides[get_current_user] = lambda: MANAGER
+
+    response = TestClient(app).get(f"{PREFIX}/{ACTIVITY_ID}/members")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Activity not found"
+    assert users.batch_calls == []
+
+
+def test_member_page_invalid_activity_id_is_400() -> None:
+    app = FastAPI()
+    app.include_router(activities.router, prefix=PREFIX)
+    app.dependency_overrides[get_current_user] = lambda: MANAGER
+
+    response = TestClient(app).get(f"{PREFIX}/not-an-oid/members")
+
+    assert response.status_code == 400
 
 
 class _Session:

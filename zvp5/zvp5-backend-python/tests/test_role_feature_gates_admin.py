@@ -137,7 +137,7 @@ class _MembersRepo:
 
 
 class _NoopUsersRepo:
-    async def get_many_by_oids(self, oids):
+    async def get_profiles_by_oids(self, oids):
         return {}
 
 
@@ -146,10 +146,21 @@ class _NoopGroupsRepo:
         return []
 
 
+class _ExistingActivityRepo:
+    async def get(self, oid):
+        return {"_id": oid, "name": "活动"}
+
+
 def _patch_analysis_repos(monkeypatch, repo) -> None:
+    monkeypatch.setattr(
+        backends, "get_activities_repo", lambda *a, **k: _ExistingActivityRepo()
+    )
     monkeypatch.setattr(backends, "get_members_repo", lambda *a, **k: repo)
     monkeypatch.setattr(backends, "get_users_repo", lambda *a, **k: _NoopUsersRepo())
     monkeypatch.setattr(backends, "get_groups_repo", lambda *a, **k: _NoopGroupsRepo())
+
+
+ACTIVITY = "64b7f0c2e1a3b4c5d6e7f999"
 
 
 @pytest.mark.parametrize("user", [USER_DEPT, USER_SECRETARY], ids=["department", "secretary"])
@@ -162,7 +173,7 @@ def test_activity_stats_off_blocks_readers_and_skips_the_repository(user, monkey
         activity_statistics_router.router,
         "/api/v1/statistics/activities",
         user,
-    ).get("/api/v1/statistics/activities/act1/analysis")
+    ).get(f"/api/v1/statistics/activities/{ACTIVITY}/analysis")
 
     assert response.status_code == 403, response.text
     assert response.json()["detail"] == FEATURE_DENIED
@@ -177,12 +188,12 @@ def test_activity_stats_on_keeps_secretary_default(monkeypatch):
         activity_statistics_router.router,
         "/api/v1/statistics/activities",
         USER_SECRETARY,
-    ).get("/api/v1/statistics/activities/act1/analysis")
+    ).get(f"/api/v1/statistics/activities/{ACTIVITY}/analysis")
 
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["description"]["mean"] == 15.0 and body["total"] == 2
-    assert repo.calls == [("act1", "effective")]
+    assert repo.calls == [(ACTIVITY, "effective")]
 
 
 # ---------------------------------------------------------------------------

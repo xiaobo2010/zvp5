@@ -265,13 +265,27 @@ class _SpyMembersRepo:
 class _SpyUsersRepo:
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
+        self.profile_calls: list[list[str]] = []
         self.batch_calls: list[list[str]] = []
         self.by_oid_calls: list[str] = []
 
+    async def get_profiles_by_oids(self, oids):
+        self.profile_calls.append(list(oids))
+        wanted = set(oids)
+        # Mirror the narrow projection: only _id/id/name/class_id leave the repo.
+        return {
+            row["_id"]: {
+                key: row[key]
+                for key in ("_id", "id", "name", "class_id")
+                if key in row
+            }
+            for row in self.rows
+            if row["_id"] in wanted
+        }
+
     async def get_many_by_oids(self, oids):
         self.batch_calls.append(list(oids))
-        wanted = set(oids)
-        return {row["_id"]: row for row in self.rows if row["_id"] in wanted}
+        raise AssertionError("分析端点必须走窄投影 get_profiles_by_oids")
 
     async def get_by_oid(self, oid: str):
         self.by_oid_calls.append(oid)
@@ -288,10 +302,22 @@ class _SpyGroupsRepo:
         return list(self.rows)
 
 
-def _analysis_client(monkeypatch, *, members, users, classes):
+class _SpyActivitiesRepo:
+    def __init__(self, existing: bool = True) -> None:
+        self.existing = existing
+        self.calls: list[str] = []
+
+    async def get(self, oid: str):
+        self.calls.append(oid)
+        return {"_id": oid, "name": "活动"} if self.existing else None
+
+
+def _analysis_client(monkeypatch, *, members, users, classes, activity=None):
+    activities = activity or _SpyActivitiesRepo()
     monkeypatch.setattr(backends, "get_members_repo", lambda *a, **k: members)
     monkeypatch.setattr(backends, "get_users_repo", lambda *a, **k: users)
     monkeypatch.setattr(backends, "get_groups_repo", lambda *a, **k: classes)
+    monkeypatch.setattr(backends, "get_activities_repo", lambda *a, **k: activities)
 
     app = FastAPI()
     app.include_router(activity_statistics_router.router, prefix=STATS_PREFIX)
@@ -343,9 +369,11 @@ def test_analysis_mode_members_add_no_reads_and_keep_the_old_keys(
     assert response.status_code == 200
     body = response.json()
 
-    # 零额外查询：memberships 1 次、profiles 1 次、classes 1 次，逐条 0 次。
+    # 零额外查询：活动存在性 1 次、memberships 1 次、profiles 1 次、classes 1 次，
+    # 逐条/整行用户读取 0 次。
     assert members.calls == [{"activity_oid": ACTIVITY_ID, "status": "effective"}]
-    assert users.batch_calls == [[U1, U2, GHOST]]
+    assert users.profile_calls == [[U1, U2, GHOST]]
+    assert users.batch_calls == []
     assert users.by_oid_calls == []
     assert classes.calls == 1
 
@@ -415,3 +443,57 @@ def test_analysis_emits_mode_members_unconditionally(
     assert body["mode_members"] == {
         "on-campus": [{"_id": U1, "id": "", "name": "", "duration": 1.5}]
     }
+
+
+def test_analysis_can_skip_rosters(monkeypatch) -> None:
+    """``include_rosters=false``：只返回六个聚合键，不构建 ``mode_members``。"""
+    members = _SpyMembersRepo([_membership(U1, "on-campus", 1.5)])
+    users = _SpyUsersRepo([_user_doc(U1, 1)])
+    client = _analysis_client(
+        monkeypatch,
+        members=members,
+        users=users,
+        classes=_SpyGroupsRepo([{"_id": "c1", "name": "高一(1)班"}]),
+    )
+
+    response = client.get(
+        f"{STATS_PREFIX}/{ACTIVITY_ID}/analysis", params={"include_rosters": "false"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == ANALYSIS_KEYS
+    assert "mode_members" not in body
+    assert body["total"] == 1
+
+
+def test_analysis_missing_activity_is_404(monkeypatch) -> None:
+    members = _SpyMembersRepo([_membership(U1, "on-campus", 1.5)])
+    client = _analysis_client(
+        monkeypatch,
+        members=members,
+        users=_SpyUsersRepo([_user_doc(U1, 1)]),
+        classes=_SpyGroupsRepo([]),
+        activity=_SpyActivitiesRepo(existing=False),
+    )
+
+    response = client.get(f"{STATS_PREFIX}/{ACTIVITY_ID}/analysis")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Activity not found"
+    assert members.calls == []
+
+
+def test_analysis_invalid_activity_id_is_400(monkeypatch) -> None:
+    members = _SpyMembersRepo([])
+    client = _analysis_client(
+        monkeypatch,
+        members=members,
+        users=_SpyUsersRepo([]),
+        classes=_SpyGroupsRepo([]),
+    )
+
+    response = client.get(f"{STATS_PREFIX}/not-an-oid/analysis")
+
+    assert response.status_code == 400
+    assert members.calls == []
