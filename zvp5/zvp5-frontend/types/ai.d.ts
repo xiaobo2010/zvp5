@@ -420,6 +420,8 @@ export type AiAgentEventStatus = 'executed' | 'proposed' | 'denied' | 'failed'
 
 /** `POST /ai/agent/run` 的 events[]：一次工具调用一行留痕。 */
 export interface AiAgentEvent {
+  /** 事件行 oid（后端稳定标识）；旧响应可能缺失。 */
+  oid?: string
   round_no: number
   /** 白名单外的工具名也会出现在这里（status=denied）。 */
   tool_name: string | null
@@ -430,6 +432,8 @@ export interface AiAgentEvent {
   /** 执行结果摘要（已截断）；提案事件里是「等待确认」之类的状态文本。 */
   result_summary: string
   status: AiAgentEventStatus
+  /** 事件落库时间；缺失时去重回退到内容键。 */
+  created_at?: string | null
 }
 
 /* ---------------------------------------------------------------------------
@@ -583,6 +587,10 @@ export interface AiAgentProposal {
   preview: AiAgentPreview | null
   /** 服务端本地时间，形如 `2026-10-25 12:10:00`（默认 10 分钟有效）。 */
   expires_at: string
+  /** 提案当前状态；run 详情会带上，用于按 oid upsert。 */
+  status?: AiAgentProposalStatus
+  /** 服务端摘要（部分接口返回）。 */
+  summary?: string | null
   /** 确认时是否需要另一位管理员的 6 位动态码（运维写工具为 true）。 */
   requires_dual_auth: boolean
   /**
@@ -823,6 +831,8 @@ export interface AiRunDetail {
   proposals: AiAgentProposal[]
   /** 只含 seq > since_msg_seq 的会话消息（没传该参数时为空）。 */
   messages?: AiMessage[]
+  /** 增量消息是否还有下一页（仅 since_msg_seq 请求返回）。 */
+  messages_has_more?: boolean
 }
 
 /** 硬删会话的结果。 */

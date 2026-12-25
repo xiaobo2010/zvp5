@@ -21,6 +21,7 @@ import type {
   AiRunLiveState,
   AiRunLiveTool
 } from '@/api/ai'
+import type { AiRunSubmitResult } from '@/../types/ai'
 import { abortAllAiRuns, registerAiAbort } from '@/api/ai/activeRuns'
 import { isUserBannedCode } from '@/api/ai/banSignal'
 import type {
@@ -72,6 +73,9 @@ const TERMINAL_RUN_STATUS = new Set(['succeeded', 'failed', 'cancelled', 'interr
 /** 消息一页的条数：与服务端默认一致。 */
 const MESSAGE_PAGE_SIZE = 50
 
+/** 一次 refreshMessages 最多连续追拉的页数：防服务端 has_more 恒真造成死循环。 */
+const REFRESH_MESSAGES_MAX_PAGES = 20
+
 /** 自动压缩阈值：上下文水位到这里就该压，界面同一阈值起警示。 */
 export const AUTO_COMPACT_RATIO = 0.8
 
@@ -93,9 +97,30 @@ export function isTerminalRun(status: string | null | undefined): boolean {
   return status ? TERMINAL_RUN_STATUS.has(status) : true
 }
 
-/** 事件的去重键：同一轮里同一个工具的同一条留痕不重复渲染。 */
-function eventKey(event: { round_no: number; tool_name: string | null; result_summary: string }): string {
-  return `${event.round_no}|${event.tool_name ?? ''}|${event.result_summary}`
+/**
+ * 事件的稳定键：优先用服务端 oid；缺失时回退到内容键（带上参数/状态/时间，
+ * 避免同轮同名同摘要的两条事件被错误合并）。
+ */
+export function runEventKey(event: {
+  oid?: string | null
+  round_no: number
+  tool_name: string | null
+  args_summary?: string | null
+  result_summary: string
+  status?: string
+  created_at?: string | null
+}): string {
+  if (typeof event.oid === 'string' && event.oid) {
+    return `oid:${event.oid}`
+  }
+  return [
+    event.round_no,
+    event.tool_name ?? '',
+    event.args_summary ?? '',
+    event.result_summary,
+    event.status ?? '',
+    event.created_at ?? ''
+  ].join('|')
 }
 
 export const useAiConversationsStore = defineStore('aiConversations', () => {
@@ -138,6 +163,8 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   const runAfterRound = ref(0)
   /** 本人进行中的 run（进页面时先问一次，用于重连接管）。 */
   const activeRuns = ref<AiRun[]>([])
+  /** 最近一次 loadActiveRuns 是否失败（失败时不要误清本地 activeRun）。 */
+  const activeRunsFailed = ref(false)
   /** 轮询是否在跑。 */
   const polling = ref(false)
   /** 最近一次提交 run 的失败原因（AiRequestError 或其它）；成功提交/切换会话时清空。 */
@@ -164,6 +191,8 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
 
   let streamController: AbortController | null = null
   let streamRunId = ''
+  /** SSE 期间登记到全局中止表里的注销函数：停流就摘掉。 */
+  let unregisterStreamAbort: (() => void) | null = null
 
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let pollingRunId = ''
@@ -398,6 +427,9 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     const index = conversations.value.findIndex((item) => item.oid === conversation.oid)
     if (index >= 0) {
       conversations.value[index] = conversation
+    } else {
+      // 列表外会话（归档过/只拉了一页）被 adoptRun 接管时也要能成为当前会话。
+      conversations.value = [conversation, ...conversations.value]
     }
     if (currentOid.value === conversation.oid) {
       current.value = conversation
@@ -429,11 +461,15 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     // 长会话：界面要看的是最近的对话。第一页拿到 total 后再取尾部窗口。
     const size = page.messages.length
     if (page.total > size && size > 0) {
-      await loadMessages(conversationOid, {
+      const tail = await loadMessages(conversationOid, {
         afterSeq: Math.max(0, page.total - size),
         replace: true
       })
       if (epoch !== conversationEpoch || currentOid.value !== conversationOid) {
+        return
+      }
+      if (!tail) {
+        // 尾部窗口加载失败：保持失败态，不静默展示最旧一页。
         return
       }
     }
@@ -472,11 +508,13 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         messages.value = page.messages
         loadedOid = conversationOid
       } else {
-        const known = new Set(messages.value.map((item) => item.oid))
-        messages.value = [
-          ...messages.value,
-          ...page.messages.filter((item) => !known.has(item.oid))
-        ]
+        const bySeq = new Map(messages.value.map((item) => [item.seq, item]))
+        for (const item of page.messages) {
+          if (!bySeq.has(item.seq)) {
+            bySeq.set(item.seq, item)
+          }
+        }
+        messages.value = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
       }
       totalMessages.value = page.total
       messagesFailed.value = false
@@ -516,16 +554,38 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       return
     }
     messages.value = [...messages.value, ...fresh].sort((a, b) => a.seq - b.seq)
-    totalMessages.value += fresh.length
+    // totalMessages 以服务端口径为准：增量合并只负责补消息，不自行累加总数。
   }
 
-  /** 增量补最新消息（run 落库后用）。 */
-  async function refreshMessages(): Promise<void> {
+  /**
+   * 增量补最新消息（run 落库后用）。
+   *
+   * 循环追拉 `has_more` 直到补齐或达到页数上限（防服务端恒真死循环）。
+   * 返回是否成功（切换会话/请求失败时 false），调用方据此决定要不要清 live 文本。
+   */
+  async function refreshMessages(): Promise<boolean> {
     const conversationOid = currentOid.value
     if (!conversationOid) {
-      return
+      return true
     }
-    await loadMessages(conversationOid, { afterSeq: lastMessageSeq() })
+    let cursor = lastMessageSeq()
+    for (let pages = 0; ; pages += 1) {
+      const page = await loadMessages(conversationOid, { afterSeq: cursor })
+      if (!page) {
+        return false
+      }
+      if (!page.has_more) {
+        return true
+      }
+      const nextCursor = lastMessageSeq()
+      if (nextCursor <= cursor) {
+        return true
+      }
+      cursor = nextCursor
+      if (pages + 1 >= REFRESH_MESSAGES_MAX_PAGES) {
+        return true
+      }
+    }
   }
 
   /**
@@ -562,12 +622,12 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       if (page.messages.length === 0) {
         return
       }
-      const known = new Set(messages.value.map((item) => item.oid))
-      const older = page.messages.filter((item) => !known.has(item.oid))
+      const known = new Set(messages.value.map((item) => item.seq))
+      const older = page.messages.filter((item) => !known.has(item.seq))
       if (older.length === 0) {
         return
       }
-      messages.value = [...older, ...messages.value]
+      messages.value = [...older, ...messages.value].sort((a, b) => a.seq - b.seq)
     } catch {
       if (epoch === conversationEpoch && currentOid.value === conversationOid) {
         messagesFailed.value = true
@@ -631,14 +691,23 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   }
 
   function applyToolFrame(frame: AiRunLiveTool): void {
-    const index = liveTools.value.findIndex((item) =>
-      frame.tool_call_id
-        ? item.tool_call_id === frame.tool_call_id
-        : item.round_no === frame.round_no && item.tool_name === frame.tool_name
-    )
+    // 只在有 tool_call_id 时合并；无 id 的同轮同名工具无法区分，追加新项。
+    const index = frame.tool_call_id
+      ? liveTools.value.findIndex((item) => item.tool_call_id === frame.tool_call_id)
+      : -1
     if (index >= 0) {
+      const previous = liveTools.value[index]!
       const next = [...liveTools.value]
-      next[index] = { ...next[index]!, ...frame }
+      next[index] = {
+        ...previous,
+        ...frame,
+        tool_call_id: frame.tool_call_id ?? previous.tool_call_id,
+        // 后续帧没带字段（null/undefined）不能覆盖已有的工具元信息。
+        tool_name: frame.tool_name ?? previous.tool_name,
+        tool_kind: frame.tool_kind ?? previous.tool_kind,
+        args_summary: frame.args_summary ?? previous.args_summary,
+        result_summary: frame.result_summary ?? previous.result_summary
+      }
       liveTools.value = next
       return
     }
@@ -652,6 +721,10 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
    * 但不要把最后一帧文本闪掉；消息落库后由 reset/下一次 run 清。
    */
   function stopStreaming(clearLive = true): void {
+    if (unregisterStreamAbort) {
+      unregisterStreamAbort()
+      unregisterStreamAbort = null
+    }
     streamController?.abort()
     streamController = null
     streamRunId = ''
@@ -679,6 +752,37 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   }
 
   /**
+   * run 终态统一收敛：停掉当前链路 → 先补拉消息 → 成功后才清 ephemeral live 文本。
+   *
+   * SSE 收到 terminal 但没收到 [DONE]、连接提前断开、或轮询看到终态都走这里；
+   * refreshMessages 失败时保留 live 文本，避免最后一段回答被闪掉。
+   */
+  async function settleRun(runId: string): Promise<boolean> {
+    const targetOid = currentOid.value
+    const epoch = conversationEpoch
+    if (streamRunId === runId) {
+      stopStreaming(false)
+    }
+    if (pollingRunId === runId) {
+      stopPolling()
+    }
+    const refreshed = await refreshMessages()
+    if (!refreshed) {
+      return false
+    }
+    if (epoch !== conversationEpoch || currentOid.value !== targetOid) {
+      return false
+    }
+    if (activeRun.value && activeRun.value.oid !== runId) {
+      return false
+    }
+    liveAssistantText.value = ''
+    liveAssistantRound.value = 0
+    liveTools.value = []
+    return true
+  }
+
+  /**
    * 开一条 run 事件流。
    *
    * 与轮询二选一：连接建立前先把轮询停掉，避免同一轮同时打两条链路。
@@ -694,8 +798,18 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     streamFallback.value = false
     streamError.value = null
     const controller = streamController
+    unregisterStreamAbort = registerAiAbort(() => {
+      if (streamRunId !== runId) {
+        return
+      }
+      // 外部全局中止（封禁/abortAllAiRuns）：与主动停止区分，彻底收敛本地状态。
+      stopStreaming()
+      stopPolling()
+      resetRun()
+    })
 
     void (async () => {
+      let terminalSeen = false
       try {
         const result = await streamRunEvents(
           runId,
@@ -724,19 +838,24 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
               applyToolFrame(frame)
             },
             onTerminal: (frame) => {
-              if (streamRunId !== runId || !activeRun.value) {
+              if (streamRunId !== runId) {
                 return
               }
-              activeRun.value = {
-                ...activeRun.value,
-                status: frame.status as AiRunStatus,
-                stop_reason: frame.stop_reason as AiRunStopReason | null,
-                error_code: frame.error_code,
-                ...(frame.requested_provider !== undefined
-                  ? { requested_provider: frame.requested_provider }
-                  : {}),
-                ...(frame.provider !== undefined ? { provider: frame.provider } : {})
+              terminalSeen = true
+              if (activeRun.value) {
+                activeRun.value = {
+                  ...activeRun.value,
+                  status: frame.status as AiRunStatus,
+                  stop_reason: frame.stop_reason as AiRunStopReason | null,
+                  error_code: frame.error_code,
+                  ...(frame.requested_provider !== undefined
+                    ? { requested_provider: frame.requested_provider }
+                    : {}),
+                  ...(frame.provider !== undefined ? { provider: frame.provider } : {})
+                }
               }
+              // 收到终态立即收敛：即使连接不发 [DONE] 或迟迟不断开也不卡 running。
+              void settleRun(runId)
             },
             onError: (frame) => {
               if (streamRunId !== runId) {
@@ -751,17 +870,21 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         if (streamRunId !== runId) {
           return
         }
-        if (result.completed && !result.error) {
-          stopStreaming(false)
-          // 终态后 assistant 消息已落库：补一次增量作为最后拉取，再清除 ephemeral 文本。
-          await refreshMessages()
-          liveAssistantText.value = ''
-          liveAssistantRound.value = 0
-          liveTools.value = []
-          return
-        }
         if (result.error && isUserBannedCode(result.error.code)) {
           stopStreaming()
+          stopPolling()
+          resetRun()
+          return
+        }
+        if (result.completed || terminalSeen) {
+          await settleRun(runId)
+          return
+        }
+        if (result.error) {
+          streamError.value = result.error.code
+        }
+        if (activeRun.value?.oid === runId && isTerminalRun(activeRun.value.status)) {
+          await settleRun(runId)
           return
         }
         fallbackToPolling(runId)
@@ -770,6 +893,10 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
           return
         }
         if (isAbortError(error) || controller.signal.aborted) {
+          // 外部中止或主动停止：不能留下 streaming=true / activeRun=running / live 残留。
+          stopStreaming()
+          stopPolling()
+          resetRun()
           return
         }
         if (error instanceof AiRequestError && error.code === 'AI_RUN_EVENTS_UNSUPPORTED') {
@@ -859,7 +986,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       inlineImages?: import('@/api/ai/provider').InlineAgentImagePayload[]
       provider?: string | null
     } = {}
-  ): Promise<void> {
+  ): Promise<AiRunSubmitResult> {
     const epoch = conversationEpoch
     try {
       const result = await submitRunApi(conversationOid, content, options)
@@ -869,7 +996,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
         } else if (!activeRun.value && !streaming.value && !polling.value) {
           await recoverSubmittedRun(conversationOid, result.run_id, options.streaming)
         }
-        return
+        return result
       }
       pendingRecoveryRunIds.delete(conversationOid)
       resetRun()
@@ -898,6 +1025,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       } else {
         startPolling(result.run_id)
       }
+      return result
     } catch (error) {
       if (epoch === conversationEpoch && currentOid.value === conversationOid) {
         // 失败必须收敛：留着上一轮的 activeRun 与连接，界面会一直显示「后台执行中」，
@@ -925,11 +1053,41 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     try {
       const runs = await fetchActiveRunsApi()
       activeRuns.value = runs
+      activeRunsFailed.value = false
       return runs
     } catch {
       activeRuns.value = []
+      activeRunsFailed.value = true
       return []
     }
+  }
+
+  /**
+   * 回到页面时与活跃列表对账：离开期间 run 可能已经结束。
+   *
+   * - 列表加载失败：不动本地状态（避免网络抖动误清）；
+   * - 本地 activeRun 已终态：补拉消息并清 live；
+   * - 本地 activeRun 仍非终态但不在活跃列表：复位 run 并补拉最终消息。
+   */
+  async function reconcileActiveRun(runs: AiRun[], loadFailed = false): Promise<void> {
+    if (loadFailed) {
+      return
+    }
+    const run = activeRun.value
+    if (!run) {
+      return
+    }
+    if (isTerminalRun(run.status)) {
+      await settleRun(run.oid)
+      return
+    }
+    if (runs.some((item) => item.oid === run.oid)) {
+      return
+    }
+    stopStreaming()
+    stopPolling()
+    resetRun()
+    await refreshMessages()
   }
 
   /** 接管一次进行中的 run：切到它的会话并按偏好开 SSE 或轮询。 */
@@ -979,19 +1137,35 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     }
   }
 
-  /** 合并一次 run 的详情：消息、事件与提案都按各自的键增量追加。 */
+  /** 合并一次 run 的详情：消息追加；事件与提案按稳定键 upsert。 */
   function applyRunDetail(detail: AiRunDetail): void {
     activeRun.value = detail.run
     appendMessages(detail.messages ?? [])
     if (detail.events.length > 0) {
-      const seen = new Set(runEvents.value.map(eventKey))
-      const fresh = detail.events.filter((event) => !seen.has(eventKey(event)))
-      runEvents.value = [...runEvents.value, ...fresh]
+      const next = [...runEvents.value]
+      for (const event of detail.events) {
+        const index = event.oid
+          ? next.findIndex((item) => item.oid === event.oid)
+          : next.findIndex((item) => runEventKey(item) === runEventKey(event))
+        if (index >= 0) {
+          next[index] = { ...next[index]!, ...event }
+        } else {
+          next.push(event)
+        }
+      }
+      runEvents.value = next
     }
     if (detail.proposals.length > 0) {
-      const known = new Set(runProposals.value.map((item) => item.oid))
-      const fresh = detail.proposals.filter((item) => !known.has(item.oid))
-      runProposals.value = [...runProposals.value, ...fresh]
+      const next = [...runProposals.value]
+      for (const proposal of detail.proposals) {
+        const index = next.findIndex((item) => item.oid === proposal.oid)
+        if (index >= 0) {
+          next[index] = { ...next[index]!, ...proposal }
+        } else {
+          next.push(proposal)
+        }
+      }
+      runProposals.value = next
     }
     runAfterRound.value = Math.max(runAfterRound.value, detail.run.rounds)
   }
@@ -1075,9 +1249,8 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       return
     }
     if (isTerminalRun(detail.run.status)) {
-      stopPolling()
-      // 终态后 assistant 消息已落库：再补一次增量作为最后拉取，接着不用轮询了。
-      await refreshMessages()
+      // 终态统一收敛：停轮询、补拉消息，成功后再清 live 文本。
+      await settleRun(runId)
       return
     }
     schedulePoll()
@@ -1121,6 +1294,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     runProposals,
     runAfterRound,
     activeRuns,
+    activeRunsFailed,
     polling,
     runError,
     // 实时事件流
@@ -1157,8 +1331,10 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     cancelCurrentRun,
     abortAllRuns,
     loadActiveRuns,
+    reconcileActiveRun,
     adoptRun,
     refreshRun,
+    settleRun,
     setPreferStreaming,
     startStreaming,
     stopStreaming,

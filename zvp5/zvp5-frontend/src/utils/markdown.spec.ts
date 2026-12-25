@@ -91,3 +91,53 @@ describe('markdown 渲染', () => {
     expect(renderMarkdownInline(undefined)).toBe('')
   })
 })
+
+describe('LaTeX 安全回归', () => {
+  const dangerous = [
+    '\\href{javascript:alert(1)}{x}',
+    '\\htmlStyle{color:red}{x}',
+    '\\htmlClass{evil}{x}',
+    '\\htmlId{evil}{x}',
+    '\\htmlData{evil=x}{y}',
+    '\\url{javascript:alert(1)}',
+    '\\includegraphics{https://evil.example/x.png}',
+    '\\def\\foo{<img src=x onerror=alert(1)>}\\foo'
+  ]
+
+  it('trust=false 下危险命令不产生可执行/外链/样式注入输出', () => {
+    for (const tex of dangerous) {
+      const html = renderMarkdown(`$${tex}$`)
+
+      expect(html).not.toContain('<img')
+      expect(html).not.toContain('<script')
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      expect(doc.querySelector('a')).toBeNull()
+      expect(doc.querySelector('img')).toBeNull()
+      expect(doc.querySelector('script')).toBeNull()
+      expect(doc.querySelector('[onerror], [onload], [onclick]')).toBeNull()
+      expect(doc.querySelector('.evil')).toBeNull()
+      expect(doc.querySelector('[style*="color:red"]')).toBeNull()
+    }
+  })
+
+  it('公式与原始 HTML 混排：KaTeX 占位注入后不会带出未净化 HTML', () => {
+    const html = renderMarkdown(
+      '公式 $E=mc^2$ 和 <img src=x onerror=alert(1)> <script>alert(2)</script>'
+    )
+
+    expect(html).toContain('katex')
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<script')
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    expect(doc.querySelector('img')).toBeNull()
+    expect(doc.querySelector('script')).toBeNull()
+    expect(doc.querySelector('[onerror]')).toBeNull()
+  })
+
+  it('公式内的 HTML 文本不会被当成标签或链接', () => {
+    const html = renderMarkdown('$<a href="javascript:alert(1)">x</a>$')
+
+    expect(html).not.toContain('<a ')
+    expect(html).not.toContain('href="javascript:')
+  })
+})

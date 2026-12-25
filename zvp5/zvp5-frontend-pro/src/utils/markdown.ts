@@ -5,6 +5,17 @@
 
 import katex from 'katex'
 
+export const MARKDOWN_MAX_CHARS = 20_000
+export const MARKDOWN_TRUNCATED_NOTICE =
+  '<span class="markdown-truncated">内容过长已截断</span>'
+
+const RENDER_CACHE_LIMIT = 64
+const renderCache = new Map<string, string>()
+
+export function clearMarkdownRenderCache(): void {
+  renderCache.clear()
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -17,14 +28,15 @@ function escapeHtml(value: string): string {
 function safeUrl(value: string): string {
   const url = value.trim()
   if (!url) return ''
+  if (/[\u0000-\u001F\u007F]/.test(url)) return ''
   if (/^(https?:|mailto:)/i.test(url)) return url
   // 站内路径只接受单个斜杠；`//evil.com` 是协议相对外链，不能当站内放行。
   if (url.startsWith('/') && !url.startsWith('//')) return url
   return ''
 }
 
-const DIRECT_VIDEO_RE =
-  /!\[([^\]]*)\]\(\s*(?:zvp5-intro\.mp4|\.\/zvp5-intro\.mp4|\/media\/zvp5-intro\.mp4|media\/zvp5-intro\.mp4|\.\/media\/zvp5-intro\.mp4)\s*\)/gi
+const DIRECT_VIDEO_TARGET_RE =
+  /^(?:zvp5-intro\.mp4|\.\/zvp5-intro\.mp4|\/media\/zvp5-intro\.mp4|media\/zvp5-intro\.mp4|\.\/media\/zvp5-intro\.mp4)$/i
 
 interface MathEntry {
   key: string
@@ -158,63 +170,109 @@ function parseMathAt(text: string, pos: number): ParsedMath | null {
   return null
 }
 
+function applyEmphasis(escaped: string): string {
+  return escaped
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+}
+
+function findLabelClose(text: string, open: number): number {
+  for (let i = open + 1; i < text.length; i += 1) {
+    if (text[i] === ']' && !isEscaped(text, i)) return i
+  }
+  return -1
+}
+
+function findLinkParenClose(text: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < text.length; i += 1) {
+    const ch = text[i]
+    if (isEscaped(text, i)) continue
+    if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function renderLinkToken(rawLabel: string, rawUrl: string): string {
+  const label = applyEmphasis(escapeHtml(rawLabel))
+  const url = safeUrl(rawUrl)
+  if (!url) return label
+  return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+}
+
 function inline(value: string, math: MathCollector): string {
-  const code: string[] = []
-  const parts: string[] = []
-  let cursor = 0
+  const tokens: string[] = []
+  const protect = (html: string): string => {
+    const index = tokens.length
+    tokens.push(html)
+    return `\u0000TOKEN${index}\u0000`
+  }
+  let raw = ''
   let i = 0
   while (i < value.length) {
     const ch = value[i]
     if (ch === '`') {
       const close = value.indexOf('`', i + 1)
       if (close > i + 1) {
-        if (i > cursor) parts.push(escapeHtml(value.slice(cursor, i)))
-        const content = value.slice(i + 1, close)
-        code.push(`<code>${escapeHtml(content)}</code>`)
-        parts.push(`\u0000CODE${code.length - 1}\u0000`)
+        raw += protect(`<code>${escapeHtml(value.slice(i + 1, close))}</code>`)
         i = close + 1
-        cursor = i
         continue
       }
     }
     if (ch === '$' || (ch === '\\' && (value[i + 1] === '(' || value[i + 1] === '['))) {
       const parsed = parseMathAt(value, i)
       if (parsed) {
-        if (i > cursor) parts.push(escapeHtml(value.slice(cursor, i)))
-        parts.push(addMathPlaceholder(math, parsed.content, parsed.display, false))
+        raw += protect(addMathPlaceholder(math, parsed.content, parsed.display, false))
         i = parsed.end
-        cursor = i
         continue
       }
     }
+    if (ch === '!' && value[i + 1] === '[') {
+      const labelClose = findLabelClose(value, i + 1)
+      if (labelClose > 0 && value[labelClose + 1] === '(') {
+        const parenClose = findLinkParenClose(value, labelClose + 1)
+        if (parenClose > 0) {
+          const alt = value.slice(i + 2, labelClose)
+          const target = value.slice(labelClose + 2, parenClose).trim()
+          if (DIRECT_VIDEO_TARGET_RE.test(target)) {
+            raw += protect(
+              `<video controls playsinline preload="metadata" src="/media/zvp5-intro.mp4" poster="/media/zvp5-intro-poster.jpg" aria-label="${escapeHtml(alt)}" class="markdown-video"></video>`
+            )
+            i = parenClose + 1
+            continue
+          }
+        }
+      }
+    }
+    if (ch === '[') {
+      const labelClose = findLabelClose(value, i)
+      if (labelClose > 0 && value[labelClose + 1] === '(') {
+        const parenClose = findLinkParenClose(value, labelClose + 1)
+        if (parenClose > 0) {
+          const label = value.slice(i + 1, labelClose)
+          const href = value.slice(labelClose + 2, parenClose)
+          raw += protect(renderLinkToken(label, href))
+          i = parenClose + 1
+          continue
+        }
+      }
+    }
+    raw += ch
     i += 1
   }
-  if (cursor < value.length) parts.push(escapeHtml(value.slice(cursor)))
-  let text = parts.join('')
 
-  const videos: string[] = []
-  text = text.replace(DIRECT_VIDEO_RE, (_match, alt: string) => {
-    videos.push(
-      `<video controls playsinline preload="metadata" src="/media/zvp5-intro.mp4" poster="/media/zvp5-intro-poster.jpg" aria-label="${alt}" class="markdown-video"></video>`
-    )
-    return `\u0000VIDEO${videos.length - 1}\u0000`
+  let text = applyEmphasis(escapeHtml(raw))
+  text = text.replace(/\u0000TOKEN(\d+)\u0000/g, (_match, index: string) => {
+    return tokens[Number(index)] ?? ''
   })
-
-  text = text
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
-
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, href: string) => {
-    const url = safeUrl(href)
-    if (!url) return label
-    return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
-  })
-
-  text = text.replace(/\u0000VIDEO(\d+)\u0000/g, (_match, index: string) => videos[Number(index)] ?? '')
-  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, index: string) => code[Number(index)] ?? '')
   return text
 }
 
@@ -273,8 +331,16 @@ function isBlockStart(line: string): boolean {
   )
 }
 
-export function renderMarkdown(source: string): string {
-  if (!source) return ''
+function cutSource(source: string, maxChars: number): { text: string; cut: boolean } {
+  if (maxChars <= 0 || source.length <= maxChars) {
+    return { text: source, cut: false }
+  }
+  const head = source.slice(0, maxChars)
+  const lastBreak = head.lastIndexOf('\n')
+  return { text: lastBreak > 0 ? head.slice(0, lastBreak) : head, cut: true }
+}
+
+function renderMarkdownCore(source: string): string {
   const math = createMathCollector()
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
   const output: string[] = []
@@ -360,4 +426,23 @@ export function renderMarkdown(source: string): string {
   }
 
   return restoreMath(output.join('\n'), math)
+}
+
+export function renderMarkdown(source: string): string {
+  if (!source) return ''
+  const cached = renderCache.get(source)
+  if (cached !== undefined) {
+    renderCache.delete(source)
+    renderCache.set(source, cached)
+    return cached
+  }
+  const { text, cut } = cutSource(source, MARKDOWN_MAX_CHARS)
+  const rendered = renderMarkdownCore(text)
+  const html = cut ? `${rendered}${MARKDOWN_TRUNCATED_NOTICE}` : rendered
+  renderCache.set(source, html)
+  if (renderCache.size > RENDER_CACHE_LIMIT) {
+    const oldest = renderCache.keys().next().value
+    if (oldest !== undefined) renderCache.delete(oldest)
+  }
+  return html
 }

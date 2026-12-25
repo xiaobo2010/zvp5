@@ -83,6 +83,68 @@ function buildError(status: number, body: unknown, requestId: string | null): Ai
   }
 }
 
+export const AI_REQUEST_TIMEOUT_MS = 30_000
+
+function abortError(): Error {
+  const error = new Error('请求已取消')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * Fetch with an internal timeout controller plus caller-supplied AbortSignal.
+ * The race also settles when fetch implementations ignore `signal`, so poll
+ * cancellation and timeouts never leave a pending promise hanging.
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = AI_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const external = init.signal ?? null
+  if (external?.aborted) throw abortError()
+
+  const controller = new AbortController()
+  let abortListener: (() => void) | null = null
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    abortListener = () => {
+      const error = abortError()
+      controller.abort(error)
+      reject(error)
+    }
+    external?.addEventListener('abort', abortListener, { once: true })
+  })
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise =
+    timeoutMs > 0
+      ? new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            const error = new ApiError('请求超时，请稍后重试。', 0, 'AI_TIMEOUT')
+            controller.abort(error)
+            reject(error)
+          }, timeoutMs)
+        })
+      : new Promise<never>(() => {})
+
+  try {
+    return await Promise.race([
+      fetch(url, {
+        ...init,
+        headers: init.headers,
+        credentials: 'include',
+        signal: controller.signal
+      }),
+      abortPromise,
+      timeoutPromise
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (external && abortListener) {
+      external.removeEventListener('abort', abortListener)
+    }
+  }
+}
+
 async function aiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
@@ -93,10 +155,9 @@ async function aiFetch(path: string, init: RequestInit = {}): Promise<Response> 
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  return fetch(`${API_BASE}${path}`, {
+  return fetchWithTimeout(`${API_BASE}${path}`, {
     ...init,
-    headers,
-    credentials: 'include'
+    headers
   })
 }
 
@@ -193,7 +254,11 @@ interface EnvelopeResult<T> {
  * local helper keeps the same Bearer/envelope conventions while preserving the
  * code.
  */
-async function aiEnvelopeRequest<T>(path: string, init: RequestInit = {}): Promise<EnvelopeResult<T>> {
+async function aiEnvelopeRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { timeoutMs?: number } = {}
+): Promise<EnvelopeResult<T>> {
   const headers = new Headers(init.headers)
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
     headers.set('Content-Type', 'application/json')
@@ -203,11 +268,14 @@ async function aiEnvelopeRequest<T>(path: string, init: RequestInit = {}): Promi
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    credentials: 'include'
-  })
+  const response = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      ...init,
+      headers
+    },
+    options.timeoutMs
+  )
 
   let payload: unknown = null
   const text = await response.text()
@@ -741,7 +809,8 @@ export async function submitRun(
 export async function fetchRunDetail(
   runId: string,
   afterRound = 0,
-  sinceMsgSeq?: number
+  sinceMsgSeq?: number,
+  signal?: AbortSignal
 ): Promise<AiRunDetail> {
   const query = buildQuery({
     after_round: afterRound,
@@ -752,7 +821,7 @@ export async function fetchRunDetail(
     events?: unknown[]
     proposals?: AiAgentProposal[]
     messages?: AiMessage[]
-  }>(`/ai/runs/${oidPath(runId)}${query}`)
+  }>(`/ai/runs/${oidPath(runId)}${query}`, signal ? { signal } : {})
   const run = data?.run
   const events = data?.events
   const proposals = data?.proposals

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { renderMarkdown } from './markdown'
+import katex from 'katex'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  MARKDOWN_MAX_CHARS,
+  clearMarkdownRenderCache,
+  renderMarkdown
+} from './markdown'
 
 describe('Pro markdown 链接安全', () => {
   it('拒绝协议相对外链，不生成 href', () => {
@@ -30,6 +35,71 @@ describe('Pro markdown 链接安全', () => {
 
   it('原始 HTML 始终被转义', () => {
     expect(renderMarkdown('<img src=x onerror=alert(1)>')).not.toContain('<img')
+  })
+
+  it('链接查询串只转义一次，URL 中的下划线与星号不被强调破坏', () => {
+    const html = renderMarkdown('[查询](https://zvms.example/a_b_c?x=1&y=2)')
+    expect(html).toContain('href="https://zvms.example/a_b_c?x=1&amp;y=2"')
+    expect(html).not.toContain('&amp;amp;')
+    expect(html).not.toContain('<em>')
+    expect(html).not.toContain('<strong>')
+    const star = renderMarkdown('[星号](https://zvms.example/a*b*c)')
+    expect(star).toContain('href="https://zvms.example/a*b*c"')
+    expect(star).not.toContain('<em>')
+  })
+
+  it('支持中文与带括号的 URL', () => {
+    expect(renderMarkdown('[文档](https://zvms.example/中文_(测试)?a=1&b=2)')).toContain(
+      'href="https://zvms.example/中文_(测试)?a=1&amp;b=2"'
+    )
+    expect(renderMarkdown('[邮件](mailto:test+中文@example.com?subject=hi&body=1)')).toContain(
+      'href="mailto:test+中文@example.com?subject=hi&amp;body=1"'
+    )
+  })
+
+  it('拒绝危险协议与属性逃逸', () => {
+    const inputs = [
+      '[x](javascript:alert(1))',
+      '[x](data:text/html,<script>alert(1)</script>)',
+      '[x](vbscript:msgbox(1))',
+      '[x](https://a.example/" onclick="alert(1))',
+      '[<img src=x onerror=alert(1)>](https://a.example)'
+    ]
+    for (const input of inputs) {
+      const html = renderMarkdown(input)
+      expect(html).not.toMatch(/href="\s*(javascript|data|vbscript):/i)
+      expect(html).not.toContain('" onclick="')
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      for (const element of Array.from(doc.body.querySelectorAll('*'))) {
+        expect(element.getAttribute('onclick')).toBeNull()
+      }
+      expect(html).not.toContain('<img')
+    }
+  })
+})
+
+describe('Pro markdown 截断与缓存', () => {
+  afterEach(() => {
+    clearMarkdownRenderCache()
+  })
+
+  it('超过最大长度时截断并提示', () => {
+    const source = `开头\n${'长'.repeat(MARKDOWN_MAX_CHARS + 100)}\n结尾标记`
+    const html = renderMarkdown(source)
+    expect(html).toContain('内容过长已截断')
+    expect(html).not.toContain('结尾标记')
+    expect(renderMarkdown('短文本')).not.toContain('内容过长已截断')
+  })
+
+  it('相同内容命中缓存，只解析一次', () => {
+    clearMarkdownRenderCache()
+    const spy = vi.spyOn(katex, 'renderToString')
+    const source = '缓存测试 $a_1+b_2$'
+    const first = renderMarkdown(source)
+    const second = renderMarkdown(source)
+    expect(second).toBe(first)
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
   })
 })
 

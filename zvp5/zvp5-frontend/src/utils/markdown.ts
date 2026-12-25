@@ -110,6 +110,11 @@ function stripExternalImagesOnXuehai(html: string): string {
   return changed ? doc.body.innerHTML : html
 }
 
+/**
+ * 净化策略：DOMPurify 只处理 Markdown 生成的 HTML，KaTeX 输出以随机占位符
+ * 暂存、净化后再回填（KaTeX 标签/内联样式会被严格白名单剥掉）。KaTeX 侧依赖
+ * renderKatex 的 trust:false 拒绝 \href / \htmlStyle / \includegraphics 等命令。
+ */
 function sanitizeForRender(html: string): string {
   const clean = DOMPurify.sanitize(html, purifyConfig) as string
   if (!isXuehaiAvailable()) return clean

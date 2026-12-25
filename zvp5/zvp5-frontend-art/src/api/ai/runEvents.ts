@@ -18,6 +18,9 @@ import { parseSseChunk } from './stream'
  * 这里只负责「连接 + 解析 + 分发」，去重、消息补拉与轮询回退由 store 处理。
  */
 
+/** 无任何数据的超时：后端每 15 秒发心跳注释，50 秒都没字节就判定连接僵死。 */
+export const RUN_EVENT_IDLE_TIMEOUT_MS = 50_000
+
 export interface AiRunLiveAssistant {
   seq: number
   round_no: number
@@ -98,11 +101,19 @@ export interface AiRunEventHandlers {
 }
 
 export interface AiRunEventStreamResult {
-  /** 收到 terminal 或 [DONE]；false 表示连接提前结束，调用方应回退轮询。 */
+  /** 收到 terminal（且流内没有 error）；false 表示连接提前结束/只有 [DONE]，调用方应回退轮询。 */
   completed: boolean
   /** 流内 error 帧；HTTP 级失败会直接抛 AiRequestError。 */
   error: AiRunErrorFrame | null
   requestId: string | null
+  /** 无帧心跳超时（连接僵死）：调用方回退轮询。 */
+  timedOut?: boolean
+}
+
+export interface AiRunEventStreamOptions {
+  signal?: AbortSignal
+  /** 无数据超时（毫秒）；≤0 表示关闭。测试可注入小值。 */
+  idleTimeoutMs?: number
 }
 
 /** 解析一帧；形状不认识时返回 null（不让一条坏帧打断整条流）。 */
@@ -129,13 +140,14 @@ function numberValue(value: unknown): number {
  * 订阅一次 run 的事件流。
  *
  * 调用方传 signal 时，中止会走 fetch 的 AbortError；全局封禁扇出也会中止。
- * 正常终态返回 `completed: true`；网络断开 / 服务端 200 后提前关连接返回
- * `completed: false`，由调用方决定是否回退轮询。
+ * 正常终态（收到 terminal）返回 `completed: true`；网络断开 / 服务端 200 后
+ * 提前关连接 / 只有 [DONE] 没有 terminal 返回 `completed: false`，由调用方决定
+ * 是否回退轮询。
  */
 export async function streamRunEvents(
   runId: string,
   handlers: AiRunEventHandlers = {},
-  options: { signal?: AbortSignal } = {}
+  options: AiRunEventStreamOptions = {}
 ): Promise<AiRunEventStreamResult> {
   const controller = new AbortController()
   const forwardAbort = () => controller.abort()
@@ -147,12 +159,62 @@ export async function streamRunEvents(
     }
   }
   const unregister = registerAiAbort(() => controller.abort())
+  const idleTimeoutMs = options.idleTimeoutMs ?? RUN_EVENT_IDLE_TIMEOUT_MS
+  let idleTimedOut = false
+  const idleTimeoutError = new Error('AI_RUN_EVENTS_IDLE_TIMEOUT')
+
+  /** 给一次异步等待套上无数据超时；超时中止连接并 reject 专用错误。 */
+  const withIdleTimeout = <T>(task: Promise<T>): Promise<T> => {
+    if (idleTimeoutMs <= 0) {
+      return task
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) {
+          return
+        }
+        settled = true
+        idleTimedOut = true
+        controller.abort()
+        reject(idleTimeoutError)
+      }, idleTimeoutMs)
+      task.then(
+        (value) => {
+          if (settled) {
+            return
+          }
+          settled = true
+          clearTimeout(timer)
+          resolve(value)
+        },
+        (error) => {
+          if (settled) {
+            return
+          }
+          settled = true
+          clearTimeout(timer)
+          reject(error)
+        }
+      )
+    })
+  }
 
   try {
-    const response = await aiFetchRaw(`/ai/runs/${encodeURIComponent(runId)}/events`, {
-      method: 'GET',
-      signal: controller.signal
-    })
+    let response: Response
+    try {
+      response = await withIdleTimeout(
+        aiFetchRaw(`/ai/runs/${encodeURIComponent(runId)}/events`, {
+          method: 'GET',
+          signal: controller.signal
+        })
+      )
+    } catch (error) {
+      if (idleTimedOut) {
+        return { completed: false, error: null, requestId: null, timedOut: true }
+      }
+      throw error
+    }
 
     if (!response.ok) {
       if (await isMaintenanceResponse(response)) {
@@ -176,7 +238,8 @@ export async function streamRunEvents(
     const reader = body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-    let completed = false
+    let terminalReceived = false
+    let lastSeq = 0
     let streamError: AiRunErrorFrame | null = null
 
     const consume = (state: ReturnType<typeof parseSseChunk>): void => {
@@ -185,13 +248,22 @@ export async function streamRunEvents(
         if (!frame) {
           continue
         }
+        // 串台保护：只接受本 run 的帧，避免共享/错配连接把别人的事件灌进来。
+        if (stringValue(frame.run_id) !== runId) {
+          continue
+        }
         const type = stringValue(frame.type)
+        const seq = numberValue(frame.seq)
         if (type === 'snapshot') {
+          // snapshot 是完整状态，不按 lastSeq 丢弃；只把水位抬到它自己的序号。
+          if (seq > lastSeq) {
+            lastSeq = seq
+          }
           const data = frame.data
           if (data && typeof data === 'object' && !Array.isArray(data)) {
             handlers.onSnapshot?.({
               type: 'snapshot',
-              seq: numberValue(frame.seq),
+              seq,
               run_id: stringValue(frame.run_id),
               data: data as AiRunDetail,
               live:
@@ -202,10 +274,17 @@ export async function streamRunEvents(
           }
           continue
         }
+        // 增量帧按 seq 去重：重复/乱序到达的旧帧直接丢弃。
+        if (seq > 0) {
+          if (seq <= lastSeq) {
+            continue
+          }
+          lastSeq = seq
+        }
         if (type === 'assistant') {
           handlers.onAssistant?.({
             type: 'assistant',
-            seq: numberValue(frame.seq),
+            seq,
             run_id: stringValue(frame.run_id),
             round_no: numberValue(frame.round_no),
             stream_key: stringValue(frame.stream_key),
@@ -215,30 +294,33 @@ export async function streamRunEvents(
         }
         if (type === 'tool') {
           const status = stringValue(frame.status)
-          handlers.onTool?.({
+          const toolFrame: AiRunToolFrame = {
             type: 'tool',
-            seq: numberValue(frame.seq),
+            seq,
             run_id: stringValue(frame.run_id),
             round_no: numberValue(frame.round_no),
             tool_call_id: stringValue(frame.tool_call_id) || null,
-            tool_name: stringValue(frame.tool_name) || null,
+            tool_name: typeof frame.tool_name === 'string' ? frame.tool_name : null,
             tool_kind:
               frame.tool_kind === 'read' || frame.tool_kind === 'write'
                 ? frame.tool_kind
                 : null,
-            status:
-              status === 'success' || status === 'error' ? status : 'pending',
-            args_summary: typeof frame.args_summary === 'string' ? frame.args_summary : null,
-            result_summary:
-              typeof frame.result_summary === 'string' ? frame.result_summary : null
-          })
+            status: status === 'success' || status === 'error' ? status : 'pending'
+          }
+          if (typeof frame.args_summary === 'string') {
+            toolFrame.args_summary = frame.args_summary
+          }
+          if (typeof frame.result_summary === 'string') {
+            toolFrame.result_summary = frame.result_summary
+          }
+          handlers.onTool?.(toolFrame)
           continue
         }
         if (type === 'terminal') {
-          completed = true
+          terminalReceived = true
           handlers.onTerminal?.({
             type: 'terminal',
-            seq: numberValue(frame.seq),
+            seq,
             run_id: stringValue(frame.run_id),
             status: stringValue(frame.status),
             stop_reason: typeof frame.stop_reason === 'string' ? frame.stop_reason : null,
@@ -258,7 +340,7 @@ export async function streamRunEvents(
         if (type === 'error') {
           streamError = {
             type: 'error',
-            seq: numberValue(frame.seq),
+            seq,
             run_id: stringValue(frame.run_id),
             code: stringValue(frame.code) || 'AI_RUN_EVENTS_FAILED'
           }
@@ -275,7 +357,15 @@ export async function streamRunEvents(
     let streamFinished = false
     try {
       for (;;) {
-        const chunk = await reader.read()
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try {
+          chunk = await withIdleTimeout(reader.read())
+        } catch (error) {
+          if (idleTimedOut) {
+            return { completed: false, error: streamError, requestId, timedOut: true }
+          }
+          throw error
+        }
         if (chunk.value) {
           buffer += decoder.decode(chunk.value, { stream: true })
         }
@@ -286,17 +376,17 @@ export async function streamRunEvents(
         const state = parseSseChunk(buffer, '')
         buffer = state.buffer
         consume(state)
+        // 收到 terminal 就收敛：不必再等 [DONE]（连接可能不带尾帧直接断开）。
+        if (terminalReceived) {
+          break
+        }
         if (state.done) {
-          completed = true
           break
         }
         if (chunk.done) {
           // 上游可能不带结尾空行直接关连接：补一个空行再解析一次。
           const tail = parseSseChunk(`${buffer}\n\n`, '')
           consume(tail)
-          if (tail.done) {
-            completed = true
-          }
           break
         }
       }
@@ -307,7 +397,11 @@ export async function streamRunEvents(
       reader.releaseLock?.()
     }
 
-    return { completed: completed && !streamError, error: streamError, requestId }
+    return {
+      completed: terminalReceived && !streamError,
+      error: streamError,
+      requestId
+    }
   } finally {
     unregister()
     options.signal?.removeEventListener('abort', forwardAbort)

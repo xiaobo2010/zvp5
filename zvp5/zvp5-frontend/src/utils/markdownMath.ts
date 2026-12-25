@@ -71,6 +71,8 @@ function renderKatex(tex: string, display: boolean, block: boolean): string {
       displayMode: display,
       throwOnError: false,
       strict: 'ignore',
+      // trust:false 拒绝 \href / \htmlStyle / \htmlClass / \url / \includegraphics 等
+      // 可注入 HTML/链接的命令；输出在 DOMPurify 之后回填，安全边界依赖此开关。
       trust: false
     })
   } catch {

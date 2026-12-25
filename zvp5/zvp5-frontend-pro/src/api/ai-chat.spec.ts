@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { API_BASE } from './http'
-import { deleteConversation, updateConversation } from './ai-chat'
+import {
+  AI_REQUEST_TIMEOUT_MS,
+  deleteConversation,
+  fetchRunDetail,
+  updateConversation
+} from './ai-chat'
 
 beforeEach(() => {
   localStorage.setItem('token', 'access-token')
@@ -8,6 +13,7 @@ beforeEach(() => {
 
 afterEach(() => {
   localStorage.clear()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -137,5 +143,64 @@ describe('deleteConversation', () => {
       code: 'AI_RUN_CONFLICT',
       requestId: 'req-conflict'
     })
+  })
+})
+
+describe('fetchRunDetail 轮询信号与超时', () => {
+  it('透传外部 AbortSignal 并中止底层 fetch', async () => {
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const error = new Error('aborted')
+            error.name = 'AbortError'
+            reject(error)
+          })
+        })
+      })
+    )
+    const controller = new AbortController()
+    const pending = fetchRunDetail('run-1', 0, 3, controller.signal)
+    await Promise.resolve()
+    expect(capturedSignal?.aborted).toBe(false)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('超时后中止 fetch 并抛出 AI_TIMEOUT', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined
+        return new Promise<Response>(() => {})
+      })
+    )
+    const pending = fetchRunDetail('run-1', 0, 0)
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'AI_TIMEOUT'
+    })
+    await vi.advanceTimersByTimeAsync(AI_REQUEST_TIMEOUT_MS)
+    await assertion
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('401 时清除本地 token 并抛出 UNAUTHORIZED', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'expired' } }), { status: 401 }))
+    )
+    await expect(fetchRunDetail('run-1')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 401,
+      code: 'UNAUTHORIZED'
+    })
+    expect(localStorage.getItem('token')).toBeNull()
   })
 })

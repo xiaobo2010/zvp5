@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAiConversationsStore } from './aiConversations'
-import { registerAiAbort } from '@/api/ai/activeRuns'
+import { abortAllAiRuns, registerAiAbort } from '@/api/ai/activeRuns'
 import type { AiConversation, AiMessage, AiRun } from '@/../types/ai'
 
 /**
@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   getConversation: vi.fn(),
   listConversations: vi.fn(),
   listMessages: vi.fn(),
+  streamRunEvents: vi.fn(),
   submitRun: vi.fn(),
   updateConversation: vi.fn()
 }))
@@ -53,6 +54,12 @@ function message(seq: number, overrides: Partial<AiMessage> = {}): AiMessage {
     created_at: '2026-10-25T00:01:00',
     ...overrides
   }
+}
+
+async function flushAsync(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 function run(overrides: Partial<AiRun> = {}): AiRun {
@@ -1063,5 +1070,611 @@ describe('回复及时同步', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('SSE 终态收敛与全局中止', () => {
+  it('收到 terminal 但流未发 [DONE]（completed=false）：先补拉消息再清 live', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (
+        runId: string,
+        handlers: {
+          onAssistant?: (frame: Record<string, unknown>) => void
+          onTerminal?: (frame: Record<string, unknown>) => void
+        }
+      ) => {
+        handlers.onAssistant?.({
+          type: 'assistant',
+          seq: 1,
+          run_id: runId,
+          round_no: 1,
+          stream_key: `${runId}:1`,
+          content: '半截回答'
+        })
+        handlers.onTerminal?.({
+          type: 'terminal',
+          seq: 2,
+          run_id: runId,
+          status: 'succeeded',
+          stop_reason: 'completed',
+          error_code: null
+        })
+        return { completed: false, error: null, requestId: null }
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1), message(2, { role: 'assistant', content: '完整回答' })],
+      has_more: false,
+      total: 2
+    })
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.activeRun?.status).toBe('succeeded')
+    expect(store.streaming).toBe(false)
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])
+    expect(store.liveAssistantText).toBe('')
+    expect(store.liveTools).toEqual([])
+  })
+
+  it('只有 [DONE] 没有 terminal：不当作完成，回退轮询', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockResolvedValue({ completed: false, error: null, requestId: null })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.streaming).toBe(false)
+    expect(store.polling).toBe(true)
+    expect(store.activeRun?.status).toBe('queued')
+    store.stopPolling()
+  })
+
+  it('refreshMessages 失败时不清 live 文本', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (
+        runId: string,
+        handlers: {
+          onAssistant?: (frame: Record<string, unknown>) => void
+          onTerminal?: (frame: Record<string, unknown>) => void
+        }
+      ) => {
+        handlers.onAssistant?.({
+          type: 'assistant',
+          seq: 1,
+          run_id: runId,
+          round_no: 1,
+          stream_key: `${runId}:1`,
+          content: '最后一段'
+        })
+        handlers.onTerminal?.({
+          type: 'terminal',
+          seq: 2,
+          run_id: runId,
+          status: 'succeeded',
+          stop_reason: 'completed',
+          error_code: null
+        })
+        return { completed: false, error: null, requestId: null }
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.listMessages.mockRejectedValueOnce(new Error('network down'))
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.streaming).toBe(false)
+    expect(store.activeRun?.status).toBe('succeeded')
+    expect(store.liveAssistantText).toBe('最后一段')
+  })
+
+  it('外部全局中止（封禁扇出）：停流、复位 run，不留 streaming/live 残留', async () => {
+    let finishStream: (value: {
+      completed: boolean
+      error: null
+      requestId: null
+    }) => void = () => undefined
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (runId: string, handlers: { onAssistant?: (frame: Record<string, unknown>) => void }) => {
+        handlers.onAssistant?.({
+          type: 'assistant',
+          seq: 1,
+          run_id: runId,
+          round_no: 1,
+          stream_key: `${runId}:1`,
+          content: '流式中'
+        })
+        return await new Promise((resolve) => {
+          finishStream = resolve
+        })
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+    expect(store.streaming).toBe(true)
+    expect(store.liveAssistantText).toBe('流式中')
+
+    abortAllAiRuns('banned')
+    await flushAsync()
+
+    expect(store.streaming).toBe(false)
+    expect(store.polling).toBe(false)
+    expect(store.activeRun).toBeNull()
+    expect(store.liveAssistantText).toBe('')
+
+    finishStream({ completed: false, error: null, requestId: null })
+    await flushAsync()
+    expect(store.polling).toBe(false)
+    expect(store.activeRun).toBeNull()
+  })
+
+  it('流内 USER_BANNED：停止流式并复位状态', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (
+        runId: string,
+        handlers: { onError?: (frame: Record<string, unknown>) => void }
+      ) => {
+        const frame = {
+          type: 'error',
+          seq: 1,
+          run_id: runId,
+          code: 'USER_BANNED'
+        }
+        handlers.onError?.(frame)
+        return { completed: false, error: frame, requestId: null }
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.streaming).toBe(false)
+    expect(store.polling).toBe(false)
+    expect(store.activeRun).toBeNull()
+    expect(store.liveAssistantText).toBe('')
+  })
+})
+
+describe('返回页面后的活跃 run 对账', () => {
+  it('本地 activeRun 非终态但不在活跃列表：复位并补拉消息', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    await store.submitRun(conversation().oid, '查一下')
+    store.stopPolling()
+    mocks.listMessages.mockClear()
+    mocks.listMessages.mockResolvedValue({
+      messages: [message(1), message(2, { role: 'assistant', content: '跑完了' })],
+      has_more: false,
+      total: 2
+    })
+
+    await store.reconcileActiveRun([], false)
+
+    expect(store.activeRun).toBeNull()
+    expect(store.polling).toBe(false)
+    expect(mocks.listMessages).toHaveBeenCalledWith(conversation().oid, {
+      afterSeq: 1,
+      limit: 50
+    })
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])
+  })
+
+  it('本地 activeRun 已终态：清 live 并补拉消息', async () => {
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    store.activeRun = run({ status: 'succeeded', stop_reason: 'completed' })
+    store.liveAssistantText = '最后一段'
+    mocks.listMessages.mockClear()
+    mocks.listMessages.mockResolvedValue({
+      messages: [message(1), message(2, { role: 'assistant', content: '完整' })],
+      has_more: false,
+      total: 2
+    })
+
+    await store.reconcileActiveRun([], false)
+
+    expect(store.activeRun?.status).toBe('succeeded')
+    expect(store.liveAssistantText).toBe('')
+    expect(mocks.listMessages).toHaveBeenCalled()
+  })
+
+  it('loadActiveRuns 失败时不要误清本地 activeRun', async () => {
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    store.activeRun = run({ status: 'running' })
+    mocks.listMessages.mockClear()
+
+    await store.reconcileActiveRun([], true)
+
+    expect(store.activeRun?.status).toBe('running')
+    expect(mocks.listMessages).not.toHaveBeenCalled()
+  })
+
+  it('loadActiveRuns 失败会置失败标记，成功后清掉', async () => {
+    mocks.fetchActiveRuns.mockRejectedValueOnce(new Error('boom'))
+    const store = useAiConversationsStore()
+    await store.loadActiveRuns()
+    expect(store.activeRunsFailed).toBe(true)
+
+    mocks.fetchActiveRuns.mockResolvedValueOnce([])
+    await store.loadActiveRuns()
+    expect(store.activeRunsFailed).toBe(false)
+  })
+
+  it('adoptRun 接管列表外会话：会话补进列表，current 不为空', async () => {
+    const outOid = 'out'.repeat(16)
+    mocks.listConversations.mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    mocks.getConversation.mockResolvedValue(conversation({ oid: outOid }))
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+
+    await store.adoptRun(run({ conversation_oid: outOid }))
+
+    expect(store.currentOid).toBe(outOid)
+    expect(store.current?.oid).toBe(outOid)
+    expect(store.conversations.some((item) => item.oid === outOid)).toBe(true)
+    store.stopPolling()
+  })
+})
+
+describe('工具帧合并与事件/提案 upsert', () => {
+  it('后续工具帧的 null 字段不覆盖已有工具名/类型/参数摘要', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (
+        runId: string,
+        handlers: { onTool?: (frame: Record<string, unknown>) => void }
+      ) => {
+        handlers.onTool?.({
+          type: 'tool',
+          seq: 1,
+          run_id: runId,
+          round_no: 1,
+          tool_call_id: 'call-1',
+          tool_name: 'search_activities',
+          tool_kind: 'read',
+          status: 'pending',
+          args_summary: '{"q":"图书馆"}'
+        })
+        handlers.onTool?.({
+          type: 'tool',
+          seq: 2,
+          run_id: runId,
+          round_no: 1,
+          tool_call_id: 'call-1',
+          tool_name: null,
+          tool_kind: null,
+          status: 'success',
+          args_summary: null
+        })
+        return await new Promise(() => undefined)
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.liveTools).toHaveLength(1)
+    expect(store.liveTools[0]).toMatchObject({
+      tool_call_id: 'call-1',
+      tool_name: 'search_activities',
+      tool_kind: 'read',
+      args_summary: '{"q":"图书馆"}',
+      status: 'success'
+    })
+    store.stopStreaming()
+  })
+
+  it('无 tool_call_id 的同轮同名工具不合并', async () => {
+    mocks.submitRun.mockResolvedValue({
+      run_id: run().oid,
+      message_oid: 'm2'.repeat(16),
+      status: 'queued'
+    })
+    mocks.streamRunEvents.mockImplementation(
+      async (
+        runId: string,
+        handlers: { onTool?: (frame: Record<string, unknown>) => void }
+      ) => {
+        for (const seq of [1, 2]) {
+          handlers.onTool?.({
+            type: 'tool',
+            seq,
+            run_id: runId,
+            round_no: 1,
+            tool_call_id: null,
+            tool_name: 'search_activities',
+            tool_kind: 'read',
+            status: 'pending'
+          })
+        }
+        return await new Promise(() => undefined)
+      }
+    )
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.submitRun(conversation().oid, '查一下', { streaming: true })
+    await flushAsync()
+
+    expect(store.liveTools).toHaveLength(2)
+    store.stopStreaming()
+  })
+
+  it('事件按 oid upsert，同 oid 状态变化覆盖旧值', async () => {
+    const baseEvent = {
+      oid: 'evt-1',
+      round_no: 1,
+      tool_name: 'search_activities',
+      tool_kind: 'read' as const,
+      args_summary: '{"q":"a"}',
+      result_summary: '执行中',
+      status: 'executed' as const
+    }
+    mocks.fetchRunDetail
+      .mockResolvedValueOnce({ run: run(), events: [baseEvent], proposals: [] })
+      .mockResolvedValueOnce({
+        run: run(),
+        events: [{ ...baseEvent, result_summary: '完成', status: 'failed' as const }],
+        proposals: []
+      })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.refreshRun(run().oid)
+    await store.refreshRun(run().oid)
+
+    expect(store.runEvents).toHaveLength(1)
+    expect(store.runEvents[0]?.result_summary).toBe('完成')
+    expect(store.runEvents[0]?.status).toBe('failed')
+  })
+
+  it('无 oid 的同轮同名同摘要事件不因内容键粗糙而丢一条', async () => {
+    const first = {
+      round_no: 1,
+      tool_name: 'search_activities',
+      tool_kind: 'read' as const,
+      args_summary: '{"q":"a"}',
+      result_summary: '3 条',
+      status: 'executed' as const
+    }
+    const second = {
+      ...first,
+      args_summary: '{"q":"b"}',
+      status: 'failed' as const
+    }
+    mocks.fetchRunDetail.mockResolvedValue({
+      run: run(),
+      events: [first, second],
+      proposals: []
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.refreshRun(run().oid)
+    await store.refreshRun(run().oid)
+
+    expect(store.runEvents).toHaveLength(2)
+  })
+
+  it('提案按 oid upsert：已有 oid 用新状态覆盖', async () => {
+    const proposal = {
+      oid: 'prop-1',
+      tool_name: 'fs_write',
+      args_summary: '{"path":"/a"}',
+      preview: null,
+      expires_at: '2026-10-25 12:10:00',
+      requires_dual_auth: true,
+      dual_auth_cached: false
+    }
+    mocks.fetchRunDetail
+      .mockResolvedValueOnce({
+        run: run(),
+        events: [],
+        proposals: [{ ...proposal, status: 'proposed' }]
+      })
+      .mockResolvedValueOnce({
+        run: run(),
+        events: [],
+        proposals: [{ ...proposal, status: 'confirmed' }]
+      })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+
+    await store.refreshRun(run().oid)
+    await store.refreshRun(run().oid)
+
+    expect(store.runProposals).toHaveLength(1)
+    expect(store.runProposals[0]?.status).toBe('confirmed')
+  })
+})
+
+describe('消息补齐与计数', () => {
+  it('refreshMessages 循环追拉 has_more，直到补齐或达到页数上限', async () => {
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1)],
+      has_more: false,
+      total: 1
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.listMessages
+      .mockResolvedValueOnce({
+        messages: [message(2)],
+        has_more: true,
+        total: 3
+      })
+      .mockResolvedValueOnce({
+        messages: [message(3)],
+        has_more: false,
+        total: 3
+      })
+
+    const ok = await store.refreshMessages()
+
+    expect(ok).toBe(true)
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2, 3])
+    expect(store.totalMessages).toBe(3)
+    expect(store.earlierCount).toBe(0)
+    expect(mocks.listMessages).toHaveBeenLastCalledWith(conversation().oid, {
+      afterSeq: 2,
+      limit: 50
+    })
+  })
+
+  it('appendMessages 不额外自增 totalMessages', async () => {
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.fetchRunDetail.mockResolvedValue({
+      run: run(),
+      events: [],
+      proposals: [],
+      messages: [message(2, { role: 'assistant', content: '结论' })]
+    })
+
+    await store.refreshRun(run().oid)
+
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])
+    expect(store.totalMessages).toBe(1)
+  })
+
+  it('loadMessages 非 replace 分支按 seq 去重并保持升序', async () => {
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(2)],
+      has_more: false,
+      total: 1
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1), message(2, { content: '重复 seq 不覆盖' })],
+      has_more: false,
+      total: 2
+    })
+
+    await store.loadMessages(conversation().oid, { afterSeq: 0 })
+
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1, 2])
+    expect(store.orderedMessages[1]?.content).toBe('第 2 条')
+    expect(store.totalMessages).toBe(2)
+  })
+
+  it('loadEarlierMessages 与 appendMessages 一样按 seq 去重', async () => {
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1)],
+      has_more: false,
+      total: 2
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1, { oid: 'other-oid'.repeat(4) })],
+      has_more: false,
+      total: 2
+    })
+
+    await store.loadEarlierMessages()
+
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([1])
+  })
+
+  it('切会话尾部第二页失败：进入失败态，不展示最旧一页，可重新选择重试', async () => {
+    mocks.listMessages.mockResolvedValueOnce({
+      messages: [message(1), message(2)],
+      has_more: true,
+      total: 120
+    })
+    mocks.listMessages.mockRejectedValueOnce(new Error('boom'))
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+
+    await store.selectConversation(conversation().oid)
+
+    expect(store.messagesFailed).toBe(true)
+    expect(store.messages).toEqual([])
+    expect(store.currentOid).toBe(conversation().oid)
+
+    mocks.listMessages
+      .mockResolvedValueOnce({
+        messages: [message(1), message(2)],
+        has_more: true,
+        total: 120
+      })
+      .mockResolvedValueOnce({
+        messages: [message(119), message(120)],
+        has_more: false,
+        total: 120
+      })
+    await store.selectConversation(conversation().oid)
+    expect(store.messagesFailed).toBe(false)
+    expect(store.orderedMessages.map((item) => item.seq)).toEqual([119, 120])
   })
 })

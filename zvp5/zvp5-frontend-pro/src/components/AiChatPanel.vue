@@ -73,6 +73,8 @@ const POLL_INTERVAL_MS = 2_000
 const POLL_HIDDEN_MS = 5_000
 const POLL_FAST_TICKS = 3
 const POLL_MAX_FAILURES = 5
+const POLL_RETRY_MAX_MS = 30_000
+const ASSISTANT_MARKDOWN_CACHE_LIMIT = 64
 
 const ACTIVE_RUN_STATUSES = new Set<AiRun['status']>(['queued', 'running'])
 const TERMINAL_RUN_STATUSES = new Set<AiRun['status']>([
@@ -185,6 +187,8 @@ const historyError = ref('')
 
 const input = ref('')
 const submitting = ref(false)
+const composing = ref(false)
+const accountBanned = ref(false)
 /** Optimistic echo of the message until the server-persisted row arrives. */
 const pendingUser = ref('')
 const pendingUserOid = ref('')
@@ -245,6 +249,7 @@ let adoptToken = 0
 /* Polling state ----------------------------------------------------------- */
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollAbort: AbortController | null = null
 let pollRunId = ''
 let pollConversationOid = ''
 let pollEpoch = 0
@@ -252,6 +257,9 @@ let pollAfterRound = 0
 let pollMessageSeq = 0
 let pollFastTicks = 0
 let pollFailures = 0
+let pollRecoverable = false
+
+const assistantMarkdownCache = new Map<string, string>()
 
 /* -------------------------------------------------------------------------- */
 /* Computed                                                                   */
@@ -291,6 +299,7 @@ const canSend = computed(() =>
   Boolean(
     input.value.trim() &&
       activeOid.value &&
+      !accountBanned.value &&
       !submitting.value &&
       !uploadingImages.value &&
       !runActive.value &&
@@ -304,6 +313,7 @@ const canAttachImages = computed(
   () =>
     adminUser.value &&
     Boolean(activeOid.value) &&
+    !accountBanned.value &&
     !sessionIsLegacyChat.value &&
     !uploadingImages.value &&
     !submitting.value &&
@@ -388,7 +398,20 @@ function historyRoleClass(message: AiMessage): string {
 }
 
 function renderAssistantMarkdown(content: string): string {
-  return renderMarkdown(content)
+  const key = String(content ?? '')
+  const cached = assistantMarkdownCache.get(key)
+  if (cached !== undefined) {
+    assistantMarkdownCache.delete(key)
+    assistantMarkdownCache.set(key, cached)
+    return cached
+  }
+  const html = renderMarkdown(key)
+  assistantMarkdownCache.set(key, html)
+  if (assistantMarkdownCache.size > ASSISTANT_MARKDOWN_CACHE_LIMIT) {
+    const oldest = assistantMarkdownCache.keys().next().value
+    if (oldest !== undefined) assistantMarkdownCache.delete(oldest)
+  }
+  return html
 }
 
 /* -------------------------------------------------------------------------- */
@@ -772,16 +795,32 @@ function lastMessageSeq(): number {
   return historyMessages.value.reduce((max, message) => Math.max(max, message.seq), 0)
 }
 
+function convergePendingUser(messages: AiMessage[]) {
+  if (!pendingUserOid.value) return
+  if (messages.some((message) => message.oid === pendingUserOid.value)) {
+    pendingUser.value = ''
+    pendingUserOid.value = ''
+  }
+}
+
+/** Merge two message windows by `seq`; the transcript stays ascending. */
+function mergeHistoryMessages(loaded: AiMessage[], existing: AiMessage[]): AiMessage[] {
+  if (!existing.length) return loaded
+  const bySeq = new Map<number, AiMessage>()
+  for (const message of loaded) bySeq.set(message.seq, message)
+  for (const message of existing) {
+    if (!bySeq.has(message.seq)) bySeq.set(message.seq, message)
+  }
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+}
+
 /** Merge an incremental page by `seq`; the transcript stays ascending. */
 function appendMessages(incoming: AiMessage[]): number {
   if (!incoming.length) return 0
   const known = new Set(historyMessages.value.map((message) => message.seq))
   const fresh = incoming.filter((message) => !known.has(message.seq))
   if (!fresh.length) {
-    if (pendingUserOid.value && incoming.some((message) => message.oid === pendingUserOid.value)) {
-      pendingUser.value = ''
-      pendingUserOid.value = ''
-    }
+    convergePendingUser(incoming)
     return 0
   }
   historyMessages.value = [...historyMessages.value, ...fresh].sort((a, b) => a.seq - b.seq)
@@ -789,10 +828,7 @@ function appendMessages(incoming: AiMessage[]): number {
     historyTotal.value + fresh.length,
     historyMessages.value.length
   )
-  if (pendingUserOid.value && fresh.some((message) => message.oid === pendingUserOid.value)) {
-    pendingUser.value = ''
-    pendingUserOid.value = ''
-  }
+  convergePendingUser(incoming)
   return fresh.length
 }
 
@@ -915,21 +951,28 @@ async function loadSessions() {
   }
 }
 
+/** Runtime-only reset; drafts and pending images survive a session switch. */
 function resetRunState() {
   submitToken += 1
   unlockDialog.value?.cancel()
-  input.value = ''
   adoptToken += 1
   submitting.value = false
   resuming.value = false
+  composing.value = false
   pendingUser.value = ''
   pendingUserOid.value = ''
   activeRun.value = null
   runError.value = ''
   lastFailedPrompt.value = ''
   lastFailedClientMsgId.value = ''
-  clearPendingImages()
   clearMessageThumbs()
+}
+
+/** Discard composer text and unsent images (deleting the active session). */
+function clearComposerDraft() {
+  input.value = ''
+  composing.value = false
+  clearPendingImages()
 }
 
 async function selectSession(oid: string, options: { initialActiveRun?: AiRun | null } = {}) {
@@ -984,7 +1027,7 @@ async function selectSession(oid: string, options: { initialActiveRun?: AiRun | 
 async function loadHistory(
   oid: string,
   epoch: number,
-  options: { sticky?: boolean } = {}
+  options: { sticky?: boolean; includeDetail?: boolean } = {}
 ) {
   const token = ++historyToken
   historyLoading.value = true
@@ -998,11 +1041,13 @@ async function loadHistory(
     token === historyToken && epoch === viewEpoch && activeOid.value === oid
 
   try {
-    const detail = await getConversation(oid)
-    if (!isCurrent()) return
-    activeConversation.value = detail
-    const index = conversations.value.findIndex((item) => item.oid === oid)
-    if (index >= 0) conversations.value[index] = detail
+    if (options.includeDetail !== false) {
+      const detail = await getConversation(oid)
+      if (!isCurrent()) return
+      activeConversation.value = detail
+      const index = conversations.value.findIndex((item) => item.oid === oid)
+      if (index >= 0) conversations.value[index] = detail
+    }
 
     const first = await listMessages(oid, { afterSeq: 0, limit: HISTORY_PAGE_SIZE })
     if (!isCurrent()) return
@@ -1017,23 +1062,31 @@ async function loadHistory(
       messages = tail.messages
     }
 
+    // Polling may have written newer rows while this request was in flight.
+    // Merge by seq so a stale/short history snapshot never drops them.
+    const merged = mergeHistoryMessages(messages, historyMessages.value)
     const decision = decideHistoryScroll({
       wasSticky,
       previousCount,
-      nextCount: messages.length
+      nextCount: merged.length
     })
-    historyMessages.value = messages
-    historyTotal.value = first.total
+    historyMessages.value = merged
+    historyTotal.value = Math.max(first.total, merged.length)
+    if (options.includeDetail === false && activeConversation.value?.oid === oid) {
+      activeConversation.value = {
+        ...activeConversation.value,
+        message_count: Math.max(activeConversation.value.message_count, first.total)
+      }
+    }
     if (!decision.follow) {
       newMessagesBelow.value += decision.newMessages
     }
-    if (pollRunId && pollConversationOid === oid) {
-      pollMessageSeq = Math.max(pollMessageSeq, lastMessageSeq())
+    if (pollRunId && pollConversationOid === oid && pollEpoch === epoch) {
+      // Re-align to the final merged transcript: never keep a cursor that is
+      // higher than what the panel can show, otherwise the next poll skips.
+      pollMessageSeq = lastMessageSeq()
     }
-    if (pendingUserOid.value && messages.some((message) => message.oid === pendingUserOid.value)) {
-      pendingUser.value = ''
-      pendingUserOid.value = ''
-    }
+    convergePendingUser(merged)
     if (decision.follow) {
       scrollToBottom({ force: true })
     }
@@ -1062,8 +1115,9 @@ function retryHistory() {
   if (!oid) return
   // 手动刷新沿用点击瞬间的实际滚动位置，不把上滑阅读中的视图拉回底部。
   void loadHistory(oid, viewEpoch, { sticky: listIsNearBottom() })
-  // Recover a poll that stopped after transient failures; a finished run simply
-  // yields no active row and leaves the existing error/transcript untouched.
+  // Recover a poll paused after transient failures, then fall back to the
+  // active-runs lookup for runs that started/finished elsewhere.
+  if (resumePollingFromRecovery()) return
   if (!pollRunId) void adoptActiveRun(oid, viewEpoch)
 }
 
@@ -1196,6 +1250,7 @@ function cancelDeleteSession() {
 function clearActiveConversation() {
   stopPolling()
   resetRunState()
+  clearComposerDraft()
   viewEpoch += 1
   historyToken += 1
   adoptToken += 1
@@ -1247,8 +1302,29 @@ function nextPollDelay(): number {
   return POLL_INTERVAL_MS
 }
 
+function pollRetryDelay(): number {
+  return Math.min(
+    POLL_RETRY_MAX_MS,
+    POLL_INTERVAL_MS * 2 ** Math.max(0, pollFailures - 1)
+  )
+}
+
+function clearPollTimer() {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function abortPollRequest() {
+  if (pollAbort) {
+    pollAbort.abort()
+    pollAbort = null
+  }
+}
+
 function schedulePoll(delay: number) {
-  if (pollTimer) clearTimeout(pollTimer)
+  clearPollTimer()
   pollTimer = setTimeout(() => {
     pollTimer = null
     void pollTick()
@@ -1256,14 +1332,44 @@ function schedulePoll(delay: number) {
 }
 
 function stopPolling() {
-  if (pollTimer) {
-    clearTimeout(pollTimer)
-    pollTimer = null
-  }
+  clearPollTimer()
+  abortPollRequest()
   pollRunId = ''
   pollConversationOid = ''
   pollEpoch = 0
+  pollAfterRound = 0
+  pollMessageSeq = 0
+  pollFastTicks = 0
   pollFailures = 0
+  pollRecoverable = false
+}
+
+function pausePollingForRecovery() {
+  clearPollTimer()
+  abortPollRequest()
+  pollRecoverable = true
+}
+
+function resumePollingFromRecovery(): boolean {
+  if (!pollRecoverable) return false
+  if (!pollRunId || activeOid.value !== pollConversationOid || viewEpoch !== pollEpoch) {
+    pollRecoverable = false
+    return false
+  }
+  pollRecoverable = false
+  pollFailures = 0
+  runError.value = ''
+  void pollTick()
+  return true
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden) return
+  resumePollingFromRecovery()
+}
+
+function handleOnline() {
+  resumePollingFromRecovery()
 }
 
 function startPolling(runId: string, oid: string, epoch: number, afterRound = 0) {
@@ -1275,7 +1381,69 @@ function startPolling(runId: string, oid: string, epoch: number, afterRound = 0)
   pollMessageSeq = lastMessageSeq()
   pollFastTicks = POLL_FAST_TICKS
   pollFailures = 0
+  pollRecoverable = false
   schedulePoll(POLL_FAST_MS)
+}
+
+function errorStatusOf(reason: unknown): number {
+  if (reason instanceof ApiError) return reason.status
+  if (reason && typeof reason === 'object' && 'status' in reason) {
+    const status = (reason as { status?: unknown }).status
+    return typeof status === 'number' ? status : 0
+  }
+  return 0
+}
+
+function errorCodeOf(reason: unknown): string {
+  if (reason instanceof ApiError) return reason.code
+  if (reason && typeof reason === 'object' && 'code' in reason) {
+    const code = (reason as { code?: unknown }).code
+    return typeof code === 'string' ? code : ''
+  }
+  return ''
+}
+
+function isUserBannedError(reason: unknown): boolean {
+  const status = errorStatusOf(reason)
+  const code = errorCodeOf(reason).trim()
+  if (code === 'USER_BANNED') return true
+  if (status !== 403) return false
+  if (reason instanceof Error && reason.message.trim() === 'USER_BANNED') return true
+  if (reason && typeof reason === 'object' && 'message' in reason) {
+    const message = (reason as { message?: unknown }).message
+    return typeof message === 'string' && message.trim() === 'USER_BANNED'
+  }
+  return false
+}
+
+function markAccountBanned() {
+  accountBanned.value = true
+  clearPollTimer()
+  abortPollRequest()
+  pollRunId = ''
+  pollConversationOid = ''
+  pollEpoch = 0
+  pollFailures = 0
+  pollRecoverable = false
+  if (activeRun.value && isRunActive(activeRun.value.status)) {
+    activeRun.value = {
+      ...activeRun.value,
+      status: 'failed',
+      error_code: 'USER_BANNED',
+      error_message: 'USER_BANNED'
+    }
+  }
+  runError.value = '当前账号已被封禁，无法继续使用智能体。'
+}
+
+function handleUnauthorizedError(reason: unknown) {
+  stopPolling()
+  try {
+    if (localStorage.getItem('token')) localStorage.removeItem('token')
+  } catch {
+    // ignore storage failures
+  }
+  runError.value = errorText(reason, '登录状态已失效，请重新登录。')
 }
 
 async function pollTick() {
@@ -1284,8 +1452,17 @@ async function pollTick() {
   const epoch = pollEpoch
   if (!runId) return
 
+  const controller = new AbortController()
+  abortPollRequest()
+  pollAbort = controller
   try {
-    const detail = await fetchRunDetail(runId, pollAfterRound, pollMessageSeq)
+    const detail = await fetchRunDetail(
+      runId,
+      pollAfterRound,
+      pollMessageSeq,
+      controller.signal
+    )
+    if (controller.signal.aborted) return
     if (!isPollCurrent(runId, oid, epoch)) return
 
     activeRun.value = detail.run
@@ -1293,6 +1470,7 @@ async function pollTick() {
     const added = appendMessages(detail.messages)
     pollMessageSeq = Math.max(pollMessageSeq, lastMessageSeq())
     pollFailures = 0
+    pollRecoverable = false
     noteIncomingMessages(added)
 
     if (TERMINAL_RUN_STATUSES.has(detail.run.status)) {
@@ -1301,19 +1479,36 @@ async function pollTick() {
     }
     schedulePoll(nextPollDelay())
   } catch (error) {
+    if (controller.signal.aborted) return
     if (!isPollCurrent(runId, oid, epoch)) return
-    if (error instanceof ApiError && error.status === 404) {
+    const status = errorStatusOf(error)
+    if (isUserBannedError(error)) {
+      markAccountBanned()
+      return
+    }
+    if (status === 401) {
+      handleUnauthorizedError(error)
+      return
+    }
+    if (status === 403) {
+      stopPolling()
+      runError.value = errorText(error, '无权查看该会话的执行进度。')
+      return
+    }
+    if (status === 404) {
       stopPolling()
       runError.value = errorText(error, '这次执行记录已不存在。')
       return
     }
     pollFailures += 1
     if (pollFailures >= POLL_MAX_FAILURES) {
-      stopPolling()
+      pausePollingForRecovery()
       runError.value = errorText(error, '执行进度读取失败，请刷新会话重试。')
       return
     }
-    schedulePoll(POLL_INTERVAL_MS)
+    schedulePoll(pollRetryDelay())
+  } finally {
+    if (pollAbort === controller) pollAbort = null
   }
 }
 
@@ -1352,9 +1547,10 @@ async function adoptActiveRun(oid: string, epoch: number) {
       (item) => item.conversation_oid === oid && isRunActive(item.status)
     )
     if (!run) {
-      // A previous poll may have missed the terminal write. Only reload when we
-      // actually held a running state (or a poll) — a fresh selection already
-      // loaded its history and must not issue a duplicate request.
+      // A previous poll may have missed the terminal write. Reload when we
+      // held a running state, and also reconcile once after a fresh selection:
+      // a run that finished between loadHistory and this lookup would leave
+      // its final reply missing if we returned early here.
       const current = activeRun.value
       const hadActive =
         current !== null &&
@@ -1364,6 +1560,12 @@ async function adoptActiveRun(oid: string, epoch: number) {
         stopPolling()
         if (hadActive) activeRun.value = null
         void loadHistory(oid, epoch)
+      } else if (
+        !historyLoading.value &&
+        activeOid.value === oid &&
+        viewEpoch === epoch
+      ) {
+        void loadHistory(oid, epoch, { includeDetail: false })
       }
       return
     }
@@ -1416,7 +1618,7 @@ function placeholderRun(
 
 async function send(retryOptions?: { content: string; clientMsgId: string }) {
   if (!retryOptions && !canSend.value) return
-  if (providerMismatchNotice.value) return
+  if (accountBanned.value || providerMismatchNotice.value) return
 
   const oid = activeOid.value
   const text = (retryOptions ? retryOptions.content : input.value).trim()
@@ -1457,8 +1659,15 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
       inlineImages.push({ id, dataUrl: await blobToDataUrl(blob) })
     }
   } catch (error) {
-    submitting.value = false
-    runError.value = errorText(error, '图片读取失败，请重试。')
+    if (token === submitToken && epoch === viewEpoch && activeOid.value === oid) {
+      pendingUser.value = ''
+      pendingUserOid.value = ''
+      if (!input.value) input.value = text
+      lastFailedPrompt.value = text
+      lastFailedClientMsgId.value = clientMsgId
+      runError.value = errorText(error, '图片读取失败，请重试。')
+    }
+    if (token === submitToken) submitting.value = false
     return
   }
   const submit = () =>
@@ -1520,7 +1729,14 @@ async function send(retryOptions?: { content: string; clientMsgId: string }) {
       if (!input.value) input.value = text
       lastFailedPrompt.value = text
       lastFailedClientMsgId.value = clientMsgId
-      runError.value = errorText(error, '消息发送失败，请重试。')
+      if (isUserBannedError(error)) {
+        accountBanned.value = true
+        runError.value = '当前账号已被封禁，无法继续使用智能体。'
+      } else if (errorStatusOf(error) === 401) {
+        handleUnauthorizedError(error)
+      } else {
+        runError.value = errorText(error, '消息发送失败，请重试。')
+      }
     }
   } finally {
     if (token === submitToken) submitting.value = false
@@ -1617,8 +1833,16 @@ function noteIncomingMessages(count: number) {
   newMessagesBelow.value += count
 }
 
+function onCompositionStart() {
+  composing.value = true
+}
+
+function onCompositionEnd() {
+  composing.value = false
+}
+
 function handleKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (composing.value || event.isComposing) return
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     void send()
@@ -1627,6 +1851,8 @@ function handleKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('online', handleOnline)
   if (typeof window.matchMedia === 'function') {
     desktopMediaQuery = window.matchMedia('(min-width: 769px)')
     desktopMediaQuery.addEventListener('change', handleDesktopViewportChange)
@@ -1658,12 +1884,15 @@ async function resumeActiveRunOnMount() {
 onUnmounted(() => {
   unmounted = true
   window.removeEventListener('keydown', handleGlobalKeydown)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('online', handleOnline)
   desktopMediaQuery?.removeEventListener('change', handleDesktopViewportChange)
   desktopMediaQuery = null
   if (programmaticScrollTimer) {
     clearTimeout(programmaticScrollTimer)
     programmaticScrollTimer = null
   }
+  assistantMarkdownCache.clear()
   clearPendingImages()
   clearMessageThumbs()
   if (mobileSessionsOpen.value) {
@@ -2092,7 +2321,7 @@ onUnmounted(() => {
           <div v-if="runError" class="history-error" role="alert">
             <BubbleFeedback class="glass-feedback--error">{{ runError }}</BubbleFeedback>
             <button
-              v-if="lastFailedPrompt && !submitting && !runActive"
+              v-if="lastFailedPrompt && !submitting && !runActive && !accountBanned"
               type="button"
               class="ghost-button ghost-button--small"
               aria-label="重试发送失败的消息"
@@ -2321,23 +2550,27 @@ onUnmounted(() => {
             placeholder="输入消息…按 Enter 发送，Shift+Enter 换行"
             rows="3"
             maxlength="20000"
-            :disabled="submitting || !activeOid || sessionIsLegacyChat"
+            :disabled="submitting || !activeOid || sessionIsLegacyChat || accountBanned"
             @keydown="handleKeydown"
+            @compositionstart="onCompositionStart"
+            @compositionend="onCompositionEnd"
           ></textarea>
           <div class="input-actions">
             <span class="input-hint">
               {{
                 !activeOid
                   ? '先新建或选择一个会话'
-                  : sessionIsLegacyChat
-                    ? '历史 chat 会话只读'
-                    : uploadingImages
-                      ? '照片处理中…'
-                      : runActive
-                        ? '正在生成，可停止或等待完成'
-                        : submitting
-                          ? '正在提交…'
-                          : '首次发送需要账号密码解锁，30 分钟内有效'
+                  : accountBanned
+                    ? '当前账号已被封禁'
+                    : sessionIsLegacyChat
+                      ? '历史 chat 会话只读'
+                      : uploadingImages
+                        ? '照片处理中…'
+                        : runActive
+                          ? '正在生成，可停止或等待完成'
+                          : submitting
+                            ? '正在提交…'
+                            : '首次发送需要账号密码解锁，30 分钟内有效'
               }}
             </span>
             <template v-if="adminUser">

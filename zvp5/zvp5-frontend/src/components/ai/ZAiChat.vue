@@ -33,7 +33,7 @@ import {
   unlockAgent,
   writeSavedProvider
 } from '@/api/ai'
-import { useAiConversationsStore } from '@/stores/aiConversations'
+import { runEventKey, useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
 import { resolveErrorMessage } from '@/utils/errorMessage'
 import { getThumb } from '@/api/attachment/read'
@@ -413,6 +413,8 @@ const renaming = ref(false)
 
 /** 本地暂存的用户消息：服务端落库前先显示，避免界面空白等待。 */
 const pendingUser = ref('')
+/** 提交受理返回的用户消息 oid：用于判断乐观气泡何时被真实消息取代。 */
+const pendingUserOid = ref('')
 
 /* ---------------------------------------------------------------------------
    管理员图片附件
@@ -911,20 +913,11 @@ const runErrorCopy = computed(() => {
   return { code, title: copy.title, hint: copy.hint }
 })
 
-/** 事件去重键：同一轮里同一个工具的同一条留痕只渲染一次。 */
-function eventKey(event: {
-  round_no: number
-  tool_name: string | null
-  result_summary: string
-}): string {
-  return `${event.round_no}|${event.tool_name ?? ''}|${event.result_summary}`
-}
-
 /** run 的事件视图：展开态保存在这里，轮询更新不会将其清除。 */
 const runEventViews = computed<AgentEventView[]>(() =>
   store.runEvents.map((event) => ({
     ...event,
-    expanded: expandedEvents.value.includes(eventKey(event))
+    expanded: expandedEvents.value.includes(runEventKey(event))
   }))
 )
 
@@ -1353,7 +1346,7 @@ function toolExpanded(oid: string): boolean {
 
 /** 工具事件（run 留痕）的展开态。 */
 function toggleEvent(event: AgentEventView) {
-  const key = eventKey(event)
+  const key = runEventKey(event)
   expandedEvents.value = expandedEvents.value.includes(key)
     ? expandedEvents.value.filter((item) => item !== key)
     : [...expandedEvents.value, key]
@@ -1637,6 +1630,7 @@ function resetComposerImages() {
  */
 async function sendAgentTurn(conversation: AiConversation, text: string, msgId: string) {
   pendingUser.value = text
+  pendingUserOid.value = ''
   const pendingIds = [...pendingImageOids.value]
   const inlineImages: Array<{ id: string; dataUrl: string }> = []
   try {
@@ -1648,11 +1642,12 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
     }
   } catch (error) {
     pendingUser.value = ''
+    pendingUserOid.value = ''
     ElMessage.error(resolveErrorMessage(error, 'ai.agent.images.uploadFailed'))
     return
   }
   try {
-    await withUnlockRetry(() =>
+    const result = await withUnlockRetry(() =>
       store.submitRun(conversation.oid, text, {
         clientMsgId: msgId,
         streaming: streamingEnabled.value,
@@ -1663,13 +1658,20 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
     if (unmounted || store.currentOid !== conversation.oid) {
       return
     }
+    pendingUserOid.value = result.message_oid || ''
     resetComposerImages()
     // 提交成功：这条已经落库，下一条消息用新键。
     pendingClientMsgId.value = null
     pendingClientText.value = ''
     await store.refreshMessages()
-    if (!unmounted && store.currentOid === conversation.oid && userMessagePersisted(text)) {
-      pendingUser.value = ''
+    if (!unmounted && store.currentOid === conversation.oid) {
+      const persisted = pendingUserOid.value
+        ? store.orderedMessages.some((message) => message.oid === pendingUserOid.value)
+        : userMessagePersisted(text)
+      if (persisted) {
+        pendingUser.value = ''
+        pendingUserOid.value = ''
+      }
     }
   } catch (error) {
     if (unmounted || store.currentOid !== conversation.oid) {
@@ -1678,6 +1680,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
     if (error === UNLOCK_CANCELLED) {
       // 取消解锁：把未发送的内容放回输入框，避免用户重新输入。
       pendingUser.value = ''
+      pendingUserOid.value = ''
       if (!input.value) {
         input.value = text
       }
@@ -1687,6 +1690,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
     // 还没落库的乐观气泡，否则它会和下一轮的回答并列显示（封禁/拒绝时尤其明显）；
     // 内容还回输入框，避免用户重打。
     pendingUser.value = ''
+    pendingUserOid.value = ''
     if (!input.value) {
       input.value = text
     }
@@ -1723,8 +1727,23 @@ watch(
     pendingClientMsgId.value = null
     pendingClientText.value = ''
     pendingUser.value = ''
+    pendingUserOid.value = ''
     if (prev && next !== prev) {
       clearPendingImages()
+    }
+  }
+)
+
+// 乐观用户气泡按提交受理返回的消息 oid 落定：真实消息一出现就撤掉气泡。
+watch(
+  () => {
+    const oid = pendingUserOid.value
+    return oid ? store.orderedMessages.some((message) => message.oid === oid) : false
+  },
+  (persisted) => {
+    if (persisted) {
+      pendingUser.value = ''
+      pendingUserOid.value = ''
     }
   }
 )
@@ -1771,7 +1790,19 @@ onMounted(async () => {
   // 先查询是否有正在运行的任务：有则接管进度，不另起一轮。
   const active = runs.find((item) => item.status === 'queued' || item.status === 'running')
   if (active) {
+    // 首次使用风险提示未确认/用户取消时，不接管、不切会话。
+    if (!(await passRiskGate())) {
+      return
+    }
+    if (unmounted) {
+      return
+    }
     await store.adoptRun(active, { streaming: streamingEnabled.value })
+    return
+  }
+  // 离开页面期间 run 可能已经结束：与活跃列表对账，避免 activeRun 卡在 running。
+  await store.reconcileActiveRun(runs, store.activeRunsFailed)
+  if (unmounted) {
     return
   }
   if (store.currentOid) {

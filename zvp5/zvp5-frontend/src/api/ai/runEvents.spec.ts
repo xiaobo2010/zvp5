@@ -146,4 +146,179 @@ describe('streamRunEvents', () => {
     expect(result.completed).toBe(false)
     expect(result.error).toBeNull()
   })
+
+  it('只有 [DONE] 没有 terminal：不当作完成', async () => {
+    stubFetch(
+      fakeResponse([
+        frame({ type: 'snapshot', seq: 1, run_id: 'run-1', data: {} }),
+        'data: [DONE]\n\n'
+      ])
+    )
+
+    const result = await streamRunEvents('run-1')
+    expect(result.completed).toBe(false)
+    expect(result.error).toBeNull()
+  })
+
+  it('校验 run_id：不匹配的帧直接丢弃', async () => {
+    stubFetch(
+      fakeResponse([
+        frame({ type: 'snapshot', seq: 1, run_id: 'other-run', data: {} }),
+        frame({
+          type: 'assistant',
+          seq: 2,
+          run_id: 'other-run',
+          round_no: 1,
+          stream_key: 'other:1',
+          content: '串台'
+        }),
+        frame({ type: 'terminal', seq: 3, run_id: 'other-run', status: 'succeeded' }),
+        'data: [DONE]\n\n'
+      ])
+    )
+
+    const snapshots: unknown[] = []
+    const assistants: string[] = []
+    const terminals: unknown[] = []
+    const result = await streamRunEvents('run-1', {
+      onSnapshot: (item) => snapshots.push(item),
+      onAssistant: (item) => assistants.push(item.content),
+      onTerminal: (item) => terminals.push(item)
+    })
+
+    expect(snapshots).toEqual([])
+    expect(assistants).toEqual([])
+    expect(terminals).toEqual([])
+    expect(result.completed).toBe(false)
+  })
+
+  it('按 seq 丢弃重复/乱序增量帧；snapshot 仍按自身语义处理', async () => {
+    stubFetch(
+      fakeResponse([
+        frame({ type: 'snapshot', seq: 1, run_id: 'run-1', data: { n: 1 } }),
+        frame({
+          type: 'assistant',
+          seq: 2,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: 'A'
+        }),
+        frame({
+          type: 'assistant',
+          seq: 2,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: '重复'
+        }),
+        frame({
+          type: 'assistant',
+          seq: 1,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: '乱序'
+        }),
+        frame({
+          type: 'assistant',
+          seq: 3,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: 'AB'
+        }),
+        frame({ type: 'snapshot', seq: 2, run_id: 'run-1', data: { n: 2 } }),
+        frame({
+          type: 'assistant',
+          seq: 2,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: '旧帧'
+        }),
+        frame({
+          type: 'assistant',
+          seq: 4,
+          run_id: 'run-1',
+          round_no: 1,
+          stream_key: 'run-1:1',
+          content: 'ABC'
+        }),
+        frame({ type: 'terminal', seq: 5, run_id: 'run-1', status: 'succeeded' }),
+        'data: [DONE]\n\n'
+      ])
+    )
+
+    const snapshots: number[] = []
+    const assistants: string[] = []
+    const result = await streamRunEvents('run-1', {
+      onSnapshot: (item) => snapshots.push((item.data as unknown as { n: number }).n),
+      onAssistant: (item) => assistants.push(item.content)
+    })
+
+    expect(snapshots).toEqual([1, 2])
+    expect(assistants).toEqual(['A', 'AB', 'ABC'])
+    expect(result.completed).toBe(true)
+  })
+
+  it('tool 帧透传时缺失的 args_summary 不补成 null', async () => {
+    stubFetch(
+      fakeResponse([
+        frame({
+          type: 'tool',
+          seq: 1,
+          run_id: 'run-1',
+          round_no: 1,
+          tool_call_id: 'call-1',
+          tool_name: 'search',
+          tool_kind: 'read',
+          status: 'pending',
+          args_summary: '{"q":"a"}'
+        }),
+        frame({
+          type: 'tool',
+          seq: 2,
+          run_id: 'run-1',
+          round_no: 1,
+          tool_call_id: 'call-1',
+          status: 'success'
+        })
+      ])
+    )
+
+    const tools: Array<{ args_summary?: string | null }> = []
+    await streamRunEvents('run-1', { onTool: (item) => tools.push(item) })
+
+    expect(tools[0]?.args_summary).toBe('{"q":"a"}')
+    expect('args_summary' in (tools[1] ?? {})).toBe(false)
+  })
+
+  it('无帧心跳超时：中止读取并返回 timedOut 交给轮询回退', async () => {
+    vi.useFakeTimers()
+    try {
+      stubFetch({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: () => new Promise(() => undefined),
+            cancel: async () => undefined,
+            releaseLock() {}
+          })
+        }
+      })
+
+      const pending = streamRunEvents('run-1', {}, { idleTimeoutMs: 100 })
+      await vi.advanceTimersByTimeAsync(100)
+      const result = await pending
+
+      expect(result.timedOut).toBe(true)
+      expect(result.completed).toBe(false)
+      expect(result.error).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

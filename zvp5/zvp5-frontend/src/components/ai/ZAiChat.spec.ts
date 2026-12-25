@@ -1187,6 +1187,61 @@ describe('接回在跑的任务', () => {
 
     reentered.unmount()
   })
+
+  it('离开页面期间 run 已结束：重进页面与活跃列表对账，不卡在 running', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useUserStore(pinia)._id = 'u1'
+
+    const first = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+    await sendText(first, '查一下图书馆')
+    const store = useAiConversationsStore(pinia)
+    expect(store.activeRun?.status).toBe('queued')
+    first.unmount()
+
+    vi.mocked(fetchActiveRuns).mockResolvedValue([])
+    vi.mocked(listMessages).mockResolvedValue({
+      messages: [
+        { oid: 'm1', seq: 1, role: 'user', content: '查一下图书馆', created_at: '2026-10-25T00:00:00' },
+        { oid: 'm2', seq: 2, role: 'assistant', content: '最终结论', created_at: '2026-10-25T00:01:00' }
+      ],
+      has_more: false,
+      total: 2
+    })
+    const reentered = mount(ZAiChat, { global: { plugins: [pinia] } })
+    await settle()
+
+    expect(store.activeRun).toBeNull()
+    expect(store.currentOid).toBe('agent1')
+    expect(reentered.text()).toContain('最终结论')
+
+    reentered.unmount()
+  })
+
+  it('存在活跃 run 但风险确认取消：不接管 run、不切会话', async () => {
+    localStorage.clear()
+    vi.mocked(fetchActiveRuns).mockResolvedValue([
+      run({ oid: 'run-risk', conversation_oid: 'agent1', status: 'running' })
+    ])
+    const wrapper = mountPage()
+    await settle()
+
+    expect(wrapper.find('.ai-agent__risk-dialog').exists()).toBe(true)
+    await findButton(wrapper, 'ai.agent.risk.cancel')!.trigger('click')
+    await settle()
+    await wrapper.vm.$nextTick()
+    await vi.advanceTimersByTimeAsync(1500)
+    await settle()
+
+    const store = useAiConversationsStore()
+    expect(store.activeRun).toBeNull()
+    expect(store.currentOid).toBe('')
+    expect(fetchRunDetail).not.toHaveBeenCalledWith('run-risk', 0, 0)
+    expect(listMessages).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
 })
 
 describe('回复渲染', () => {

@@ -282,7 +282,7 @@ describe('AiChatPanel 管理员图片附件', () => {
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(0)
   })
 
-  it('切换会话会清空待发图片并删除未发送缓存', async () => {
+  it('切换会话保留草稿与待发图片，不删除未发送缓存', async () => {
     const target = await mountPanel()
     await selectFirstSession(target)
     mocks.newAgentImageId.mockReturnValue('img-0002')
@@ -299,12 +299,149 @@ describe('AiChatPanel 管理员图片附件', () => {
     await flush()
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(1)
 
+    const textarea = target.querySelector<HTMLTextAreaElement>('textarea.chat-input')!
+    textarea.value = '还没发完的草稿'
+    textarea.dispatchEvent(new Event('input'))
+    await nextTick()
+
     const second = target.querySelectorAll<HTMLButtonElement>('.session-item')[1]
     second.click()
     await flush()
     await flush()
+    expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(1)
+    expect(textarea.value).toBe('还没发完的草稿')
+    expect(mocks.deleteAgentImage).not.toHaveBeenCalled()
+  })
+
+  it('删除当前会话会丢弃草稿与待发图片', async () => {
+    const target = await mountPanel()
+    await selectFirstSession(target)
+    mocks.newAgentImageId.mockReturnValue('img-0003')
+
+    const cameraInput = target.querySelector<HTMLInputElement>(
+      'input[type="file"][capture="environment"]'
+    )!
+    Object.defineProperty(cameraInput, 'files', {
+      configurable: true,
+      value: [new File(['abc'], 'photo.png', { type: 'image/png' })]
+    })
+    cameraInput.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+    const textarea = target.querySelector<HTMLTextAreaElement>('textarea.chat-input')!
+    textarea.value = '草稿'
+    textarea.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    target.querySelector<HTMLButtonElement>('button[aria-label="删除会话 会话 c1"]')!.click()
+    await flush()
+    target.querySelector<HTMLButtonElement>('.session-confirm__danger')!.click()
+    await flush()
+    await flush()
+
     expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(0)
-    expect(mocks.deleteAgentImage).toHaveBeenCalledWith('img-0002')
+    expect(textarea.value).toBe('')
+    expect(mocks.deleteAgentImage).toHaveBeenCalledWith('img-0003')
+  })
+
+  it('图片转码失败时回滚乐观气泡并恢复输入，便于重试', async () => {
+    mocks.blobToDataUrl.mockRejectedValueOnce(new Error('转码失败'))
+    const target = await mountPanel()
+    await selectFirstSession(target)
+    mocks.newAgentImageId.mockReturnValue('img-0004')
+
+    const cameraInput = target.querySelector<HTMLInputElement>(
+      'input[type="file"][capture="environment"]'
+    )!
+    Object.defineProperty(cameraInput, 'files', {
+      configurable: true,
+      value: [new File(['abc'], 'photo.png', { type: 'image/png' })]
+    })
+    cameraInput.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    const textarea = target.querySelector<HTMLTextAreaElement>('textarea.chat-input')!
+    textarea.value = '图片发送失败测试'
+    textarea.dispatchEvent(new Event('input'))
+    await nextTick()
+    target.querySelector<HTMLButtonElement>('button[aria-label="发送消息"]')!.click()
+    await flush()
+    await flush()
+
+    expect(mocks.submitRun).not.toHaveBeenCalled()
+    expect(target.querySelector('.chat-turn.pending')).toBeNull()
+    expect(textarea.value).toBe('图片发送失败测试')
+    expect(target.querySelector('.history-error')?.textContent).toContain('转码失败')
+    expect(target.querySelector<HTMLButtonElement>('button[aria-label="重试发送失败的消息"]')).not.toBeNull()
+    expect(target.querySelectorAll('.chat-pending-image')).toHaveLength(1)
+  })
+
+  it('图片缓存丢失（loadAgentImage 返回 null）时同样回滚并可重试', async () => {
+    const target = await mountPanel()
+    await selectFirstSession(target)
+    mocks.loadAgentImage.mockResolvedValueOnce(null)
+    const setupState = (app as unknown as {
+      _instance?: { setupState: Record<string, unknown> }
+    })._instance?.setupState
+    expect(setupState).toBeTruthy()
+    setupState!.pendingImageIds = ['img-missing']
+    setupState!.pendingImageBytes = { 'img-missing': 3 }
+    await nextTick()
+
+    const textarea = target.querySelector<HTMLTextAreaElement>('textarea.chat-input')!
+    textarea.value = '缓存丢失测试'
+    textarea.dispatchEvent(new Event('input'))
+    await nextTick()
+    target.querySelector<HTMLButtonElement>('button[aria-label="发送消息"]')!.click()
+    await flush()
+    await flush()
+
+    expect(mocks.loadAgentImage).toHaveBeenCalledWith('img-missing')
+    expect(mocks.submitRun).not.toHaveBeenCalled()
+    expect(target.querySelector('.chat-turn.pending')).toBeNull()
+    expect(textarea.value).toBe('缓存丢失测试')
+    expect(target.querySelector('.history-error')?.textContent).toContain('图片')
+    expect(target.querySelector<HTMLButtonElement>('button[aria-label="重试发送失败的消息"]')).not.toBeNull()
+  })
+
+  it('图片读取失败期间若用户重新输入，回滚不覆盖新草稿', async () => {
+    let rejectDataUrl!: (reason: unknown) => void
+    mocks.blobToDataUrl.mockReturnValueOnce(
+      new Promise<string>((_resolve, reject) => {
+        rejectDataUrl = reject
+      })
+    )
+    const target = await mountPanel()
+    await selectFirstSession(target)
+    mocks.newAgentImageId.mockReturnValue('img-0005')
+    const cameraInput = target.querySelector<HTMLInputElement>(
+      'input[type="file"][capture="environment"]'
+    )!
+    Object.defineProperty(cameraInput, 'files', {
+      configurable: true,
+      value: [new File(['abc'], 'photo.png', { type: 'image/png' })]
+    })
+    cameraInput.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+
+    const textarea = target.querySelector<HTMLTextAreaElement>('textarea.chat-input')!
+    textarea.value = '原消息'
+    textarea.dispatchEvent(new Event('input'))
+    await nextTick()
+    target.querySelector<HTMLButtonElement>('button[aria-label="发送消息"]')!.click()
+    await flush()
+    expect(target.querySelector('.chat-turn.pending')).not.toBeNull()
+
+    textarea.value = '用户新输入'
+    textarea.dispatchEvent(new Event('input'))
+    rejectDataUrl(new Error('转码失败'))
+    await flush()
+    await flush()
+
+    expect(textarea.value).toBe('用户新输入')
+    expect(target.querySelector('.chat-turn.pending')).toBeNull()
   })
 
   it('解析历史消息中的 inline_image part 并从本地媒体缓存加载', async () => {
