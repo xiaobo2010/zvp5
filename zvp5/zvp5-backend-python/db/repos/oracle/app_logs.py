@@ -379,6 +379,7 @@ PROTECTED_LTYPES = (
     # SSH Suggest 拒答的危险请求与由此触发的终端禁令：既是安全处置证据，也是
     # 24 小时三次计数的唯一事实来源，必须比其他运维日志保留得更久。
     "system_ssh_suggest_refused",
+    "system_ssh_credential_refused",
     "system_ssh_blocked",
     # Nginx 公网 IP 封禁/解封/查询审计，与系统级运维同级保护。
     "nginx_ip_ban",

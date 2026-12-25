@@ -18,7 +18,7 @@ import inspect
 import logging
 from typing import Any
 
-from services import ssh_bridge
+from services import ssh_bridge, ssh_danger
 
 from .tool_impl import AgentError
 
@@ -78,6 +78,14 @@ async def run_once(command: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) ->
         raise _bad_argument("timeout must be > 0")
     if limit > MAX_TIMEOUT_SECONDS:
         raise _bad_argument(f"timeout must be <= {MAX_TIMEOUT_SECONDS:g} seconds")
+
+    if ssh_danger.classify_terminal_command(command) is not None:
+        # 兜底（审计由 ops_tools 统一记录）：直接调用者也不能读受保护资源。
+        raise AgentError(
+            "AI_AGENT_CREDENTIAL_BLOCKED",
+            "命令涉及读取受保护资源或凭证，已拒绝执行并记录审计",
+            403,
+        )
 
     target = ssh_bridge.load_target()
     connection = await ssh_bridge.connect()

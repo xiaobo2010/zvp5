@@ -68,6 +68,7 @@ export const zhCN = {
     system_ssh_suggest: 'SSH 指令建议',
     system_ssh_suggest_refused: 'SSH 危险请求拒答',
     system_ssh_blocked: 'SSH 终端禁令',
+    system_ssh_credential_refused: 'SSH 凭证读取拦截',
     system_file: '文件操作',
     system_db_read: '数据库查询',
     system_db_query: '数据库查询',
@@ -181,8 +182,13 @@ export const zhCN = {
       strikes: '24 小时内第 {count} 次',
       blocked: '已禁止 SSH 终端',
       intent: '意图',
-      command: '生成命令',
-      pattern: '命中规则'
+      command: '命令',
+      pattern: '命中规则',
+      source: '来源',
+      stage: '阶段',
+      target: '目标',
+      detail: '说明',
+      sessionId: '会话 ID'
     },
     actions: {
       web_ssh: 'Web SSH',

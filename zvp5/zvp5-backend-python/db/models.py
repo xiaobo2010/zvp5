@@ -1499,6 +1499,7 @@ ai_prompt_audit = Table(
     Column("user_oid", VARCHAR2(32), nullable=True),
     Column("roles_snapshot", VARCHAR2(64), nullable=True),
     Column("purpose", VARCHAR2(24), nullable=True),
+    Column("session_id", VARCHAR2(128), nullable=True),
     Column("prompt_text", CLOB, nullable=True),
     # 合规审计扩字段（V046）：最终回答、本轮工具调用摘要、拒绝/警告标记。
     Column("answer_text", CLOB, nullable=True),
@@ -1755,6 +1756,12 @@ user_quota_overrides = Table(
 # AI_PROMPT_AUDIT 的唯一索引是 (user_oid, created_at)，前导列不匹配按时间做的
 # 全用户保留期清理；补一条单列索引（V036）。
 Index("ix_ai_prompt_audit_created", ai_prompt_audit.c.created_at)
+# V059：按会话聚合/过滤 prompt 审计，同时服务会话统计与按 session_id 翻页。
+Index(
+    "ix_ai_prompt_audit_session_created",
+    ai_prompt_audit.c.session_id,
+    ai_prompt_audit.c.created_at,
+)
 
 
 # ---------------------------------------------------------------------------

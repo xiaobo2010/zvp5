@@ -34,11 +34,12 @@ import {
   aiErrorCodeOf,
   aiErrorCopy,
   getAiPrompt,
+  getAiPromptStats,
   listAiPrompts,
   toEpochSeconds
 } from '@/api/ai'
 import { formatDateTime } from '@/utils/dateTime'
-import type { AiPromptAuditDetail, AiPromptAuditRecord } from '@/../types/ai'
+import type { AiPromptAuditDetail, AiPromptAuditRecord, AiPromptStats } from '@/../types/ai'
 
 const { t } = useI18n()
 
@@ -54,10 +55,13 @@ const page = ref(1)
 const perpage = ref(20)
 const loading = ref(false)
 const loadFailed = ref(false)
+const stats = ref<AiPromptStats | null>(null)
+const statsFailed = ref(false)
 
 const filters = reactive({
   userOid: '',
   purpose: '',
+  sessionId: '',
   keyword: '',
   days: AI_PROMPT_DAYS_DEFAULT,
   /** 自定义时间范围；有值时后端整段忽略 days。 */
@@ -72,6 +76,7 @@ const filterSignature = computed(() =>
   [
     filters.userOid,
     filters.purpose,
+    filters.sessionId,
     filters.keyword,
     hasRange.value ? 0 : filters.days,
     filters.range?.[0]?.getTime() ?? 0,
@@ -81,6 +86,7 @@ const filterSignature = computed(() =>
 
 /** 依次递增的请求序号：慢响应回来时若已有更新的请求，直接丢弃。 */
 let listSeq = 0
+let statsSeq = 0
 let detailSeq = 0
 
 function onUserChange(value: string | string[]) {
@@ -90,9 +96,36 @@ function onUserChange(value: string | string[]) {
 function resetFilters() {
   filters.userOid = ''
   filters.purpose = ''
+  filters.sessionId = ''
   filters.keyword = ''
   filters.days = AI_PROMPT_DAYS_DEFAULT
   filters.range = undefined
+}
+
+/** 会话统计是辅助信息：失败只降级提示，绝不影响下方列表加载。 */
+async function loadStats() {
+  const seq = ++statsSeq
+  try {
+    const result = await getAiPromptStats({
+      userOid: filters.userOid.trim() || undefined,
+      purpose: filters.purpose || undefined,
+      sessionId: filters.sessionId.trim() || undefined,
+      days: hasRange.value ? undefined : filters.days,
+      time_start: hasRange.value ? toEpochSeconds(filters.range?.[0]) : undefined,
+      time_end: hasRange.value ? toEpochSeconds(filters.range?.[1]) : undefined
+    })
+    if (seq !== statsSeq) {
+      return
+    }
+    stats.value = result
+    statsFailed.value = false
+  } catch {
+    if (seq !== statsSeq) {
+      return
+    }
+    stats.value = null
+    statsFailed.value = true
+  }
 }
 
 /** 时间范围不合法是用户手选出来的，单独给一句能指导动作的提示。 */
@@ -114,6 +147,7 @@ async function load() {
       perpage: perpage.value,
       userOid: filters.userOid.trim() || undefined,
       purpose: filters.purpose || undefined,
+      sessionId: filters.sessionId.trim() || undefined,
       keyword: filters.keyword.trim() || undefined,
       // 有自定义范围时 days 整段忽略（后端也是这么处理的，这里不传以免歧义）。
       days: hasRange.value ? undefined : filters.days,
@@ -142,6 +176,11 @@ async function load() {
   }
 }
 
+function refreshAll() {
+  void loadStats()
+  void load()
+}
+
 function onPageChange(nextPage: number, nextSize: number) {
   page.value = nextPage
   perpage.value = nextSize
@@ -150,7 +189,7 @@ function onPageChange(nextPage: number, nextSize: number) {
 
 watch(filterSignature, () => {
   page.value = 1
-  void load()
+  refreshAll()
 })
 
 const emptyDescription = computed(() =>
@@ -173,8 +212,13 @@ const drawerSize = computed(() => (width.value < 768 ? '100%' : '48%'))
 
 const detailText = computed(() => detail.value?.prompt_text ?? '')
 const detailAnswer = computed(() => detail.value?.answer_text ?? '')
-const isRefused = computed(() => detail.value?.refused === 1)
-const isWarned = computed(() => detail.value?.warned === 1)
+
+function isFlagOn(value: number | boolean | null | undefined): boolean {
+  return value === 1 || value === true
+}
+
+const isRefused = computed(() => isFlagOn(detail.value?.refused))
+const isWarned = computed(() => isFlagOn(detail.value?.warned))
 
 interface ToolCallEntry {
   name: string
@@ -273,7 +317,7 @@ async function copyBody() {
 }
 
 onMounted(() => {
-  void load()
+  refreshAll()
 })
 </script>
 
@@ -289,7 +333,7 @@ onMounted(() => {
           <ElButton @click="resetFilters">
             {{ t('ai.prompts.resetFilters') }}
           </ElButton>
-          <ElButton :loading="loading" @click="load">
+          <ElButton :loading="loading" @click="refreshAll">
             <ElIcon class="mr-1"><Refresh /></ElIcon>
             {{ t('ai.common.refresh') }}
           </ElButton>
@@ -297,7 +341,7 @@ onMounted(() => {
       </header>
 
       <div class="yg-card__body">
-        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           <div class="flex flex-col gap-1">
             <span class="yg-text-xs yg-text-tertiary">{{ t('ai.prompts.user') }}</span>
             <ZSelectPerson
@@ -369,8 +413,55 @@ onMounted(() => {
               :placeholder="t('ai.prompts.keywordPlaceholder')"
             />
           </div>
+          <div class="flex flex-col gap-1">
+            <span class="yg-text-xs yg-text-tertiary">{{ t('ai.prompts.sessionId') }}</span>
+            <ElInput
+              v-model="filters.sessionId"
+              clearable
+              :placeholder="t('ai.prompts.sessionIdPlaceholder')"
+            />
+          </div>
         </div>
         <p class="yg-text-xs yg-text-tertiary mt-3">{{ t('ai.prompts.filterHint') }}</p>
+      </div>
+    </section>
+
+    <section class="yg-card">
+      <div class="yg-card__body flex flex-col gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="yg-text-sm">{{ t('ai.prompts.sessionStats') }}</h3>
+          <div
+            v-if="stats && !statsFailed"
+            class="flex flex-wrap items-center gap-3 yg-text-xs yg-text-tertiary"
+          >
+            <span>
+              {{ t('ai.prompts.sessionCount') }}
+              <strong class="tabular-nums">{{ stats.session_count }}</strong>
+            </span>
+            <span>
+              {{ t('ai.prompts.statsTotal') }}
+              <strong class="tabular-nums">{{ stats.total }}</strong>
+            </span>
+          </div>
+        </div>
+        <p v-if="statsFailed" class="yg-text-xs yg-text-tertiary">
+          {{ t('ai.prompts.statsFailed') }}
+        </p>
+        <template v-else-if="stats">
+          <ul v-if="stats.sessions.length" class="ai-prompt-audit__sessions">
+            <li
+              v-for="(item, index) in stats.sessions"
+              :key="`${item.session_id ?? '__none__'}-${index}`"
+              class="ai-prompt-audit__session"
+            >
+              <span class="ai-prompt-audit__mono">{{ item.session_id || t('ai.prompts.noSession') }}</span>
+              <span class="yg-text-xs yg-text-tertiary tabular-nums">× {{ item.prompts }}</span>
+            </li>
+          </ul>
+          <p v-else class="yg-text-xs yg-text-tertiary">
+            {{ t('ai.prompts.sessionsEmpty') }}
+          </p>
+        </template>
       </div>
     </section>
 
@@ -388,6 +479,16 @@ onMounted(() => {
                 <span class="yg-text-sm">{{ row.user_name || '—' }}</span>
                 <span class="yg-text-xs yg-text-tertiary">{{ row.user_oid || '—' }}</span>
               </div>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            :label="t('ai.prompts.columns.sessionId')"
+            min-width="150"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              <span v-if="row.session_id" class="ai-prompt-audit__mono">{{ row.session_id }}</span>
+              <span v-else class="yg-text-tertiary">—</span>
             </template>
           </ElTableColumn>
           <ElTableColumn
@@ -471,6 +572,10 @@ onMounted(() => {
           </span>
           <span class="ai-prompt-audit__meta-label">{{ t('ai.prompts.detail.purpose') }}</span>
           <span class="ai-prompt-audit__meta-value">{{ detail?.purpose || '—' }}</span>
+          <span class="ai-prompt-audit__meta-label">{{ t('ai.prompts.detail.sessionId') }}</span>
+          <span class="ai-prompt-audit__meta-value ai-prompt-audit__mono">
+            {{ detail?.session_id || '—' }}
+          </span>
           <span class="ai-prompt-audit__meta-label">{{ t('ai.prompts.detail.roles') }}</span>
           <span class="ai-prompt-audit__meta-value">{{ detail?.roles_snapshot || '—' }}</span>
           <span class="ai-prompt-audit__meta-label">{{ t('ai.prompts.detail.createdAt') }}</span>
@@ -612,6 +717,24 @@ onMounted(() => {
   gap: var(--yg-space-1);
   padding: var(--yg-space-3);
   border-radius: var(--yg-radius-md);
+  background: var(--yg-bg-surface-sunken);
+}
+
+.ai-prompt-audit__sessions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--yg-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-prompt-audit__session {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--yg-space-1);
+  padding: var(--yg-space-1) var(--yg-space-2);
+  border-radius: var(--yg-radius-sm);
   background: var(--yg-bg-surface-sunken);
 }
 </style>

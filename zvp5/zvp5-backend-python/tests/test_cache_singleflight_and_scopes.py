@@ -7,7 +7,6 @@
 * 不同 key 之间不互相串行；
 * ``bump_epoch`` 把 ``INCR`` + ``EXPIRE`` 放进同一个 ``MULTI/EXEC``（不允许
   先 INCR 再断连，留下没有 TTL 的永久 epoch key），Redis 不可用时仍然静默降级；
-* DB 控制台改行后 ``conversations`` 也必须失效（``conv`` / ``convlatest``）。
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import asyncio
 import pytest
 
 from db import cache
-from routers import system_db_content_router as content_router
 
 EPOCH_KEY = "zvms:epoch:users"
 
@@ -289,35 +287,3 @@ def test_bump_epoch_degrades_when_redis_fails() -> None:
         assert run(cache.epoch("users")) == 0
     finally:
         cache._reset_for_tests()
-
-
-# ---------------------------------------------------------------------------
-# DB 控制台的读缓存失效
-# ---------------------------------------------------------------------------
-
-
-def test_content_console_invalidates_conversations(monkeypatch) -> None:
-    bumped: list[str] = []
-
-    async def fake_bump(scope: str) -> None:
-        bumped.append(scope)
-
-    monkeypatch.setattr(cache, "bump_epoch", fake_bump)
-
-    run(content_router._invalidate_read_caches())
-
-    assert "conversations" in bumped
-    assert "notifications" in bumped
-    assert "changelog" in bumped
-    # 与 db.cache 的键空间对齐，且顺序固定（新增域不得被遗漏）。
-    assert set(bumped) == set(cache.SCOPE_PREFIXES)
-    assert bumped == [
-        "users",
-        "groups",
-        "activities",
-        "conversations",
-        "notifications",
-        "changelog",
-        "roles",
-        "settings",
-    ]

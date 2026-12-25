@@ -388,9 +388,9 @@ class AIPromptAuditRepo(Protocol):
     """Data access for ``AI_PROMPT_AUDIT`` (受控的 prompt 正文留存, V033).
 
     Metadata rows (``list_page``) use ``{"_id": <24 hex>, "user_oid": str |
-    None, "purpose": str | None, "roles_snapshot": str | None, "created_at":
-    datetime, "prompt_chars": int}`` — **no body**. The detail row
-    (``get_by_oid``) adds ``request_id`` and ``prompt_text``.
+    None, "purpose": str | None, "session_id": str | None, "roles_snapshot":
+    str | None, "created_at": datetime, "prompt_chars": int}`` — **no body**.
+    The detail row (``get_by_oid``) adds ``request_id`` and ``prompt_text``.
 
     The split is deliberate: paging through dozens of student conversations
     should not pull every body into memory, and the body is only readable
@@ -414,6 +414,7 @@ class AIPromptAuditRepo(Protocol):
         user_oid: str | None = None,
         roles_snapshot: str | None = None,
         purpose: str | None = None,
+        session_id: str | None = None,
         prompt_text: str | None = None,
     ) -> str:
         """Append one captured prompt and return its new ``_id``.
@@ -428,6 +429,8 @@ class AIPromptAuditRepo(Protocol):
         self,
         *,
         user_oid: str | None = None,
+        purpose: str | None = None,
+        session_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
         page: int = 1,
@@ -444,10 +447,31 @@ class AIPromptAuditRepo(Protocol):
         self,
         *,
         user_oid: str | None = None,
+        purpose: str | None = None,
+        session_id: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
     ) -> int:
         """Total rows matching :meth:`list_page`'s filters (pagination size)."""
+        ...
+
+    async def session_stats(
+        self,
+        *,
+        user_oid: str | None = None,
+        purpose: str | None = None,
+        session_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        time_start: datetime | None = None,
+        time_end: datetime | None = None,
+    ) -> list[Row]:
+        """Aggregate prompt audit rows by ``session_id``.
+
+        Each row is ``{session_id, prompts, users, first_at, last_at}``,
+        ordered by ``prompts DESC, session_id`` with the NULL bucket kept last.
+        Filters mirror :meth:`list_page`.
+        """
         ...
 
     async def get_by_oid(self, oid: str) -> Row | None:

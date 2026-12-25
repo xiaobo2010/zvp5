@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ZAiPromptAudit from './ZAiPromptAudit.vue'
-import { AiRequestError, getAiPrompt, listAiPrompts } from '@/api/ai'
+import { AiRequestError, getAiPrompt, getAiPromptStats, listAiPrompts } from '@/api/ai'
 import type { AiPromptAuditRecord } from '@/../types/ai'
 
 const { elMessageErrorSpy, elMessageSuccessSpy } = vi.hoisted(() => ({
@@ -14,7 +14,8 @@ vi.mock('@/api/ai', async (importOriginal) => {
   return {
     ...actual,
     listAiPrompts: vi.fn(),
-    getAiPrompt: vi.fn()
+    getAiPrompt: vi.fn(),
+    getAiPromptStats: vi.fn()
   }
 })
 
@@ -364,8 +365,30 @@ const recordFixture: AiPromptAuditRecord = {
   user_name: '张三',
   purpose: 'chat',
   roles_snapshot: 'admin,department',
+  session_id: 'sess-001',
   prompt_chars: 1280,
   created_at: '2026-10-24T08:00:00'
+}
+
+const statsFixture = {
+  total: 42,
+  session_count: 2,
+  sessions: [
+    {
+      session_id: 'sess-001',
+      prompts: 5,
+      users: 1,
+      first_at: '2026-10-20T08:00:00',
+      last_at: '2026-10-24T08:00:00'
+    },
+    {
+      session_id: null,
+      prompts: 2,
+      users: 2,
+      first_at: null,
+      last_at: null
+    }
+  ]
 }
 
 const detailFixture = {
@@ -375,6 +398,7 @@ const detailFixture = {
   request_id: 'req-0001',
   purpose: 'chat',
   roles_snapshot: 'admin,department',
+  session_id: 'sess-001',
   prompt_text: '你好，帮我查一下本月活动。',
   answer_text: null,
   tool_calls: null,
@@ -411,14 +435,16 @@ function buttonByText(wrapper: VueWrapper, text: string) {
 beforeEach(() => {
   vi.mocked(listAiPrompts).mockReset()
   vi.mocked(getAiPrompt).mockReset()
+  vi.mocked(getAiPromptStats).mockReset()
   elMessageErrorSpy.mockReset()
   elMessageSuccessSpy.mockReset()
   vi.mocked(listAiPrompts).mockResolvedValue({ rows: [recordFixture], total: 42 })
   vi.mocked(getAiPrompt).mockResolvedValue(detailFixture)
+  vi.mocked(getAiPromptStats).mockResolvedValue(statsFixture)
 })
 
 describe('Prompt 审阅页', () => {
-  it('列表渲染元数据列：时间、用户、角色快照、场景与字符数', async () => {
+  it('列表渲染元数据列：时间、用户、会话 ID、角色快照、场景与字符数', async () => {
     const wrapper = mountPage()
     await flushPromises()
 
@@ -426,9 +452,25 @@ describe('Prompt 审阅页', () => {
     expect(table.text()).toContain('2026-10-24 08:00')
     expect(table.text()).toContain('张三')
     expect(table.text()).toContain('uid-1')
+    expect(table.text()).toContain('sess-001')
     expect(table.text()).toContain('admin,department')
     expect(table.text()).toContain('chat')
     expect(table.text()).toContain('1280')
+
+    wrapper.unmount()
+  })
+
+  it('列表会话 ID 为空时显示 —', async () => {
+    vi.mocked(listAiPrompts).mockResolvedValue({
+      rows: [{ ...recordFixture, session_id: null }],
+      total: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const cells = wrapper.findAll('.el-table-stub__row td')
+    const sessionCell = cells.find((cell) => cell.text() === '—')
+    expect(sessionCell).toBeTruthy()
 
     wrapper.unmount()
   })
@@ -498,6 +540,103 @@ describe('Prompt 审阅页', () => {
     await flushPromises()
 
     expect(lastQuery()).toMatchObject({ keyword: '本月活动' })
+
+    wrapper.unmount()
+  })
+
+  it('会话 ID 筛选去空白后传给列表与统计，并回到第一页', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.find('.z-pagination-stub__next').trigger('click')
+    await flushPromises()
+    expect(lastQuery()).toMatchObject({ page: 2 })
+
+    const sessionInput = wrapper
+      .findAll('.el-input-stub')
+      .find((item) => item.attributes('placeholder') === 'ai.prompts.sessionIdPlaceholder')!
+    await sessionInput.setValue('  sess-9  ')
+    await flushPromises()
+
+    expect(lastQuery()).toMatchObject({ page: 1, sessionId: 'sess-9' })
+    const statsCalls = vi.mocked(getAiPromptStats).mock.calls
+    expect(statsCalls[statsCalls.length - 1]![0]).toMatchObject({ sessionId: 'sess-9' })
+
+    wrapper.unmount()
+  })
+
+  it('统计展示会话数、记录数与 top 会话，空桶显示未采集', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const statsSection = wrapper.find('.ai-prompt-audit__sessions').element.parentElement!
+    expect(statsSection.textContent).toContain('ai.prompts.sessionCount')
+    expect(statsSection.textContent).toContain('ai.prompts.statsTotal')
+    expect(statsSection.textContent).toContain('42')
+    expect(statsSection.textContent).toContain('sess-001')
+    expect(statsSection.textContent).toContain('× 5')
+    expect(statsSection.textContent).toContain('ai.prompts.noSession')
+    expect(statsSection.textContent).toContain('× 2')
+
+    wrapper.unmount()
+  })
+
+  it('统计加载失败只降级提示，不阻断列表', async () => {
+    vi.mocked(getAiPromptStats).mockRejectedValueOnce(new Error('stats down'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('.el-table-stub').text()).toContain('张三')
+    expect(wrapper.text()).toContain('ai.prompts.statsFailed')
+    expect(elMessageErrorSpy).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('统计失败时清空旧数字，避免展示过期统计', async () => {
+    vi.mocked(getAiPromptStats)
+      .mockResolvedValueOnce(statsFixture)
+      .mockRejectedValueOnce(new Error('stats down'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('.ai-prompt-audit__sessions').exists()).toBe(true)
+    expect(wrapper.text()).toContain('ai.prompts.sessionCount')
+
+    await purposeSelect(wrapper).setValue('ocr')
+    await flushPromises()
+
+    expect(wrapper.find('.ai-prompt-audit__sessions').exists()).toBe(false)
+    expect(wrapper.text()).toContain('ai.prompts.statsFailed')
+    expect(wrapper.text()).not.toContain('ai.prompts.sessionCount')
+
+    wrapper.unmount()
+  })
+
+  it('翻页只刷新列表，不重复拉取会话统计', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(getAiPromptStats).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('.z-pagination-stub__next').trigger('click')
+    await flushPromises()
+
+    expect(lastQuery()).toMatchObject({ page: 2 })
+    expect(getAiPromptStats).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('显式刷新同时重拉列表与统计', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByText(wrapper, 'ai.common.refresh').trigger('click')
+    await flushPromises()
+
+    expect(vi.mocked(listAiPrompts).mock.calls.length).toBe(2)
+    expect(getAiPromptStats).toHaveBeenCalledTimes(2)
 
     wrapper.unmount()
   })
@@ -591,6 +730,8 @@ describe('Prompt 审阅页', () => {
     expect(drawer.text()).toContain('ai.prompts.accessNotice')
     expect(drawer.text()).toContain('你好，帮我查一下本月活动。')
     expect(drawer.text()).toContain('req-0001')
+    expect(drawer.text()).toContain('ai.prompts.detail.sessionId')
+    expect(drawer.text()).toContain('sess-001')
 
     wrapper.unmount()
   })
@@ -638,6 +779,25 @@ describe('Prompt 审阅页', () => {
     expect(drawer.text()).toContain('success')
     expect(drawer.find('[data-flag="refused"]').text()).toBe('ai.prompts.refused')
     expect(drawer.find('[data-flag="warned"]').text()).toBe('ai.prompts.warned')
+
+    wrapper.unmount()
+  })
+
+  it('refused / warned 返回 JSON boolean true 时同样显示标记', async () => {
+    vi.mocked(getAiPrompt).mockResolvedValue({
+      ...detailFixture,
+      refused: true,
+      warned: true
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.find('.el-table-stub__row').trigger('click')
+    await flushPromises()
+
+    const drawer = wrapper.find('.el-drawer-stub')
+    expect(drawer.find('[data-flag="refused"]').exists()).toBe(true)
+    expect(drawer.find('[data-flag="warned"]').exists()).toBe(true)
 
     wrapper.unmount()
   })

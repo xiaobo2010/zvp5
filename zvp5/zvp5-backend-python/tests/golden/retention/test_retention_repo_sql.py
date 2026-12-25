@@ -61,6 +61,7 @@ PROTECTED_TYPES = (
     "system_ssh_command",
     "system_ssh_suggest",
     "system_ssh_suggest_refused",
+    "system_ssh_credential_refused",
     "system_ssh_blocked",
     # Agent Nginx IP 封禁审计与系统级运维同级保护（与 app_logs.PROTECTED_LTYPES 同步）
     "nginx_ip_ban",
@@ -168,7 +169,7 @@ def test_app_logs_protected_types_are_excluded_by_not_in() -> None:
     # High-volume login failures are warning-level, but remain subject to
     # retention so they cannot accumulate indefinitely.
     assert exceptions == [("=", "login_fail")], exceptions
-    assert len(PROTECTED_TYPES) == 20
+    assert len(PROTECTED_TYPES) == 21
 
 
 def test_app_logs_warning_level_is_protected() -> None:

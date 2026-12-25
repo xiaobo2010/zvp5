@@ -464,6 +464,8 @@ export interface AiPromptRecord {
   userOid: string | null
   userName: string
   purpose: string
+  /** Gateway conversation/session identifier; null when not captured. */
+  sessionId: string | null
   /** Comma-separated role identifiers captured when the prompt was retained. */
   rolesSnapshot: string
   /** Body length in the database; the list never carries the body itself. */
@@ -482,6 +484,7 @@ export interface AiPromptDetail {
   userOid: string | null
   userName: string
   purpose: string
+  sessionId: string | null
   rolesSnapshot: string
   promptText: string
   answerText: string
@@ -492,6 +495,42 @@ export interface AiPromptDetail {
   createdAt: string
 }
 
+export interface AiPromptSessionStat {
+  sessionId: string | null
+  prompts: number
+  users: number
+  firstAt: string
+  lastAt: string
+}
+
+export interface AiPromptStats {
+  total: number
+  sessionCount: number
+  sessions: AiPromptSessionStat[]
+}
+
+export type AiPromptTimeInput = number | string | Date
+
+export interface AiPromptStatsQuery {
+  days?: number
+  timeStart?: AiPromptTimeInput
+  timeEnd?: AiPromptTimeInput
+  userOid?: string
+  purpose?: string
+  sessionId?: string
+  limit?: number
+}
+
+/** 时间边界折成 epoch 秒；无法解析时返回 undefined（该过滤项不生效）。 */
+function toEpochSeconds(value?: AiPromptTimeInput | null): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? Math.floor(value) : undefined
+  }
+  const parsed = new Date(value).getTime()
+  return Number.isNaN(parsed) ? undefined : Math.floor(parsed / 1000)
+}
+
 function normalizePromptRecord(value: unknown): AiPromptRecord {
   const row = asRecord(value)
   return {
@@ -499,9 +538,21 @@ function normalizePromptRecord(value: unknown): AiPromptRecord {
     userOid: nullableText(row.user_oid),
     userName: textOf(row.user_name, '未知用户'),
     purpose: textOf(row.purpose),
+    sessionId: nullableText(row.session_id),
     rolesSnapshot: textOf(row.roles_snapshot),
     promptChars: numberOf(row.prompt_chars),
     createdAt: textOf(row.created_at)
+  }
+}
+
+function normalizePromptSessionStat(value: unknown): AiPromptSessionStat {
+  const row = asRecord(value)
+  return {
+    sessionId: nullableText(row.session_id),
+    prompts: numberOf(row.prompts),
+    users: numberOf(row.users),
+    firstAt: textOf(row.first_at),
+    lastAt: textOf(row.last_at)
   }
 }
 
@@ -532,6 +583,7 @@ function normalizePromptDetail(value: unknown): AiPromptDetail {
     userOid: nullableText(row.user_oid),
     userName: textOf(row.user_name, '未知用户'),
     purpose: textOf(row.purpose),
+    sessionId: nullableText(row.session_id),
     rolesSnapshot: textOf(row.roles_snapshot),
     promptText: textOf(row.prompt_text),
     answerText: textOf(row.answer_text),
@@ -552,7 +604,8 @@ export async function fetchAiPrompts(
   page = 1,
   perpage = AI_PROMPT_PAGE_SIZE,
   days = AI_PROMPT_DAYS_DEFAULT,
-  userOid = ''
+  userOid = '',
+  sessionId = ''
 ): Promise<AiPromptsPage> {
   const safePage = Number.isFinite(page) && page > 0 ? Math.trunc(page) : 1
   const safeSize = Number.isFinite(perpage)
@@ -563,7 +616,8 @@ export async function fetchAiPrompts(
       page: safePage,
       perpage: safeSize,
       days: clampPromptDays(days),
-      user_oid: userOid.trim() || undefined
+      user_oid: userOid.trim() || undefined,
+      session_id: sessionId.trim() || undefined
     })}`
   )
   const rows = rowsOf(result.data, 'items', 'prompts', 'rows')
@@ -571,6 +625,40 @@ export async function fetchAiPrompts(
     .filter((item) => item.oid.length > 0)
   const total = result.size > 0 ? result.size : rows.length
   return { rows, total }
+}
+
+/** Session-level aggregation over the same prompt window and filters. */
+export async function fetchAiPromptStats(
+  query: AiPromptStatsQuery = {}
+): Promise<AiPromptStats> {
+  const rawLimit = query.limit ?? 20
+  const safeLimit = Number.isFinite(rawLimit)
+    ? Math.min(100, Math.max(1, Math.trunc(rawLimit)))
+    : 20
+  const timeStart = toEpochSeconds(query.timeStart)
+  const timeEnd = toEpochSeconds(query.timeEnd)
+  const params: Record<string, string | number> = { limit: safeLimit }
+  // 显式给了任一时间边界时，后端整段忽略 days，这里不传以免出现互斥条件。
+  if (timeStart === undefined && timeEnd === undefined) {
+    params.days = clampPromptDays(query.days ?? AI_PROMPT_DAYS_DEFAULT)
+  }
+  if (timeStart !== undefined) params.time_start = timeStart
+  if (timeEnd !== undefined) params.time_end = timeEnd
+  const userOid = query.userOid?.trim()
+  if (userOid) params.user_oid = userOid
+  const purpose = query.purpose?.trim()
+  if (purpose) params.purpose = purpose
+  const sessionId = query.sessionId?.trim()
+  if (sessionId) params.session_id = sessionId
+  const data = await apiRequest<unknown>(
+    `/ai/prompts/stats${buildQuery(params)}`
+  )
+  const row = asRecord(data)
+  return {
+    total: numberOf(row.total),
+    sessionCount: numberOf(row.session_count),
+    sessions: asArray(row.sessions).map(normalizePromptSessionStat)
+  }
 }
 
 /** Read one retained prompt body. The backend writes an access-audit row. */

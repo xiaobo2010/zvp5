@@ -1,24 +1,17 @@
-"""运维工具（契约 ``docs/AI_AGENT_OPS_DESIGN.md`` §4）：7 读 + 10 写。
+"""运维工具（契约 ``docs/AI_AGENT_OPS_DESIGN.md`` §4）：5 读 + 8 写。
 
 三条不变量，实现里都能找到对应的一行：
 
-1. **能力由封闭注册表决定**。文件名/表的合法性与上限一律取
-   ``services/file_ops.py`` / ``services/db_content.py`` 的既有常量（不另立一套），
-   工具层只做「形状翻译 + 参数收敛」。
-2. **写操作只出提案**。每个写工具都带 ``prepare``（人读摘要 + 结构化预览）与
-   ``dual_auth_action="agent_write"``（确认时必须另一位管理员的 6 位动态码），
-   ``impl`` 只会在用户确认之后被调用。**通用 DML 不得触碰账号/义工数据**：
-   ``db_insert`` / ``db_update`` / ``db_delete`` / ``db_ddl`` 的目标表落在
-   ``policy.GENERIC_WRITE_BLOCKED_TABLES`` 时，``prepare`` 与 ``impl`` 都直接
-   403（见 :func:`_ensure_generic_table_write`）——这些表的管理动作由
-   ``services.agent.tools_domain`` 的专用工具承担，创建人/审核人/角色等字段由
-   服务端从当前登录用户派生。
-3. **权限现查**。``permission=_admin_only`` 只是快速否决；真正的校验是
-   ``guard=ops_auth.ensure_system_admin``（每次查库、封禁与权限重算）。
+1. **能力由封闭注册表决定**。文件名与上限取 ``services/file_ops.py`` 的既有
+   常量（不另立一套），工具层只做「形状翻译 + 参数收敛」。
+2. **写操作直接执行**。写工具注册时统一 ``direct=True``，不再建提案、不需要
+   双人动态码；服务端仍现查账号有效且未封禁。通用数据库读写工具已移除，
+   数据库管理动作只保留平台侧专门的诊断/维护端点与只读观测工具。
+3. **权限现查**。``permission=_admin_only`` 只是快速入口；真正的校验是
+   ``guard=ops_auth.ensure_active_operator``（每次查库确认账号有效与封禁状态）。
 
 同步服务放在 ``asyncio.to_thread`` 里跑：``file_ops`` 是纯同步 IO，直接调用会卡住
-整个事件循环（一次 ``list_dir`` 在十万条目录上就是几百毫秒）。``db_content`` 本身
-是异步的，用 ``session_scope()`` 给每次调用一个独立会话。
+整个事件循环（一次 ``list_dir`` 在十万条目录上就是几百毫秒）。
 """
 
 from __future__ import annotations
@@ -33,11 +26,10 @@ import pathlib
 import re
 from typing import Any, Awaitable, Callable
 
-from db.oracle.session import session_scope
-from services import db_content, file_ops, ssh_bridge
-from util.dual_auth import audit_system_op
+from services import credential_guard, db_content, file_ops, ssh_bridge, ssh_danger
+from util.dual_auth import audit_system_op, resolve_names
 
-from . import host_exec, ops_auth, policy, ssh_exec, tool_impl
+from . import host_exec, ops_auth, ssh_exec, tool_impl
 from .proposal import ProposalDraft
 from .tool_impl import AgentError
 from .tools import READ, WRITE, ToolDef, _register
@@ -59,11 +51,6 @@ FS_GREP_MAX_RESULTS = 200
 FS_GREP_DEFAULT_RESULTS = 80
 FS_GREP_MAX_FILE_BYTES = 1024 * 1024
 FS_GLOB_MAX_RESULTS = 500
-DB_SCHEMA_MAX_TABLES = 1000
-DB_ROWS_MAX_ROWS = 200
-DB_ROWS_MAX_REQUEST = 500
-DB_QUERY_MAX_ROWS = 500
-DB_QUERY_MAX_REQUEST = 1000
 DIFF_MAX_CHARS = 40000
 NEW_FILE_PREVIEW_CHARS = 4000
 SUMMARY_MAX_CHARS = 200
@@ -89,6 +76,10 @@ _CLI_SECRET_RE = re.compile(
 )
 # ``mysql -p s3cret`` 这种短选项：``-p`` 本身不含关键词，只能单独认。
 _SHORT_OPTION_SECRET_RE = re.compile(r"(?i)(^|\s)(-p)(\s*=\s*|\s+)(\S+)")
+_TIGHT_SHORT_OPTION_SECRET_RE = re.compile(r"(?i)(^|\s)(-p)(?=\S)(\S+)")
+_AUTH_HEADER_SECRET_RE = re.compile(
+    r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic))\s+\S+"
+)
 # 环境变量形态：``TOKEN=xyz`` / ``MYSQL_PWD=...``（SSH 命令里最常见的一种泄露）。
 _ENV_SECRET_RE = re.compile(
     r"(?i)\b([a-z0-9_]*(?:password|passwd|secret|token|key)[a-z0-9_]*)(\s*=\s*)(\S+)"
@@ -97,11 +88,21 @@ _ENV_SECRET_RE = re.compile(
 
 def _mask_secrets(text: str) -> str:
     """抹掉命令行/环境变量形态的敏感值（键值对与长字符串另由调用方处理）。"""
+    masked = _AUTH_HEADER_SECRET_RE.sub(
+        lambda match: f"{match.group(1)} {REDACT_PLACEHOLDER}",
+        text,
+    )
     masked = _SHORT_OPTION_SECRET_RE.sub(
         lambda match: (
             f"{match.group(1)}{match.group(2)}{match.group(3)}{REDACT_PLACEHOLDER}"
         ),
-        text,
+        masked,
+    )
+    masked = _TIGHT_SHORT_OPTION_SECRET_RE.sub(
+        lambda match: (
+            f"{match.group(1)}{match.group(2)}{REDACT_PLACEHOLDER}"
+        ),
+        masked,
     )
     masked = _CLI_SECRET_RE.sub(
         lambda match: f"{match.group(1)}{match.group(2)}{REDACT_PLACEHOLDER}",
@@ -255,14 +256,6 @@ def _as_bool(value: Any) -> bool:
     return False
 
 
-def _require_object(name: str, value: Any) -> dict:
-    if not isinstance(value, dict):
-        raise AgentError("AI_AGENT_BAD_ARGUMENT", f"{name} must be a json object", 400)
-    if not value:
-        raise AgentError("AI_AGENT_BAD_ARGUMENT", f"{name} must not be empty", 400)
-    return value
-
-
 # --------------------------------------------------------------------------- #
 # 提案草稿
 # --------------------------------------------------------------------------- #
@@ -284,53 +277,6 @@ def _admin_only(user: dict) -> bool:
     账号存在且未封禁）；保留函数名是因为其余工具模块仍在 import 它。
     """
     return isinstance(user, dict)
-
-
-# --------------------------------------------------------------------------- #
-# 通用数据库写的表级边界（账号 / 义工数据不从这里进）
-# --------------------------------------------------------------------------- #
-
-
-def _ensure_generic_table_write(table: object, user: dict) -> None:
-    """通用行 CRUD 的目标表校验：命中 ``GENERIC_WRITE_BLOCKED_TABLES`` → 403。
-
-    **prepare 与 impl 各调一次**，缺一不可：
-
-    * 只在 ``prepare`` 拦，本次修改前已存在的 pending 提案（或重放）仍会在确认
-      时执行 ``impl`` —— 旧提案正是最危险的那批；
-    * 只在 ``impl`` 拦，用户会为一条注定失败的提案输一次动态码，模型也只能从
-      执行失败里学到边界。
-
-    表名归一化交给 ``policy``（与 ``dual_auth`` 判定同一口径），这里不做第二套。
-    """
-    # 管理员 = 万能运维口径（2026-12 产品决定）：通用 DML 不再做表级白名单，
-    # 账号/业务表的修改由管理员自己承担，仍然过提案 + 另一位管理员动态码 + 现查库
-    # guard。学生会仍然走下面的表级拒绝（它们连这些工具都看不到）。
-    if _admin_only(user):
-        return
-    reason = policy.generic_write_blocked_reason(table)
-    if reason is not None:
-        raise AgentError(policy.GENERIC_WRITE_BLOCKED_CODE, reason, 403)
-
-
-def _ensure_generic_ddl_allowed(sql: str, user: dict) -> None:
-    """``db_ddl`` 的语句校验：任何被保护表出现在语句里就拒绝。
-
-    ``db_ddl`` 是一条任意 SQL，目标表可能藏在 ``WHERE ... IN (SELECT ...)`` 里，
-    所以按**整句**扫描而不是只看第一个动词后的表名。先用 ``db_content`` 的
-    去注释/去字符串字面量把 ``WHERE name = 'USERS'`` 这类误报排除，再做词边界
-    匹配（与 ``db_content.validate_ddl_sql`` 的保护表实现同一形态）。
-    """
-    if _admin_only(user):
-        return
-    scannable = db_content.strip_string_literals(db_content.strip_comments(sql)).upper()
-    for name in policy.GENERIC_WRITE_BLOCKED_TABLES:
-        if re.search(rf"\b{name}\b", scannable):
-            raise AgentError(
-                policy.GENERIC_WRITE_BLOCKED_CODE,
-                policy.generic_write_blocked_reason(name) or f"表 {name} 禁止写入",
-                403,
-            )
 
 
 # --------------------------------------------------------------------------- #
@@ -629,79 +575,6 @@ def _preview_text(path: str) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# 读工具：数据库
-# --------------------------------------------------------------------------- #
-
-
-@_translates_service_errors
-async def _impl_db_schema(
-    user: dict, pattern: str = "", limit: int = DB_SCHEMA_MAX_TABLES, offset: int = 0
-) -> dict:
-    async with session_scope() as session:
-        data = await db_content.list_schema(session)
-    tables = list(data.get("tables") or [])
-    needle = str(pattern or "").strip().lower()
-    if needle:
-        tables = [
-            table for table in tables if needle in str(table.get("name") or "").lower()
-        ]
-    safe_limit = max(1, min(int(limit), DB_SCHEMA_MAX_TABLES))
-    safe_offset = max(0, int(offset))
-    page = tables[safe_offset : safe_offset + safe_limit]
-    return _cap(
-        {
-            "kind": "schema",
-            "total": data.get("total", len(tables)),
-            "matched": len(tables),
-            "filters": {"pattern": needle or None, "limit": safe_limit, "offset": safe_offset},
-            "tables": page,
-            "truncated": safe_offset + len(page) < len(tables),
-        }
-    )
-
-
-@_translates_service_errors
-async def _impl_db_columns(user: dict, table: str) -> dict:
-    async with session_scope() as session:
-        data = await db_content.get_columns(session, table)
-    return _cap({"kind": "columns", **data})
-
-
-@_translates_service_errors
-async def _impl_db_rows(
-    user: dict,
-    table: str,
-    limit: int = DB_ROWS_MAX_ROWS,
-    offset: int = 0,
-    order_by: str | None = None,
-    desc: bool = False,
-) -> dict:
-    # 契约 §4.1 的「结果上限 50 行」落在请求上：``has_more`` 才对得上真实页。
-    limit = max(1, min(int(limit), DB_ROWS_MAX_ROWS))
-    column = (order_by or "").strip() or None
-    async with session_scope() as session:
-        data = await db_content.read_rows(
-            session,
-            table,
-            offset=max(0, int(offset)),
-            limit=limit,
-            order_by=column,
-            desc=_as_bool(desc),
-        )
-    return _cap({"kind": "rows", **data})
-
-
-@_translates_service_errors
-async def _impl_db_query(user: dict, sql: str, limit: int = DB_QUERY_MAX_ROWS) -> dict:
-    # 先做只读校验：不合格的 SQL 不应浪费时间建会话（也避免半途事务）。
-    db_content.validate_readonly_sql(sql)
-    limit = max(1, min(int(limit), DB_QUERY_MAX_ROWS))
-    async with session_scope() as session:
-        data = await db_content.run_query(session, sql, limit=limit)
-    return _cap({"kind": "query", **data})
-
-
-# --------------------------------------------------------------------------- #
 # 写工具：文件（prepare 只读、只算预览；impl 只在确认后执行）
 # --------------------------------------------------------------------------- #
 
@@ -862,128 +735,6 @@ async def _impl_fs_chmod(user: dict, path: str, mode: int) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# 写工具：数据库
-# --------------------------------------------------------------------------- #
-
-
-@_translates_service_errors
-async def _prepare_db_insert(user: dict, table: str, values: dict) -> Any:
-    _ensure_generic_table_write(table, user)
-    payload = _require_object("values", values)
-    columns = sorted(str(key) for key in payload)
-    return _draft(
-        f"向 {table} 插入 1 行（{', '.join(columns)}）",
-        {
-            "kind": "row_insert",
-            "table": table,
-            "columns": columns,
-            "values": payload,
-        },
-    )
-
-
-@_translates_service_errors
-async def _impl_db_insert(user: dict, table: str, values: dict) -> dict:
-    _ensure_generic_table_write(table, user)
-    payload = _require_object("values", values)
-    async with session_scope() as session:
-        data = await db_content.insert_row(
-            session, table, payload, allow_protected=_admin_only(user)
-        )
-    return _cap({"kind": "row_insert", "table": table, **data})
-
-
-@_translates_service_errors
-async def _prepare_db_update(
-    user: dict, table: str, key: dict, values: dict
-) -> Any:
-    _ensure_generic_table_write(table, user)
-    key_payload = _require_object("key", key)
-    value_payload = _require_object("values", values)
-    return _draft(
-        f"更新 {table} 1 行（{', '.join(sorted(str(item) for item in key_payload))}）",
-        {
-            "kind": "row_update",
-            "table": table,
-            "key": key_payload,
-            "values": value_payload,
-        },
-    )
-
-
-@_translates_service_errors
-async def _impl_db_update(
-    user: dict, table: str, key: dict, values: dict
-) -> dict:
-    _ensure_generic_table_write(table, user)
-    key_payload = _require_object("key", key)
-    value_payload = _require_object("values", values)
-    async with session_scope() as session:
-        data = await db_content.update_row(
-            session,
-            table,
-            key_payload,
-            value_payload,
-            allow_protected=_admin_only(user),
-        )
-    return _cap({"kind": "row_update", "table": table, **data})
-
-
-@_translates_service_errors
-async def _prepare_db_delete(user: dict, table: str, key: dict) -> Any:
-    _ensure_generic_table_write(table, user)
-    key_payload = _require_object("key", key)
-    return _draft(
-        f"从 {table} 删除 1 行（{', '.join(sorted(str(item) for item in key_payload))}）",
-        {"kind": "row_delete", "table": table, "key": key_payload},
-    )
-
-
-@_translates_service_errors
-async def _impl_db_delete(user: dict, table: str, key: dict) -> dict:
-    _ensure_generic_table_write(table, user)
-    key_payload = _require_object("key", key)
-    async with session_scope() as session:
-        data = await db_content.delete_row(
-            session, table, key_payload, allow_protected=_admin_only(user)
-        )
-    return _cap({"kind": "row_delete", "table": table, **data})
-
-
-@_translates_service_errors
-async def _prepare_db_ddl(user: dict, sql: str, confirm: str | None = None) -> Any:
-    # 表级边界先跑：账号/义工表连提案都不该建（旧提案确认时 impl 还会再拦一次）。
-    _ensure_generic_ddl_allowed(sql, user)
-    # 静态校验随后：非法 SQL 连提案都不应创建（否则用户要为一条注定失败的语句输入验证码）。
-    plan = db_content.validate_ddl_sql(
-        sql, confirm, allow_protected=_admin_only(user)
-    )
-    suffix = "（破坏性语句）" if plan["destructive"] else ""
-    return _draft(
-        f"{plan['summary']}{suffix}",
-        {
-            "kind": "sql",
-            "sql": plan["sql"],
-            "summary": plan["summary"],
-            "verb": plan["verb"],
-            "target": plan["target"],
-            "destructive": plan["destructive"],
-        },
-    )
-
-
-@_translates_service_errors
-async def _impl_db_ddl(user: dict, sql: str, confirm: str | None = None) -> dict:
-    # 旧 pending 提案/重放不会重跑 prepare：执行前必须再判一次表级边界。
-    _ensure_generic_ddl_allowed(sql, user)
-    async with session_scope() as session:
-        data = await db_content.run_ddl(
-            session, sql, confirm, allow_protected=_admin_only(user)
-        )
-    return _cap({"kind": "sql", **data})
-
-
-# --------------------------------------------------------------------------- #
 # 写工具：SSH
 # --------------------------------------------------------------------------- #
 
@@ -1038,9 +789,88 @@ def _fit_command(result: dict) -> dict:
     return payload
 
 
+AGENT_CREDENTIAL_BLOCKED_CODE = "AI_AGENT_CREDENTIAL_BLOCKED"
+AGENT_CREDENTIAL_BLOCKED_MESSAGE = "命令涉及读取受保护资源或凭证，已拒绝执行并记录审计"
+AGENT_OUTPUT_BLOCKED_PLACEHOLDER = "[已拦截] 检测到受保护内容，回显已阻止并记录审计"
+
+
+async def _operator_name(user: dict) -> str:
+    name = str(user.get("name") or "")
+    if name:
+        return name
+    oid = str(user.get("id") or user.get("_id") or "")
+    if not oid:
+        return ""
+    try:
+        return str((await resolve_names([oid])).get(oid) or "")
+    except Exception:  # noqa: BLE001 - 取名失败不改变拦截结论
+        return ""
+
+
+async def _record_agent_credential_refusal(
+    user: dict,
+    *,
+    source: str,
+    stage: str,
+    pattern: str,
+    command: str,
+) -> None:
+    oid = str(user.get("id") or user.get("_id") or "")
+    name = await _operator_name(user)
+    await credential_guard.record_credential_refusal(
+        oid,
+        name,
+        source=source,
+        stage=stage,
+        pattern=pattern,
+        command_head=credential_guard.command_head(command),
+    )
+
+
+async def _guard_agent_command(user: dict, command: str, source: str) -> None:
+    match = ssh_danger.classify_terminal_command(command)
+    if match is None:
+        return
+    await _record_agent_credential_refusal(
+        user,
+        source=source,
+        stage="input",
+        pattern=match.pattern,
+        command=command,
+    )
+    raise AgentError(
+        AGENT_CREDENTIAL_BLOCKED_CODE, AGENT_CREDENTIAL_BLOCKED_MESSAGE, 403
+    )
+
+
+async def _guard_agent_output(
+    user: dict, command: str, result: dict, source: str
+) -> dict:
+    stdout = str(result.get("stdout") or "")
+    stderr = str(result.get("stderr") or "")
+    hit = ssh_danger.scan_credential_output(stdout) or ssh_danger.scan_credential_output(
+        stderr
+    )
+    if hit is None:
+        return result
+    await _record_agent_credential_refusal(
+        user,
+        source=source,
+        stage="output",
+        pattern=hit,
+        command=command,
+    )
+    masked = dict(result)
+    masked["stdout"] = AGENT_OUTPUT_BLOCKED_PLACEHOLDER
+    masked["stderr"] = AGENT_OUTPUT_BLOCKED_PLACEHOLDER
+    return masked
+
+
 @_translates_service_errors
 async def _impl_ssh_exec(user: dict, command: str, timeout: int = 30) -> dict:
+    await _guard_agent_command(user, command, "agent_ssh_exec")
     result = await ssh_exec.run_once(command, timeout=float(timeout))
+    result = await _guard_agent_output(user, command, result, "agent_ssh_exec")
     await _audit_ssh(user, command, result)
     return _cap(_fit_command(result))
 
@@ -1065,13 +895,15 @@ async def _prepare_host_exec(user: dict, command: str, timeout: int = 60) -> Any
 
 @_translates_service_errors
 async def _impl_host_exec(user: dict, command: str, timeout: int = 60) -> dict:
+    await _guard_agent_command(user, command, "agent_host_exec")
     result = await host_exec.run_once(command, timeout=float(timeout))
+    result = await _guard_agent_output(user, command, result, "agent_host_exec")
     await _audit_ssh(user, command, result, action="agent_host_exec")
     return _cap(_fit_command({**result, "target": "local"}))
 
 
 # --------------------------------------------------------------------------- #
-# 注册（17 个：7 读 + 10 写）
+# 注册（13 个：5 读 + 8 写）
 # --------------------------------------------------------------------------- #
 
 
@@ -1087,7 +919,6 @@ def _params(properties: dict, required: tuple[str, ...]) -> dict:
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
 _BOOL = {"type": "boolean"}
-_OBJ = {"type": "object"}
 
 _PATH = {**_STR, "description": "绝对路径"}
 
@@ -1212,91 +1043,6 @@ _register(
         ),
         permission=_admin_only,
         impl=_impl_fs_glob,
-        guard=ops_auth.ensure_system_admin,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_schema",
-        description="列出当前 schema 的表与视图（名称、类型、行数估计），可按表名关键词过滤并分页。只读。",
-        kind=READ,
-        params=_params(
-            {
-                "pattern": {**_STR, "description": "可选：表名关键词（大小写不敏感）"},
-                "limit": {
-                    **_INT,
-                    "minimum": 1,
-                    "maximum": DB_SCHEMA_MAX_TABLES,
-                    "description": f"最多返回多少张表（1-{DB_SCHEMA_MAX_TABLES}）",
-                },
-                "offset": {**_INT, "minimum": 0, "description": "跳过多少张表（默认 0）"},
-            },
-            (),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_schema,
-        guard=ops_auth.ensure_system_admin,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_columns",
-        description="读取某表的列定义与主键。只读。",
-        kind=READ,
-        params=_params({"table": {**_STR, "description": "表名"}}, ("table",)),
-        permission=_admin_only,
-        impl=_impl_db_columns,
-        guard=ops_auth.ensure_system_admin,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_rows",
-        description=f"分页读取整表数据（默认 100 行，最多 {DB_ROWS_MAX_ROWS} 行/页；可用 offset 翻页）。只读。",
-        kind=READ,
-        params=_params(
-            {
-                "table": {**_STR, "description": "表名"},
-                "limit": {
-                    **_INT,
-                    "minimum": 1,
-                    "maximum": DB_ROWS_MAX_REQUEST,
-                    "description": f"每页行数（1-{DB_ROWS_MAX_REQUEST}，实际按 {DB_ROWS_MAX_ROWS} 封顶）",
-                },
-                "offset": {**_INT, "minimum": 0, "description": "跳过多少行（默认 0）"},
-                "order_by": {**_STR, "description": "排序列（缺省按主键）"},
-                "desc": {**_BOOL, "description": "是否倒序（默认 false）"},
-            },
-            ("table",),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_rows,
-        guard=ops_auth.ensure_system_admin,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_query",
-        description=f"执行只读 SQL（仅 SELECT/WITH，最多 {DB_QUERY_MAX_ROWS} 行、30 秒超时）。只读。",
-        kind=READ,
-        params=_params(
-            {
-                "sql": {**_STR, "description": "单条只读 SQL"},
-                "limit": {
-                    **_INT,
-                    "minimum": 1,
-                    "maximum": DB_QUERY_MAX_REQUEST,
-                    "description": f"最多返回多少行（1-{DB_QUERY_MAX_REQUEST}，实际按 {DB_QUERY_MAX_ROWS} 封顶）",
-                },
-            },
-            ("sql",),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_query,
         guard=ops_auth.ensure_system_admin,
     )
 )
@@ -1432,90 +1178,6 @@ _register(
 
 _register(
     ToolDef(
-        name="db_insert",
-        description="向表中插入一行（列名→值）。写操作直接执行。",
-        kind=WRITE,
-        params=_params(
-            {
-                "table": {**_STR, "description": "表名"},
-                "values": {**_OBJ, "description": "列名→值"},
-            },
-            ("table", "values"),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_insert,
-        prepare=_prepare_db_insert,
-        guard=ops_auth.ensure_system_admin,
-        dual_auth_action=WRITE_AUTH_ACTION,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_update",
-        description="按主键更新一行（key=主键列，values=要改的列）。写操作直接执行。",
-        kind=WRITE,
-        params=_params(
-            {
-                "table": {**_STR, "description": "表名"},
-                "key": {**_OBJ, "description": "主键列→值"},
-                "values": {**_OBJ, "description": "待更新列→新值"},
-            },
-            ("table", "key", "values"),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_update,
-        prepare=_prepare_db_update,
-        guard=ops_auth.ensure_system_admin,
-        dual_auth_action=WRITE_AUTH_ACTION,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_delete",
-        description="按主键删除一行（key=主键列）。写操作直接执行。",
-        kind=WRITE,
-        params=_params(
-            {
-                "table": {**_STR, "description": "表名"},
-                "key": {**_OBJ, "description": "主键列→值"},
-            },
-            ("table", "key"),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_delete,
-        prepare=_prepare_db_delete,
-        guard=ops_auth.ensure_system_admin,
-        dual_auth_action=WRITE_AUTH_ACTION,
-    )
-)
-
-_register(
-    ToolDef(
-        name="db_ddl",
-        description="执行一条 DDL/DML（破坏性语句需 confirm=目标表名）。写操作直接执行。",
-        kind=WRITE,
-        params=_params(
-            {
-                "sql": {**_STR, "description": "单条 DDL/DML 语句"},
-                "confirm": {
-                    **_STR,
-                    "description": "破坏性语句（DROP/TRUNCATE/UPDATE/DELETE/MERGE 等）必须等于目标表名",
-                },
-            },
-            ("sql",),
-        ),
-        permission=_admin_only,
-        impl=_impl_db_ddl,
-        prepare=_prepare_db_ddl,
-        guard=ops_auth.ensure_system_admin,
-        dual_auth_action=WRITE_AUTH_ACTION,
-    )
-)
-
-_register(
-    ToolDef(
         name="ssh_exec",
         description=f"在本机 SSH 目标上执行一条 shell 命令（≤{ssh_exec.MAX_COMMAND_CHARS} 字符、≤{int(ssh_exec.MAX_TIMEOUT_SECONDS)} 秒、无 PTY）。写操作直接执行。",
         kind=WRITE,
@@ -1577,8 +1239,6 @@ _register(
 
 
 __all__ = [
-    "DB_QUERY_MAX_ROWS",
-    "DB_ROWS_MAX_ROWS",
     "FS_GLOB_MAX_RESULTS",
     "FS_GREP_DEFAULT_RESULTS",
     "FS_GREP_MAX_RESULTS",

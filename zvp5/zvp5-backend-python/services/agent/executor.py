@@ -2232,12 +2232,15 @@ async def run(
     # 个人 key 由管理员自付，不计入审计留存。
     audit_oid = None
     if not candidates or candidates[0].get("scope") != credentials.SCOPE_PERSONAL:
+        from services.ai import session as ai_session
+
         audit_oid = await prompt_audit.capture(
             user=user,
             purpose=PURPOSE_AGENT,
             messages=messages,
             request_id=run_id,
             reference=reference,
+            session_id=ai_session.current_session(),
         )
 
     actual_provider: str | None = (

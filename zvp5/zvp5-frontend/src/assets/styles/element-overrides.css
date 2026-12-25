@@ -156,7 +156,11 @@ html:root {
   --el-table-bg-color: var(--yg-bg-surface);
   --el-table-tr-bg-color: var(--yg-bg-surface);
   --el-table-row-hover-bg-color: var(--yg-bg-hover);
-  --el-table-current-row-bg-color: var(--yg-color-primary-soft);
+  --el-table-current-row-bg-color: color-mix(
+    in srgb,
+    var(--yg-color-primary) 10%,
+    var(--yg-bg-surface)
+  );
 
   /* —— 分页 —— */
   --el-pagination-button-bg-color: var(--yg-bg-surface);

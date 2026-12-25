@@ -40,6 +40,7 @@ class FakePromptAuditRepo:
         self.rows = list(rows or [])
         self.page_calls: list[dict] = []
         self.count_calls: list[dict] = []
+        self.stats_calls: list[dict] = []
         self.detail_calls: list[str] = []
 
     async def list_page(
@@ -47,6 +48,7 @@ class FakePromptAuditRepo:
         *,
         user_oid=None,
         purpose=None,
+        session_id=None,
         keyword=None,
         since=None,
         until=None,
@@ -56,6 +58,7 @@ class FakePromptAuditRepo:
         filters = {
             "user_oid": user_oid,
             "purpose": purpose,
+            "session_id": session_id,
             "keyword": keyword,
             "since": since,
             "until": until,
@@ -64,31 +67,98 @@ class FakePromptAuditRepo:
         matched = [
             row
             for row in self.rows
-            if _matches(row, user_oid, since, until, purpose, keyword)
+            if _matches(row, user_oid, since, until, purpose, keyword, session_id)
         ]
         matched.sort(key=lambda row: (row["created_at"], row["_id"]), reverse=True)
         start = (page - 1) * page_size
         return [_meta(row) for row in matched[start : start + page_size]]
 
     async def count(
-        self, *, user_oid=None, purpose=None, keyword=None, since=None, until=None
+        self,
+        *,
+        user_oid=None,
+        purpose=None,
+        session_id=None,
+        keyword=None,
+        since=None,
+        until=None,
     ):
-        self.count_calls.append(
-            {
-                "user_oid": user_oid,
-                "purpose": purpose,
-                "keyword": keyword,
-                "since": since,
-                "until": until,
-            }
-        )
+        filters = {
+            "user_oid": user_oid,
+            "purpose": purpose,
+            "session_id": session_id,
+            "keyword": keyword,
+            "since": since,
+            "until": until,
+        }
+        self.count_calls.append(filters)
         return len(
             [
                 row
                 for row in self.rows
-                if _matches(row, user_oid, since, until, purpose, keyword)
+                if _matches(row, user_oid, since, until, purpose, keyword, session_id)
             ]
         )
+
+    async def session_stats(
+        self,
+        *,
+        user_oid=None,
+        purpose=None,
+        session_id=None,
+        since=None,
+        until=None,
+        time_start=None,
+        time_end=None,
+    ):
+        self.stats_calls.append(
+            {
+                "user_oid": user_oid,
+                "purpose": purpose,
+                "session_id": session_id,
+                "since": since,
+                "until": until,
+                "time_start": time_start,
+                "time_end": time_end,
+            }
+        )
+        buckets: dict[str | None, dict] = {}
+        for row in self.rows:
+            if not _matches(row, user_oid, since, until, purpose, None, session_id):
+                continue
+            key = row.get("session_id")
+            item = buckets.setdefault(
+                key,
+                {
+                    "session_id": key,
+                    "prompts": 0,
+                    "users": set(),
+                    "first_at": row["created_at"],
+                    "last_at": row["created_at"],
+                },
+            )
+            item["prompts"] += 1
+            item["users"].add(row["user_oid"])
+            item["first_at"] = min(item["first_at"], row["created_at"])
+            item["last_at"] = max(item["last_at"], row["created_at"])
+        result = [
+            {
+                "session_id": item["session_id"],
+                "prompts": item["prompts"],
+                "users": len(item["users"]),
+                "first_at": item["first_at"],
+                "last_at": item["last_at"],
+            }
+            for item in buckets.values()
+        ]
+        result.sort(
+            key=lambda item: (
+                -item["prompts"],
+                item["session_id"] is None,
+                item["session_id"] or "",
+            )
+        )
+        return result
 
     async def get_by_oid(self, oid: str):
         self.detail_calls.append(oid)
@@ -99,11 +169,13 @@ class FakePromptAuditRepo:
 
 
 def _matches(
-    row: dict, user_oid, since, until, purpose=None, keyword=None
+    row: dict, user_oid, since, until, purpose=None, keyword=None, session_id=None
 ) -> bool:
     if user_oid is not None and row["user_oid"] != user_oid:
         return False
     if purpose is not None and row["purpose"] != purpose:
+        return False
+    if session_id is not None and row.get("session_id") != session_id:
         return False
     if keyword is not None and keyword not in row["prompt_text"]:
         return False
@@ -120,20 +192,32 @@ def _meta(row: dict) -> dict:
         "_id": row["_id"],
         "user_oid": row["user_oid"],
         "purpose": row["purpose"],
+        "session_id": row.get("session_id"),
         "roles_snapshot": row["roles_snapshot"],
         "created_at": row["created_at"],
         "prompt_chars": len(row["prompt_text"]),
     }
 
 
-def _row(oid: str = OID, *, user_oid: str = USER, created_at: datetime = CREATED) -> dict:
+def _row(
+    oid: str = OID,
+    *,
+    user_oid: str = USER,
+    created_at: datetime = CREATED,
+    session_id: str | None = None,
+    refused: int = 0,
+    warned: int = 0,
+) -> dict:
     return {
         "_id": oid,
         "request_id": "req-1",
         "user_oid": user_oid,
         "purpose": "chat",
+        "session_id": session_id,
         "roles_snapshot": "department",
         "prompt_text": "帮我写一份活动通知",
+        "refused": refused,
+        "warned": warned,
         "created_at": created_at,
     }
 
@@ -336,6 +420,158 @@ def test_bad_time_bound_is_400_without_touching_the_repo(repo, users):
     assert repo.page_calls == []
 
 
+def test_list_filters_by_session_id(repo, users):
+    repo.rows = [
+        _row("1" * 24, session_id="sess-a"),
+        _row("2" * 24, session_id="sess-b"),
+    ]
+
+    body = _client().get("/api/ai/prompts", params={"session_id": "sess-a"}).json()
+
+    assert [row["session_id"] for row in body["data"]] == ["sess-a"]
+    assert repo.page_calls[0]["session_id"] == "sess-a"
+    assert repo.count_calls[0]["session_id"] == "sess-a"
+    assert body["metadata"]["size"] == 1
+
+
+@pytest.mark.parametrize("path", ["/api/ai/prompts", "/api/ai/prompts/stats"])
+def test_session_id_over_128_chars_is_422(repo, users, path):
+    response = _client().get(path, params={"session_id": "x" * 129})
+
+    assert response.status_code == 422
+    assert repo.page_calls == [] and repo.count_calls == [] and repo.stats_calls == []
+
+
+@pytest.mark.parametrize("path", ["/api/ai/prompts", "/api/ai/prompts/stats"])
+def test_session_id_with_control_char_is_400(repo, users, path):
+    response = _client().get(path, params={"session_id": "bad\nid"})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "AI_LOGS_BAD_FILTER"}
+    assert repo.page_calls == [] and repo.count_calls == [] and repo.stats_calls == []
+
+
+@pytest.mark.parametrize("path", ["/api/ai/prompts", "/api/ai/prompts/stats"])
+def test_blank_session_id_is_treated_as_no_filter(repo, users, path):
+    response = _client().get(path, params={"session_id": "   "})
+
+    assert response.status_code == 200
+    if path.endswith("/stats"):
+        assert repo.stats_calls[0]["session_id"] is None
+    else:
+        assert repo.page_calls[0]["session_id"] is None
+        assert repo.count_calls[0]["session_id"] is None
+
+
+def test_session_filter_helper_rejects_overlong_bypassing_query_validation():
+    from fastapi import HTTPException
+
+    from routers.ai import logs as logs_routes
+
+    with pytest.raises(HTTPException) as caught:
+        logs_routes._prompt_session_filter("x" * 129)
+    assert caught.value.status_code == 400
+    assert caught.value.detail == "AI_LOGS_BAD_FILTER"
+
+    with pytest.raises(HTTPException) as caught:
+        logs_routes._prompt_session_filter("bad\x00id")
+    assert caught.value.status_code == 400
+    assert caught.value.detail == "AI_LOGS_BAD_FILTER"
+    assert logs_routes._prompt_session_filter("   ") is None
+
+
+# ---------------------------------------------------------------------------
+# 会话聚合统计：GET /prompts/stats
+# ---------------------------------------------------------------------------
+
+
+def test_prompt_stats_aggregates_by_session_and_truncates(repo, users):
+    other = "000000000000000000000004"
+    repo.rows = [
+        _row("1" * 24, session_id="sess-a"),
+        _row("2" * 24, user_oid=other, session_id="sess-a"),
+        _row("3" * 24, session_id="sess-b"),
+        _row("4" * 24, session_id=None),
+    ]
+
+    body = _client().get(
+        "/api/ai/prompts/stats", params={"days": 7, "limit": 1}
+    ).json()
+    data = body["data"]
+
+    assert data["total"] == 4
+    assert data["session_count"] == 3
+    assert len(data["sessions"]) == 1
+    top = data["sessions"][0]
+    assert top["session_id"] == "sess-a"
+    assert top["prompts"] == 2
+    assert top["users"] == 2
+    assert top["first_at"] <= top["last_at"]
+    assert data["window"]["days"] == 7
+    assert isinstance(data["window"]["since"], str)
+    assert repo.stats_calls[0]["since"] == repo.count_calls[0]["since"]
+
+
+def test_prompt_stats_explicit_time_range_beats_days(repo, users):
+    start = int((CREATED - timedelta(hours=1)).timestamp())
+    end = int((CREATED + timedelta(hours=1)).timestamp())
+
+    body = _client().get(
+        "/api/ai/prompts/stats",
+        params={"days": 30, "time_start": start, "time_end": end},
+    ).json()
+
+    assert "window" not in body["data"]
+    sent = repo.stats_calls[0]
+    assert sent["since"] == datetime.fromtimestamp(start)
+    assert sent["until"] == datetime.fromtimestamp(end)
+    assert repo.count_calls[0]["since"] == sent["since"]
+
+
+def test_prompt_stats_filters_reach_count_and_aggregate(repo, users):
+    repo.rows = [
+        _row("1" * 24, session_id="sess-a"),
+        _row("2" * 24, session_id="sess-b"),
+    ]
+
+    body = _client().get(
+        "/api/ai/prompts/stats", params={"session_id": " sess-b ", "purpose": "chat"}
+    ).json()
+
+    assert body["data"]["total"] == 1
+    assert [row["session_id"] for row in body["data"]["sessions"]] == ["sess-b"]
+    for sent in (repo.stats_calls[0], repo.count_calls[0]):
+        assert sent["session_id"] == "sess-b"
+        assert sent["purpose"] == "chat"
+
+
+@pytest.mark.parametrize("params", [{"days": 0}, {"days": 91}, {"limit": 0}, {"limit": 101}])
+def test_prompt_stats_out_of_range_is_422(repo, users, params):
+    assert (
+        _client().get("/api/ai/prompts/stats", params=params).status_code == 422
+    )
+
+
+def test_prompt_stats_is_admin_only(repo, users):
+    response = _client({"id": USER, "per": ["department"]}).get(
+        "/api/ai/prompts/stats"
+    )
+
+    assert response.status_code == 403
+    assert repo.stats_calls == [] and repo.count_calls == []
+
+
+def test_prompt_stats_invalid_filters_are_400(repo, users):
+    bad_user = _client().get(
+        "/api/ai/prompts/stats", params={"user_oid": "not-an-oid"}
+    )
+    assert bad_user.status_code == 400
+    assert bad_user.json() == {"detail": "Invalid Object ID"}
+    bad_time = _client().get("/api/ai/prompts/stats", params={"time_start": 10**18})
+    assert bad_time.status_code == 400
+    assert repo.stats_calls == []
+
+
 # ---------------------------------------------------------------------------
 # 详情：正文 + 访问审计
 # ---------------------------------------------------------------------------
@@ -367,6 +603,17 @@ def test_detail_returns_the_body_and_writes_an_access_log(repo, users):
     assert USER in audit_row["data"]
     # 审计里不抄正文：正文已经在被审计的那张表里。
     assert "活动通知" not in audit_row["data"]
+
+
+def test_detail_flags_are_integer_0_or_1(repo, users):
+    repo.rows = [{**_row(), "refused": 1, "warned": 0}]
+
+    response = _client().get(f"/api/ai/prompts/{OID}")
+
+    assert response.status_code == 200
+    row = response.json()["data"]
+    assert type(row["refused"]) is int and row["refused"] == 1
+    assert type(row["warned"]) is int and row["warned"] == 0
 
 
 def test_detail_404_for_a_malformed_oid_without_touching_the_repo(repo, users):

@@ -352,9 +352,10 @@ Content-Type: application/json
 | GET | `/api/ai/logs` | admin |
 | GET | `/api/ai/logs/stats` | admin |
 | GET | `/api/ai/prompts` | admin（见 6.8） |
+| GET | `/api/ai/prompts/stats` | admin（见 6.8，按会话聚合） |
 | GET | `/api/ai/prompts/{oid}` | admin（读正文会写访问审计） |
 
-> **读预算**：`GET /api/ai/logs` 与 `GET /api/ai/prompts` 属于「重查询」，与 `GET /api/logs`、`GET /api/exports/{id}/file` 共用每用户 60 次/分钟的滑动窗口（`util/read_throttle.py`）。超限返回 429 且 `detail={"code":"READ_RATE_LIMITED","message":"查询过于频繁，请稍后再试"}`，并带 `Retry-After`；管理员与普通用户同一档位。
+> **读预算**：`GET /api/ai/logs`、`GET /api/ai/prompts` 与 `GET /api/ai/prompts/stats` 属于「重查询」，与 `GET /api/logs`、`GET /api/exports/{id}/file` 共用每用户 60 次/分钟的滑动窗口（`util/read_throttle.py`）。超限返回 429 且 `detail={"code":"READ_RATE_LIMITED","message":"查询过于频繁，请稍后再试"}`，并带 `Retry-After`；管理员与普通用户同一档位。
 
 ### 6.1 GET /api/ai/logs —— 明细
 
@@ -506,17 +507,17 @@ run 的两面）与 `AI_PROMPT_AUDIT`（`AI_PROMPT_RETENTION_DAYS`，默认 30 �
 ### 6.8 受控的 prompt 留存与行为监控
 
 `AI_CALL_LOGS` 的「零正文」原则不变；`AI_PROMPT_AUDIT` 是**唯一**的正文例外，只为一件事
-存在：出现安全事件 / 申诉 / 质量评估时，能还原学生会（`department`）的对话问了什么。
+存在：出现安全事件 / 申诉 / 质量评估时，能还原管理员 / 学生会（`department`）的对话问了什么。
 
 | 事项 | 口径 |
 |---|---|
-| 捕获条件 | 调用者 `per` 与 `AI_PROMPT_CAPTURE_ROLES`（默认 `("department",)`）相交；覆盖 `chat` / `markdown-assistant` / `agent` 三种场景（OCR 没有 prompt）；使用个人 key（`key_scope='personal'`）的请求不捕获 |
-| 捕获内容 | `messages` 中**最后一条** `role=user` 的正文（多轮对话的每一轮请求各留一条，不重复存历史轮次）；run 收尾时回填 `ANSWER_TEXT`（最终 assistant 文本）与 `TOOL_CALLS`（工具调用摘要 JSON 数组，只存 `name/args_summary/result_summary/status`，不存参数原文） |
+| 捕获条件 | 调用者 `per` 与 `AI_PROMPT_CAPTURE_ROLES`（默认 `("admin", "department")`）相交；覆盖 `chat` / `markdown-assistant` / `agent` 三种场景（OCR 没有 prompt）；使用个人 key（`key_scope='personal'`）的请求不捕获 |
+| 捕获内容 | `messages` 中**最后一条** `role=user` 的正文（多轮对话的每一轮请求各留一条，不重复存历史轮次）；`session_id` 记录请求/会话归属（chat 透传或派生，agent 用会话 ID；旧数据为 NULL）；run 收尾时回填 `ANSWER_TEXT`（最终 assistant 文本）与 `TOOL_CALLS`（工具调用摘要 JSON 数组，只存 `name/args_summary/result_summary/status`，不存参数原文） |
 | 结果标记 | `REFUSED` / `WARNED`（`NUMBER(1)`，默认 0）：内容安全拒绝与警告都会标在留存行上，不必回查 `AI_CALL_LOGS` 的错误码 |
 | 脱敏 | 18 位身份证（含 `X` 校验位）→ 前 3 位 + `*`×11 + 后 4 位；11 位手机号（`1[3-9]` 开头）→ 前 3 位 + `*`×6 + 后 2 位。正则在服务端，先脱敏后截断 |
 | 上限 / 保留 | 单条截断至 `AI_PROMPT_MAX_CHARS`（默认 8000 字符）；保留 `AI_PROMPT_RETENTION_DAYS`（默认 30 天） |
 | 写入失败 | 只记一条 **不含正文** 的 WARNING，绝不影响主请求 |
-| 读取 | 只有 `GET /api/ai/prompts`（元数据）与 `GET /api/ai/prompts/{oid}`（正文 + `answer_text` / `tool_calls` / `refused` / `warned`）；后者每次读取写一条 `APP_LOGS`（`type=ai_prompt_access`、`level=info`，随日志保留期清理） |
+| 读取 | 只有 `GET /api/ai/prompts`（元数据）、`GET /api/ai/prompts/stats`（按 `session_id` 聚合计数，不返回正文）与 `GET /api/ai/prompts/{oid}`（正文 + `answer_text` / `tool_calls` / `refused` / `warned`）；后者每次读取写一条 `APP_LOGS`（`type=ai_prompt_access`、`level=info`，随日志保留期清理） |
 
 `AI_PROMPT_CAPTURE_ROLES = ()` 表示关闭正文留存（空集合是显式关闭，不是配置写坏）。
 
@@ -524,8 +525,9 @@ run 的两面）与 `AI_PROMPT_AUDIT`（`AI_PROMPT_RETENTION_DAYS`，默认 30 �
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/ai/prompts?user_oid=&days=&page=&perpage=` | admin。**只回元数据**：`oid`、`user_oid`、`user_name`、`purpose`、`roles_snapshot`、`created_at`、`prompt_chars`（库里 `LENGTH` 算，不回正文）。`days` 1–90 默认 7（滚动窗口），`page` ≥1，`perpage` 1–100 |
-| GET | `/api/ai/prompts/{oid}` | admin。回完整正文（含 `request_id`）与回填的 `answer_text` / `tool_calls` / `refused` / `warned`；每次调用写一条访问审计（目标 oid + 目标 user_oid，**不记正文**）。oid 形状非法或不存在一律 `404 AI_PROMPT_NOT_FOUND` |
+| GET | `/api/ai/prompts?user_oid=&purpose=&session_id=&days=&page=&perpage=` | admin。**只回元数据**：`oid`、`user_oid`、`user_name`、`purpose`、`session_id`、`roles_snapshot`、`created_at`、`prompt_chars`（库里 `LENGTH` 算，不回正文）。`days` 1–90 默认 7（滚动窗口），`page` ≥1，`perpage` 1–100；`session_id` 精确过滤 |
+| GET | `/api/ai/prompts/stats?days=&time_start=&time_end=&user_oid=&purpose=&session_id=&limit=` | admin。按 `session_id` 聚合：`{window?, total, session_count, sessions:[{session_id, prompts, users, first_at, last_at}]}`；时间口径与列表一致（显式 `time_start`/`time_end` 时忽略 `days`），`sessions` 按 prompts 倒序截断到 `limit`（1–100，默认 20），保留历史 NULL 桶 |
+| GET | `/api/ai/prompts/{oid}` | admin。回完整正文（含 `request_id`、`session_id`）与回填的 `answer_text` / `tool_calls` / `refused` / `warned`；每次调用写一条访问审计（目标 oid + 目标 user_oid，**不记正文**）。oid 形状非法或不存在一律 `404 AI_PROMPT_NOT_FOUND` |
 
 **`ai_chat_burst` 风控规则**（种子随 `V033` 落库，只告警不封禁）：
 
@@ -965,13 +967,15 @@ client = OpenAI(
 | `AI_AGENT_RUN_TIMEOUT_SECONDS` | `settings`（可选） | agent 单次 run 的 wall-clock 上限，默认 300 秒 |
 | `ai.agent_system_prompt_enabled` | 设置中心（`SYSTEM_SETTINGS`，仅 admin） | 是否向 agent 会话注入内置角色系统提示词，默认 `true`；关闭后不产生 system 提示词消息，工具边界不变 |
 | `DUAL_AUTH_CACHE_TTL_SECONDS` | `settings`（可选） | 双人授权缓存窗口，默认 1800 秒；`0` = 关闭 |
-| `AI_PROMPT_CAPTURE_ROLES` | `config.py` / `settings` | 正文留存角色，默认 `("department",)`；`()` = 关闭 |
+| `AI_PROMPT_CAPTURE_ROLES` | `config.py` / `settings` | 正文留存角色，默认 `("admin", "department")`；`()` = 关闭 |
 | `AI_PROMPT_RETENTION_DAYS` | `config.py` / `settings` | 正文保留 30 天（日清任务） |
 | `AI_PROMPT_MAX_CHARS` | `config.py` / `settings` | 单条正文上限 8000 字符（超出截断） |
 
-相关表：`ai_credentials`、`ai_ocr_engines`、`ai_api_keys`、`ai_quota`、`ai_call_logs`、`ai_agent_events`、`ai_prompt_audit`、`ai_conversations` / `ai_messages` / `ai_runs`、`file_ocr`（迁移 `V024`–`V048`）。
+相关表：`ai_credentials`、`ai_ocr_engines`、`ai_api_keys`、`ai_quota`、`ai_call_logs`、`ai_agent_events`、`ai_prompt_audit`、`ai_conversations` / `ai_messages` / `ai_runs`、`file_ocr`（迁移 `V024`–`V059`，其中 V049–V058 为模型、配额、主题与日志级别等其它变更）。
 
 > `V045`–`V048` 摘要：`app_logs` 加 `client_ip` / `user_agent`；`ai_conversations` 加 `thinking` / `scene`；`ai_prompt_audit` 加 `answer_text` / `tool_calls` / `refused` / `warned`；`V047` 为 `ban_violations(created_at)`、`ai_call_logs(status,created_at)` 建索引，删 4 条冗余索引与死表 `logs`。完整口径见 `zvp5-backend-python/docs/database-status.md`。
+>
+> `V059` 摘要：`ai_prompt_audit` 加 `session_id VARCHAR2(128)` 与索引 `(session_id, created_at)`，支撑 prompt 审计按会话过滤与聚合统计。
 
 ---
 
@@ -999,18 +1003,17 @@ client = OpenAI(
 
 - **权限全量放开**：`tool_specs()` 对任何通过 AI 面鉴权的角色返回同一份完整工具列表（仅只读 `scene` 仍裁到 `kind='read'`）；工具级 permission 恒真。
 - **guard 只校验账号有效**：统一为 `ops_auth.ensure_active_operator`，现查库确认账号存在且未封禁（不信 token 快照），不要求 admin/department 角色。
-- **全部写工具 `direct=True`**：`fs_*` / `db_*` / `ssh_exec` / `host_exec` / `script_run` / `backup_run` / `maintenance_mode` / `scheduler_control` / `nginx_ip_ban_add*` / `remove*` / 活动域写 / 平台治理写均直接执行，且不声明 `dual_auth_action`。
-- **通用 DB 写放行**：`db_insert` / `db_update` / `db_delete` / `db_ddl` 的 Agent 侧表级 policy 拦截对全部角色开放（`_admin_only` 恒真）。
+- **全部写工具 `direct=True`**：`fs_*` / `ssh_exec` / `host_exec` / `script_run` / `backup_run` / `maintenance_mode` / `scheduler_control` / `nginx_ip_ban_add*` / `remove*` / 活动域写 / 平台治理写均直接执行，且不声明 `dual_auth_action`。
+- **通用数据库工具已移除**：`/api/system/db/content` 与全部通用 `db_*` 读写/DDL Agent 工具已删除；Agent 不得读取受保护的凭证、私钥、钱包与会话数据，`policy.py` 一并退役。
 - **旧提案兼容**：`/proposals/{oid}/confirm` 仍可确认历史 pending 提案，但不再要求 `totp_code`；新调用不再产生提案。
 
-### 14.3 工具集（封闭白名单，74 个，含 `platform_help`）
+### 14.3 工具集（封闭白名单，69 个，含 `platform_help`）
 
 | 域 | 读（直接执行） | 写（直接执行；无提案/无 TOTP） |
 |---|---|---|
 | 活动 | `search_activities` `list_activities` `get_activity` `activity_statistics` `activity_types_summary` `list_activity_members` `user_volunteer_time` `user_activities` `list_groups` | `update_member_duration` `set_member_status` |
 | 活动/用户管理 | `user_search` | `activity_create` `activity_update` `activity_review` `user_set_class` |
 | 文件 | `fs_list` `fs_stat` `fs_read` | `fs_write` `fs_mkdir` `fs_rename` `fs_delete` `fs_chmod` |
-| 数据库 | `db_schema` `db_columns` `db_rows` `db_query` | `db_insert` `db_update` `db_delete` `db_ddl` |
 | SSH / 本机 | — | `ssh_exec` `host_exec` |
 | 脚本 | `script_catalog` | `script_run` |
 | Nginx IP 封禁 | `nginx_ip_ban_list` `nginx_ip_ban_check` `nginx_ip_ban_history` | `nginx_ip_ban_add` `nginx_ip_ban_remove` `nginx_ip_ban_add_many` `nginx_ip_ban_remove_many` |
@@ -1019,7 +1022,7 @@ client = OpenAI(
 
 `ban_history` 可按 `user_oid` 或 `business_id` 返回封禁流水与梯度。`nginx_ip_ban_add_many` / `remove_many` 接受 1–50 个单 IP（按单个 IP 校验/去重后逐个应用并返回每项成功/失败明细）；`nginx_ip_ban_check` 查单个 IP 是否在封禁列表；`nginx_ip_ban_history` 查 `nginx_ip_ban` 审计流水。`port_list` / `process_list` / `disk_usage` 提供无 shell 的本机只读观测（监听 TCP 端口、RSS 倒序进程、文件系统占用）。
 
-运维工具每次执行仍现查库确认账号未封禁；`db_query` 走只读 SQL 校验；`db_ddl` 先跑 DDL 校验（含 `confirm=表名`）；文件路径仍过 `realpath` + 根目录 jail + `/proc`/`/sys` + 敏感文件黑名单。
+运维工具每次执行仍现查库确认账号未封禁；文件路径仍过 `realpath` + 根目录 jail + `/proc`/`/sys` + 敏感文件黑名单。通用数据库读写/DDL 工具已移除，Agent 不再能读取或操作任意表。
 
 ### 14.4 成本闸
 
@@ -1152,7 +1155,7 @@ GET /api/ai/runs/9f2c...?after_round=2&since_msg_seq=17
 | 请求体 | `{content: 1–4000, context?: ≤8000}`；`context` 是选中的终端输出 / 文件片段 |
 | 门禁 | 严格 `admin` + 功能开关 `ai.agent`；**故意不挂 30 分钟密码门**（只读 + admin，`run_queue.submit` 里有显式豁免条件） |
 | 会话 | 按 `(user, scene)` 复用最近一条，标题固定「终端智能」/「文件编辑智能」；不出现在普通会话列表（`scene IS NULL` 过滤） |
-| 工具 | 执行器按 `scene` 把工具声明裁到 `kind='read'`：写工具、提案流、`ssh_exec`、数据库 DML/DDL 都不在 `tools` 数组里（不是靠提示词约束） |
+| 工具 | 执行器按 `scene` 把工具声明裁到 `kind='read'`：写工具、提案流、`ssh_exec`、数据库工具都不在 `tools` 数组里（不是靠提示词约束） |
 | `context` 处理 | 先脱敏再截断：键值形态凭据按键保留、值替换为 `***`；bcrypt/JWT/hex/`sk-` 与身份证/手机号走同一套脱敏。**只进 prompt 与 prompt 留存，不写消息表** |
 | 响应 | **202** `{"status":"ok","code":202,"data":{"run_id":"...","conversation_oid":"..."}}`，用 16.1 的 `GET /runs/{run_id}` 轮询 |
 | 错误体 | `{"error":{message,type,code}}` + `X-AI-Request-Id`（与 `/api/ai/conversations` 同一套解析） |
@@ -1163,7 +1166,7 @@ GET /api/ai/runs/9f2c...?after_round=2&since_msg_seq=17
 ### 16.4 前端工作区、服务商切换与 Pro 提案确认
 
 - **管理员服务商（`provider`）选择**：
-  - 主站（`ZAiChat.vue` / `zvp5-frontend-art`）与 Pro 控制台（`AiChatPanel.vue`）仅在当前账号具备 `admin` 角色时渲染服务商选择器（默认「自动」）；非管理员隐藏控件，且提交 `runs` 或 `/ai/v1/chat/completions` 请求体不带 `provider` 字段。
+  - 主站（`ZAiChat.vue`）与 Pro 控制台（`AiChatPanel.vue`）仅在当前账号具备 `admin` 角色时渲染服务商选择器（默认「自动」）；非管理员隐藏控件，且提交 `runs` 或 `/ai/v1/chat/completions` 请求体不带 `provider` 字段。
   - 从 `/ai/v1/models` 响应（`id` 的 `provider/model` 前缀或 `owned_by`）提取可用服务商；选中具体服务商后，模型下拉只保留该服务商下的模型。
   - `PATCH /api/ai/conversations/{oid}` 不接收 `provider`：管理员切换服务商时，主站空会话仅同步调用空会话 `PATCH model` 调整模型；已有消息锁定模型后如模型与所选服务商冲突，前端给出明确提示并保持只读，不会私自改写会话 `model`；显式 `provider` 随每次提交 run 生效，并在运行状态栏同时展示 `requested_provider`（自动模式显示「自动」）、实际命中的 `provider` 与 `model`。
   - 管理员选择按用户维度保存在 `localStorage`（主站 `zvms.ai.provider.<userId>`、Pro `zvms.pro.ai.provider.<userId>`）；模型目录刷新成功后校验可用性，仅在明确不可用时回退「自动」并提示，不因网络抖动或解锁重试清空选择。

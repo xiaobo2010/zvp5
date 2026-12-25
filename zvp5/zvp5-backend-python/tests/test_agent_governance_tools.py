@@ -405,6 +405,7 @@ async def test_prompt_audit_list_never_returns_body(monkeypatch, audits) -> None
                 "_id": "c" * 24,
                 "user_oid": TARGET["_id"],
                 "purpose": "agent",
+                "session_id": "zvp5-conv-1",
                 "roles_snapshot": '["admin"]',
                 "prompt_chars": 42,
                 "created_at": datetime.now(),
@@ -418,8 +419,52 @@ async def test_prompt_audit_list_never_returns_body(monkeypatch, audits) -> None
 
     assert result["pagination"]["total"] == 1
     assert result["entries"][0]["prompt_chars"] == 42
+    assert result["entries"][0]["session_id"] == "zvp5-conv-1"
     assert "prompt_text" not in json.dumps(result)
     assert audits == [], "列表不该写访问审计"
+
+
+@pytest.mark.asyncio
+async def test_prompt_audit_list_filters_by_session_id(monkeypatch, audits) -> None:
+    repo = _FakePromptAudit(rows=[], total=0)
+    _bind(monkeypatch, ai_prompt_audit=repo)
+
+    await _impl("ai_prompt_audit_list", session_id="  zvp5-conv-9  ")
+
+    assert repo.list_calls[0]["session_id"] == "zvp5-conv-9"
+
+
+@pytest.mark.asyncio
+async def test_prompt_audit_list_blank_session_id_is_no_filter(monkeypatch, audits) -> None:
+    repo = _FakePromptAudit(rows=[], total=0)
+    _bind(monkeypatch, ai_prompt_audit=repo)
+
+    await _impl("ai_prompt_audit_list", session_id="   ")
+
+    assert repo.list_calls[0]["session_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "fragment"),
+    [
+        ("x" * 129, "128"),
+        ("bad\x00id", "控制字符"),
+    ],
+)
+async def test_prompt_audit_list_invalid_session_id_is_400(
+    monkeypatch, audits, value: str, fragment: str
+) -> None:
+    repo = _FakePromptAudit(rows=[], total=0)
+    _bind(monkeypatch, ai_prompt_audit=repo)
+
+    with pytest.raises(AgentError) as caught:
+        await _impl("ai_prompt_audit_list", session_id=value)
+
+    assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
+    assert caught.value.status_code == 400
+    assert fragment in caught.value.message
+    assert repo.list_calls == []
 
 
 @pytest.mark.asyncio
@@ -430,6 +475,7 @@ async def test_prompt_audit_detail_writes_access_audit(monkeypatch, audits) -> N
             "_id": oid,
             "user_oid": TARGET["_id"],
             "purpose": "agent",
+            "session_id": "zvp5-conv-1",
             "roles_snapshot": None,
             "prompt_text": "请帮我查活动",
             "created_at": datetime.now(),
@@ -440,6 +486,7 @@ async def test_prompt_audit_detail_writes_access_audit(monkeypatch, audits) -> N
     result = await _impl("ai_prompt_audit_list", oid=oid)
 
     assert result["prompt_text"] == "请帮我查活动"
+    assert result["session_id"] == "zvp5-conv-1"
     assert audits[0]["log_type"] == "ai_prompt_access"
     assert audits[0]["level"] == "info"
     assert oid in audits[0]["detail"]

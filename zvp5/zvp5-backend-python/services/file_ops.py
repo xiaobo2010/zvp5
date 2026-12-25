@@ -74,6 +74,7 @@ PROTECTED_BASENAMES: frozenset[str] = frozenset(
         "truststore.jks",
         "id_rsa",
         "id_ed25519",
+        "id_dsa",
         ".env",
         ".envrc",
         ".git-credentials",
@@ -83,6 +84,18 @@ PROTECTED_BASENAMES: frozenset[str] = frozenset(
         ".my.cnf",
         "credentials",
         "credentials.json",
+        "local_settings.py",
+        "ssh_known_hosts",
+        "known_hosts",
+        "zvp-secrets.env",
+        "ssh-targets.env",
+        ".bash_history",
+        ".zsh_history",
+        ".mysql_history",
+        ".psql_history",
+        ".python_history",
+        ".lesshst",
+        ".netrc",
     }
 )
 # 前缀形式：精确集合列不全所有变体。运维现场真实存在的是「带后缀的备份」——
@@ -93,10 +106,15 @@ PROTECTED_BASENAMES: frozenset[str] = frozenset(
 PROTECTED_BASENAME_PREFIXES: tuple[str, ...] = (
     ".env.",
     "settings.py",
+    "local_settings.py",
     "ssh_key",
+    "ssh_known_hosts",
+    "known_hosts",
     "authorized_keys",
     "id_rsa",
     "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
     "aes_key",
     "ai-key",
     "rsa_private_key",
@@ -104,25 +122,33 @@ PROTECTED_BASENAME_PREFIXES: tuple[str, ...] = (
     "credentials",
     "cwallet",
     "ewallet",
+    "adb-wallet",
+    "wallet",
     "tnsnames",
     "sqlnet",
     "ojdbc",
     "keystore",
     "truststore",
+    "zvp-secrets.env",
+    "ssh-targets.env",
+    "admin_pw",
 )
 # 扩展名后备规则：``foo.key``、``anything.pem`` 没有可枚举的文件名，但从不在
 # 「用户文件」的范畴里。只收这两个扩展名——``.crt`` / ``.cer`` 常是公开证书，
 # 误挡的代价大于收益；而 ``.pem`` / ``.key`` 在 ALLOWED_ROOTS（``/www/zvp5``
 # 下）几乎只可能是私钥或密钥对的一部分，浏览器下载它们没有任何
 # 正当用途，管理员确实要看就走 SSH。
-PROTECTED_SUFFIXES: tuple[str, ...] = (".pem", ".key")
+PROTECTED_SUFFIXES: tuple[str, ...] = (".pem", ".key", ".sso")
 # ``.git`` 里有远端凭据与完整历史，``.ssh`` 里是私钥与 known_hosts：两者都是
 # 「按目录」而不是「按文件名」的边界，按路径段判定（段集是 realpath 之后算的，
 # 所以软链到 ``.ssh`` 也会命中）。``.oci`` 是 Oracle CLI 的凭据目录，
 # ``adb-wallet`` 是 ADB 钱包的解压落点。
 PROTECTED_PATH_SEGMENTS: frozenset[str] = frozenset(
-    {".oci", "adb-wallet", "adb-wallet-zvp5", ".ssh", ".git"}
+    {".oci", "adb-wallet", "adb-wallet-zvp5", ".ssh", ".git", ".kube", ".aws", ".docker"}
 )
+# 目录段前缀：钱包解压目录带机器名后缀（``adb-wallet-zvp5adb2``）或其它
+# ``wallet*`` 变体，按前缀判整棵目录下的条目同样不可读写。
+PROTECTED_PATH_SEGMENT_PREFIXES: tuple[str, ...] = ("adb-wallet", "wallet")
 
 
 def _is_protected_secret(path: str) -> bool:
@@ -139,7 +165,12 @@ def _is_protected_secret(path: str) -> bool:
     if name.endswith(PROTECTED_SUFFIXES):
         return True
     segments = {part.lower() for part in path.split(os.sep) if part}
-    return bool(segments & PROTECTED_PATH_SEGMENTS)
+    if segments & PROTECTED_PATH_SEGMENTS:
+        return True
+    return any(
+        segment.startswith(PROTECTED_PATH_SEGMENT_PREFIXES)
+        for segment in segments
+    )
 
 # 下载上限：256MB 是「能一次性交给浏览器且不超出 1.8G 小内存机器容量」的经验上限；
 # 更大的文件应该走 SSH 终端里的 rsync/scp。
@@ -623,6 +654,10 @@ async def save_upload(
 
     name = _safe_upload_name(filename)
     target = os.path.join(resolved_dir, name)
+    # 上传落点同样要过受保护文件校验（含 realpath/软链）：覆盖 settings.py /
+    # .env / 私钥 / 钱包文件一律 403，不能借上传写坏或替换凭证。
+    entry, _ = await asyncio.to_thread(resolve_entry_path, target)
+    target = entry
     if not overwrite and await asyncio.to_thread(os.path.lexists, target):
         raise FileOpError(409, "同名文件已存在")
 

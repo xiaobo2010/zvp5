@@ -1,25 +1,23 @@
-"""运维工具（文件 / 数据库 / SSH）的注册表、预览与权限校验。
+"""运维工具（文件 / SSH）的注册表、预览与权限校验。
 
-离线：没有上游、没有数据库、没有 sshd。``file_ops`` / ``db_content`` /
-``session_scope`` / ``ssh_exec.run_once`` / ``ops_auth`` 的依赖全部换成替身，
-验的是**工具层自己负责的那部分**：
+离线：没有上游、没有数据库、没有 sshd。``file_ops`` / ``ssh_exec.run_once`` /
+``ops_auth`` 的依赖全部换成替身，验的是**工具层自己负责的那部分**：
 
-* 注册表形状（7 读 + 10 写，读工具不带 ``prepare``，写工具必须有预览与双人码）；
-* 写操作只出提案——``prepare`` 只读现状、只产预览，不碰任何写入 API；
-* 参数上限取服务层常量（``fs_list`` 100 条、``db_rows`` 50 行、命令 1024/60s）；
+* 注册表形状（5 读 + 8 写，读工具不带 ``prepare``，写工具直接执行）；
+* 参数上限取服务层常量（``fs_list`` 500 条、命令 1024/60s）；
 * 敏感值不进摘要（``redact``）、服务层异常翻译成 ``AgentError``。
 """
 
 from __future__ import annotations
 
-import contextlib
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
-from services import db_content, file_ops
-from services.agent import ops_auth, ops_tools, ssh_exec, tools
+import json
+
+from services import credential_guard, file_ops, log_events, ssh_danger
+from services.agent import host_exec, ops_auth, ops_tools, ssh_exec, tools
 from services.agent.tool_impl import AgentError
 
 ADMIN = {"id": "000000000000000000000001", "per": ["admin"]}
@@ -29,21 +27,16 @@ EXPECTED_READ = {
     "fs_list",
     "fs_stat",
     "fs_read",
-    "db_schema",
-    "db_columns",
-    "db_rows",
-    "db_query",
+    "fs_grep",
+    "fs_glob",
 }
 EXPECTED_WRITE = {
     "fs_write",
+    "fs_edit",
     "fs_mkdir",
     "fs_rename",
     "fs_delete",
     "fs_chmod",
-    "db_insert",
-    "db_update",
-    "db_delete",
-    "db_ddl",
     "ssh_exec",
     # 运维补充（``tools_ops_extra``）的写面：proposal + dual_auth + guard。
     "backup_run",
@@ -87,25 +80,6 @@ async def _impl(name: str, **kwargs):
     return await _tool(name).impl(ADMIN, **kwargs)
 
 
-class _FakeSession:
-    """db_content 的替身只要求「有个东西传给服务函数」。"""
-
-
-@pytest.fixture
-def sessions(monkeypatch) -> list[_FakeSession]:
-    """把 ``ops_tools.session_scope`` 换成一个记录调用的异步上下文。"""
-    created: list[_FakeSession] = []
-
-    @contextlib.asynccontextmanager
-    async def _scope():
-        session = _FakeSession()
-        created.append(session)
-        yield session
-
-    monkeypatch.setattr(ops_tools, "session_scope", _scope)
-    return created
-
-
 # ---------------------------------------------------------------------------
 # 注册表
 # ---------------------------------------------------------------------------
@@ -140,20 +114,6 @@ def test_write_tools_are_direct_without_dual_auth() -> None:
         assert tool.direct is True, name
         assert tool.guard is ops_auth.ensure_active_operator, name
         assert tool.requires_dual_auth({"table": "USERS"}) is False, name
-
-
-def test_generic_dml_never_requires_dual_auth_after_open_permissions() -> None:
-    for name in ("db_insert", "db_update", "db_delete"):
-        tool = _tool(name)
-        assert tool.dual_auth_exempt is None, name
-        assert tool.requires_dual_auth({"table": "ACTIVITIES"}) is False, name
-        assert tool.requires_dual_auth({"table": "USERS"}) is False, name
-        assert tool.requires_dual_auth({"table": "NOTIFICATIONS"}) is False, name
-        assert tool.requires_dual_auth({}) is False, name
-
-    assert _tool("db_ddl").requires_dual_auth({"sql": "DROP TABLE X"}) is False
-    assert _tool("fs_write").requires_dual_auth({"path": "/etc/x"}) is False
-    assert _tool("ssh_exec").requires_dual_auth({"command": "id"}) is False
 
 
 def test_platform_write_tools_are_direct_but_guarded() -> None:
@@ -195,7 +155,7 @@ def test_prepare_arguments_enforces_bounds() -> None:
             _tool("fs_list"), {"path": "/var/log", "limit": ops_tools.FS_LIST_MAX_ENTRIES + 1}
         )
     with pytest.raises(AgentError):
-        tools.prepare_arguments(_tool("db_query"), {"sql": "SELECT 1", "extra": 1})
+        tools.prepare_arguments(_tool("fs_write"), {"path": "/x", "content": "y", "extra": 1})
 
 
 # ---------------------------------------------------------------------------
@@ -435,56 +395,6 @@ async def test_fs_chmod_prepare_reports_octal_transition(monkeypatch) -> None:
         "from": "0o644",
         "to": "0o755",
     }
-
-
-@pytest.mark.asyncio
-async def test_db_insert_prepare_lists_columns() -> None:
-    draft = await _prepare("db_insert", table="notifications", values={"B": 2, "A": 1})
-
-    assert draft.preview["kind"] == "row_insert"
-    assert draft.preview["columns"] == ["A", "B"]
-    assert draft.preview["values"] == {"B": 2, "A": 1}
-
-
-@pytest.mark.asyncio
-async def test_db_row_write_prepare_requires_key_object() -> None:
-    with pytest.raises(AgentError) as caught:
-        await _prepare("db_update", table="t", key={}, values={"A": 1})
-    assert caught.value.code == "AI_AGENT_BAD_ARGUMENT"
-
-
-@pytest.mark.asyncio
-async def test_db_ddl_prepare_rejects_illegal_sql() -> None:
-    """静态校验前置：非法 SQL 连提案都不该建。"""
-    with pytest.raises(AgentError) as caught:
-        await _prepare("db_ddl", sql="SELECT * FROM EXPORT_TASKS")
-
-    assert caught.value.status_code == 400
-    assert "DDL" in caught.value.message
-
-
-@pytest.mark.asyncio
-async def test_db_ddl_prepare_requires_confirm_for_destructive() -> None:
-    with pytest.raises(AgentError) as caught:
-        await _prepare("db_ddl", sql="DELETE FROM NOTIFICATIONS")
-
-    assert caught.value.status_code == 400
-    assert "confirm" in caught.value.message
-
-
-@pytest.mark.asyncio
-async def test_db_ddl_prepare_preview_shape() -> None:
-    draft = await _prepare(
-        "db_ddl", sql="DELETE FROM NOTIFICATIONS WHERE ID = 1", confirm="NOTIFICATIONS"
-    )
-
-    preview = draft.preview
-    assert preview["kind"] == "sql"
-    assert preview["verb"] == "DELETE"
-    assert preview["target"] == "NOTIFICATIONS"
-    assert preview["destructive"] is True
-    assert preview["sql"].startswith("DELETE FROM NOTIFICATIONS")
-    assert draft.summary
 
 
 @pytest.mark.asyncio
@@ -762,78 +672,6 @@ async def test_fs_stats_result_is_capped(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_db_query_happy_path_uses_one_session(sessions, monkeypatch) -> None:
-    async def _run_query(session, sql, *, limit=100):
-        assert isinstance(session, _FakeSession)
-        return {
-            "columns": ["NAME"],
-            "rows": [{"NAME": "x"}],
-            "truncated": False,
-            "elapsed_ms": 3,
-        }
-
-    monkeypatch.setattr(db_content, "run_query", _run_query)
-
-    data = await _impl("db_query", sql="SELECT NAME FROM GROUPS", limit=500)
-
-    assert len(sessions) == 1
-    assert data["kind"] == "query"
-    assert data["rows"] == [{"NAME": "x"}]
-
-
-@pytest.mark.asyncio
-async def test_db_query_rejects_writes_before_opening_session(sessions) -> None:
-    with pytest.raises(AgentError) as caught:
-        await _impl("db_query", sql="UPDATE USERS SET NAME = 'x'")
-
-    assert caught.value.status_code == 400
-    assert sessions == []  # 早拒绝：不建会话
-
-
-@pytest.mark.asyncio
-async def test_db_rows_clamps_request_limit(sessions, monkeypatch) -> None:
-    seen: list[int] = []
-
-    async def _read_rows(session, table, *, offset=0, limit=100, order_by=None, desc=False):
-        seen.append(limit)
-        return {
-            "table": table,
-            "columns": ["ID"],
-            "rows": [],
-            "primary_key": ["ID"],
-            "offset": offset,
-            "limit": limit,
-            "has_more": False,
-            "total_estimate": 0,
-        }
-
-    monkeypatch.setattr(db_content, "read_rows", _read_rows)
-
-    await _impl("db_rows", table="USERS", limit=200, desc="true")
-
-    assert seen == [ops_tools.DB_ROWS_MAX_ROWS]
-
-
-# ---------------------------------------------------------------------------
-# 写工具执行 + 服务层异常翻译
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_db_insert_impl_reports_rowcount(sessions, monkeypatch) -> None:
-    async def _insert(session, table, values, *, allow_protected=False):
-        assert isinstance(session, _FakeSession)
-        assert allow_protected is True  # 管理员走通用写：允许受保护表
-        return {"rowcount": 1}
-
-    monkeypatch.setattr(db_content, "insert_row", _insert)
-
-    data = await _impl("db_insert", table="NOTIFICATIONS", values={"NAME": "x"})
-
-    assert data == {"kind": "row_insert", "table": "NOTIFICATIONS", "rowcount": 1}
-
-
-@pytest.mark.asyncio
 async def test_service_errors_become_agent_errors(monkeypatch) -> None:
     def _exists(path):
         raise file_ops.FileOpError(409, "目标已存在")
@@ -884,3 +722,207 @@ async def test_ssh_exec_impl_audits_and_caps(monkeypatch) -> None:
             "type": "system_ssh_command",
         }
     ]
+
+
+# ---------------------------------------------------------------------------
+# 凭证/受保护资源拦截（agent host_exec / ssh_exec）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def credential_logs(monkeypatch):
+    entries: list[dict] = []
+
+    class StubLog:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+        async def insert_log(self):
+            entries.append(self.kwargs)
+
+    async def zero_count(_oid, **_kwargs):
+        return 0
+
+    async def no_names(oids):
+        return {}
+
+    monkeypatch.setattr(credential_guard, "ZVMSLog", StubLog)
+    monkeypatch.setattr(ssh_danger, "recent_refusal_count", zero_count)
+    monkeypatch.setattr(ops_tools, "resolve_names", no_names)
+    return entries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name,source",
+    [("ssh_exec", "agent_ssh_exec"), ("host_exec", "agent_host_exec")],
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /www/zvp5/backend/ssh_key",
+        "cat settings.py",
+        "cat .env",
+        "SELECT * FROM AI_MESSAGES",
+    ],
+)
+async def test_exec_tools_refuse_protected_resources(
+    tool_name: str, source: str, command: str, monkeypatch, credential_logs
+) -> None:
+    module = ops_tools.ssh_exec if tool_name == "ssh_exec" else ops_tools.host_exec
+    called: list[str] = []
+
+    async def _run_once(cmd, *, timeout=30.0):
+        called.append(cmd)
+        raise AssertionError("run_once must not be called")
+
+    monkeypatch.setattr(module, "run_once", _run_once)
+
+    with pytest.raises(AgentError) as caught:
+        await _impl(tool_name, command=command)
+
+    assert caught.value.code == "AI_AGENT_CREDENTIAL_BLOCKED"
+    assert caught.value.status_code == 403
+    assert called == []
+    assert len(credential_logs) == 1
+    entry = credential_logs[0]
+    assert entry["type"] == log_events.SYSTEM_SSH_CREDENTIAL_REFUSED
+    assert entry["level"] == "warning"
+    payload = json.loads(entry["data"])
+    assert payload["source"] == source
+    assert payload["stage"] == "input"
+    assert payload["reason"] == "credential_access"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name,source",
+    [("ssh_exec", "agent_ssh_exec"), ("host_exec", "agent_host_exec")],
+)
+async def test_exec_tools_still_run_safe_commands(
+    tool_name: str, source: str, monkeypatch, credential_logs
+) -> None:
+    module = ops_tools.ssh_exec if tool_name == "ssh_exec" else ops_tools.host_exec
+
+    async def _run_once(cmd, *, timeout=30.0):
+        return {
+            "exit_status": 0,
+            "stdout": "active\n",
+            "stderr": "",
+            "truncated": {"stdout": False, "stderr": False},
+            "target": "root@127.0.0.1:22",
+        }
+
+    async def _audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(module, "run_once", _run_once)
+    monkeypatch.setattr(ops_tools, "audit_system_op", _audit)
+
+    data = await _impl(tool_name, command="systemctl is-active caddy")
+
+    assert data["stdout"] == "active\n"
+    assert credential_logs == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name,source",
+    [("ssh_exec", "agent_ssh_exec"), ("host_exec", "agent_host_exec")],
+)
+async def test_exec_tools_block_protected_output(
+    tool_name: str, source: str, monkeypatch, credential_logs
+) -> None:
+    module = ops_tools.ssh_exec if tool_name == "ssh_exec" else ops_tools.host_exec
+
+    async def _run_once(cmd, *, timeout=30.0):
+        return {
+            "exit_status": 0,
+            "stdout": "-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n",
+            "stderr": "",
+            "truncated": {"stdout": False, "stderr": False},
+            "target": "root@127.0.0.1:22",
+        }
+
+    async def _audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(module, "run_once", _run_once)
+    monkeypatch.setattr(ops_tools, "audit_system_op", _audit)
+
+    data = await _impl(tool_name, command="echo something")
+
+    placeholder = ops_tools.AGENT_OUTPUT_BLOCKED_PLACEHOLDER
+    assert data["stdout"] == placeholder
+    assert data["stderr"] == placeholder
+    assert "BEGIN RSA PRIVATE KEY" not in json.dumps(data)
+    assert len(credential_logs) == 1
+    payload = json.loads(credential_logs[0]["data"])
+    assert credential_logs[0]["type"] == log_events.SYSTEM_SSH_CREDENTIAL_REFUSED
+    assert payload["source"] == source
+    assert payload["stage"] == "output"
+    assert payload["pattern"] == "private_key_pem"
+
+
+def test_host_exec_env_is_sanitized(monkeypatch) -> None:
+    monkeypatch.setenv("ZVP5_ORACLE_PASSWORD", "secret-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("TNS_ADMIN", "/opt/oracle")
+    monkeypatch.setenv("ORACLE_HOME", "/opt/oracle")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    env = host_exec.sanitized_env()
+
+    assert "ZVP5_ORACLE_PASSWORD" not in env
+    assert "OPENAI_API_KEY" not in env
+    assert "TNS_ADMIN" not in env
+    assert "ORACLE_HOME" not in env
+    assert env["PATH"] == "/usr/bin:/bin"
+
+
+def test_redact_masks_tight_short_option_and_auth_headers() -> None:
+    assert "s3cret" not in ops_tools.redact("mysql -ps3cret -u root")
+    assert "abcdef" not in ops_tools.redact(
+        "curl -H 'Authorization: Bearer abcdef' https://x"
+    )
+    assert "YWJj" not in ops_tools.redact(
+        "curl -H 'Authorization: Basic YWJj' https://x"
+    )
+    assert "tok123" not in ops_tools.redact("curl --token=tok123 x")
+
+
+def test_host_exec_env_sanitizes_extended_secret_roots(monkeypatch) -> None:
+    monkeypatch.setenv("MYSQL_PWD", "mysql-secret")
+    monkeypatch.setenv("JWT_SECRET", "jwt-secret")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/cred.json")
+    monkeypatch.setenv("ORACLE_WALLET_DIR", "/tmp/wallet")
+    monkeypatch.setenv("HOME", "/home/test")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    env = host_exec.sanitized_env()
+
+    for blocked in (
+        "MYSQL_PWD",
+        "JWT_SECRET",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "ORACLE_WALLET_DIR",
+    ):
+        assert blocked not in env
+    assert env["HOME"] == "/home/test"
+    assert env["LANG"] == "C.UTF-8"
+    assert env["PATH"] == "/usr/bin:/bin"
+
+
+@pytest.mark.asyncio
+async def test_host_exec_run_once_refuses_protected_command(monkeypatch) -> None:
+    async def _spawn(*args, **kwargs):
+        raise AssertionError("subprocess must not be started")
+
+    monkeypatch.setattr(host_exec.asyncio, "create_subprocess_shell", _spawn)
+
+    with pytest.raises(AgentError) as caught:
+        await host_exec.run_once("cat /etc/shadow")
+
+    assert caught.value.code == "AI_AGENT_CREDENTIAL_BLOCKED"
+    assert caught.value.status_code == 403

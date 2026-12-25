@@ -133,6 +133,7 @@ from routers.ai.logs import (  # noqa: F401  (re-export)
     get_prompt_audit,
     list_call_logs,
     list_prompt_audit,
+    prompt_audit_stats,
 )
 from routers.ai.ocr import (  # noqa: F401  (re-export)
     OCR_FILE_MIME_TYPES,

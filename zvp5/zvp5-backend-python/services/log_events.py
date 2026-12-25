@@ -88,6 +88,7 @@ SYSTEM_SSH = "system_ssh"
 SYSTEM_SSH_COMMAND = "system_ssh_command"
 SYSTEM_SSH_SUGGEST = "system_ssh_suggest"
 SYSTEM_SSH_SUGGEST_REFUSED = "system_ssh_suggest_refused"
+SYSTEM_SSH_CREDENTIAL_REFUSED = "system_ssh_credential_refused"
 SYSTEM_SSH_BLOCKED = "system_ssh_blocked"
 NGINX_IP_BAN = "nginx_ip_ban"
 SECURITY_ALERT = "security_alert"
@@ -142,6 +143,7 @@ WARNING_TYPES = frozenset({
     PLATFORM_MISUSE_REPORT,
     PLATFORM_MISUSE_VIOLATION,
     SYSTEM_SSH_SUGGEST_REFUSED,
+    SYSTEM_SSH_CREDENTIAL_REFUSED,
     SYSTEM_SSH_BLOCKED,
 })
 

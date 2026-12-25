@@ -32,6 +32,28 @@ def _bad_filter() -> HTTPException:
     return HTTPException(status_code=400, detail="AI_LOGS_BAD_FILTER")
 
 
+# prompt 审阅的 session_id 过滤：与 DDL VARCHAR2(128) / 会话 ID 规则一致。
+PROMPT_SESSION_ID_MAX = 128
+
+
+def _prompt_session_filter(value: str | None) -> str | None:
+    """规范化 session_id 过滤值：空白串视为未过滤；控制字符或超长回 400。
+
+    HTTP 入口另由 Query max_length 先挡一层（超长回 422）；这里兜住绕过
+    Query 层（直接调用）以及控制字符/仅空白的语义收敛。
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > PROMPT_SESSION_ID_MAX:
+        raise _bad_filter()
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in text):
+        raise _bad_filter()
+    return text
+
+
 def _epoch_to_local(value: int | None) -> datetime | None:
     """epoch 秒 → naive 本地 datetime。
 
@@ -182,6 +204,11 @@ async def list_prompt_audit(
     purpose: str | None = Query(
         None, description="Calling scene (chat | agent | markdown-assistant | ocr | ...)"
     ),
+    session_id: str | None = Query(
+        None,
+        max_length=128,
+        description="Filter by prompt audit session id (exact, max 128 chars)",
+    ),
     days: int = Query(
         PROMPT_LIST_DAYS, ge=1, le=PROMPT_MAX_DAYS, description="Window size in days"
     ),
@@ -220,11 +247,13 @@ async def list_prompt_audit(
     if start is None and end is None:
         start = datetime.now() - timedelta(days=days)
     pattern = (keyword or "").strip() or None
+    session_filter = _prompt_session_filter(session_id)
 
     repo = backends.get_ai_prompt_audit_repo()
     rows = await repo.list_page(
         user_oid=target,
         purpose=purpose or None,
+        session_id=session_filter,
         keyword=pattern,
         since=start,
         until=end,
@@ -234,6 +263,7 @@ async def list_prompt_audit(
     total = await repo.count(
         user_oid=target,
         purpose=purpose or None,
+        session_id=session_filter,
         keyword=pattern,
         since=start,
         until=end,
@@ -247,9 +277,10 @@ async def list_prompt_audit(
         row["_id"] = oid
         row["oid"] = oid
         row["user_name"] = names.get(row.get("user_oid"), "未知用户")
-        # purpose 由仓储的元数据投影带出（列表按场景回显/筛选要用）；
-        # 这里只在缺失时补 None，保证响应字段集合稳定。
+        # purpose / session_id 由仓储的元数据投影带出（列表按场景/会话回显
+        # 与筛选要用）；这里只在缺失时补 None，保证响应字段集合稳定。
         row.setdefault("purpose", None)
+        row.setdefault("session_id", None)
 
     return {
         "status": "ok",
@@ -257,6 +288,68 @@ async def list_prompt_audit(
         "data": rows,
         "metadata": {"size": total},
     }
+
+
+@router.get("/prompts/stats")
+async def prompt_audit_stats(
+    days: int = Query(
+        PROMPT_LIST_DAYS, ge=1, le=PROMPT_MAX_DAYS, description="Window size in days"
+    ),
+    time_start: int | None = Query(None, description="created_at >= (epoch seconds)"),
+    time_end: int | None = Query(None, description="created_at <= (epoch seconds)"),
+    user_oid: str | None = Query(None, description="Filter by user oid"),
+    purpose: str | None = Query(
+        None, description="Calling scene (chat | agent | markdown-assistant | ocr | ...)"
+    ),
+    session_id: str | None = Query(
+        None,
+        max_length=128,
+        description="Filter by prompt audit session id (exact, max 128 chars)",
+    ),
+    limit: int = Query(20, ge=1, le=100, description="Max sessions returned (max 100)"),
+    user=Depends(get_current_user),
+    _budget=Depends(read_budget),
+):
+    """prompt 审计的会话聚合（按 session_id 分组），仅 admin。
+
+    时间口径与 ``GET /api/ai/prompts`` 完全一致：默认滚动 ``days`` 天，显式给出
+    ``time_start`` / ``time_end`` 时忽略 ``days``（只给一端也以显式范围为准）。
+    ``total`` 是同过滤条件下的 prompt 行数；``session_count`` 是聚合桶总数
+    （含历史 NULL 桶）；``sessions`` 按 prompts 倒序截断到 ``limit``。
+    """
+    _require_admin(user)
+
+    target = validate_object_id(user_oid) if user_oid else None
+    start = _epoch_to_local(time_start)
+    end = _epoch_to_local(time_end)
+    window: dict | None = None
+    if start is None and end is None:
+        start = datetime.now() - timedelta(days=days)
+        window = {
+            "days": days,
+            "since": start.isoformat(sep=" ", timespec="seconds"),
+        }
+    session_filter = _prompt_session_filter(session_id)
+
+    repo = backends.get_ai_prompt_audit_repo()
+    filters = {
+        "user_oid": target,
+        "purpose": purpose or None,
+        "session_id": session_filter,
+        "since": start,
+        "until": end,
+    }
+    total = await repo.count(**filters)
+    grouped = await repo.session_stats(**filters)
+    sessions = list(grouped or [])[:limit]
+    data: dict = {
+        "total": int(total or 0),
+        "session_count": len(grouped or []),
+        "sessions": sessions,
+    }
+    if window is not None:
+        data["window"] = window
+    return {"status": "ok", "code": 200, "data": data}
 
 
 @router.get("/prompts/{oid}")

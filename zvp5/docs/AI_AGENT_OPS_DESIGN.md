@@ -1,10 +1,11 @@
-# ZVAgent 运维设计（文件 / SSH / 数据库）
+# ZVAgent 运维设计（文件 / SSH / 平台运维）
 
 > 状态：**契约冻结**。基线：`feature/agent-core` 工作区（活动域 agent 已落地并通过 101 项测试）。
 > 本文只定义「扩到运维」的增量与不可协商的不变量；活动域既有行为不改变。
-> **2026-12 权限放开修订（最高优先级）**：全部工具权限放开——任何通过 AI 面鉴权的角色都拿到同一份完整工具声明（`tool_specs` 不再按角色裁剪），工具级 permission 恒真；guard 统一为 `ops_auth.ensure_active_operator`（只现查库确认账号存在且未封禁，不要求 admin）。**全部写工具 `direct=True` 直接执行**：不建提案、不需要管理员授权、不需要双人动态码 / TOTP；`/proposals/{oid}/confirm` 仅保留兼容旧提案，不再要求 `totp_code`。通用 DB 写的表级 policy 拦截对 Agent 放行。新增批量/检查/历史 IP 封禁工具与只读观测工具 `port_list` / `process_list` / `disk_usage`；下文历史条款与本节冲突时以本节为准。
-> **2026-12-23 工具粒度优化**：新增 OpenCode 风格的 `fs_edit`（按精确文本局部替换并返回 diff）、`fs_grep`（递归正则搜索）、`fs_glob`（glob 查路径）；`fs_read` 支持 `offset`/`next_offset` 分页。单次工具结果上限放宽到 16000 字符，`fs_list`/`db_rows`/`db_query`/`host_exec`/`ssh_exec` 的上限与超时同步放宽，单轮工具调用上限 12；工具描述统一改为「写操作直接执行」口径。
-> **2026-12-23 私有工具细粒度优化**：读工具普遍支持按需投影 `fields`、分页 `page`/`offset`、`limit`/`size` 上限放宽与更完整过滤；`platform_logs` 支持分页、`data_chars`、字段投影与 500 条/页；`ai_call_logs` 支持 90 天窗口、分页、`model`/`key_scope`/`purpose`/`request_id`/`provider` 过滤与 `fields`；`ai_gateway_status`/`ai_prompt_audit_list`/`attachment_stats`/`volunteer_audit`/`settings_snapshot`/`scheduler_jobs`/`scheduler_status`/`agent_queue_status`（`include_runs`）/`user_lookup`/`ban_history`/`port_list`/`process_list`/`nginx_ip_ban_history`/`db_schema`/`user_search`/`list_activities`/`list_activity_members`/`user_activities`/`list_groups`/`activity_statistics`/`user_volunteer_time`/`script_catalog` 均补充可按需参数与更完整的返回信息。
+> **2026-12-25 安全修订（最高优先级）**：移除服务器管理的数据库内容读取与操作能力（REST `/api/system/db/content` 与全部通用 `db_*` Agent 工具）；prompt 审计（`AI_PROMPT_AUDIT`）新增 `session_id` 记录、精确过滤与按会话聚合统计（`GET /api/ai/prompts/stats`）；Agent 不得读取受保护的凭证、私钥、钱包与会话数据。
+> **2026-12 权限放开修订**：全部工具权限放开——任何通过 AI 面鉴权的角色都拿到同一份完整工具声明（`tool_specs` 不再按角色裁剪），工具级 permission 恒真；guard 统一为 `ops_auth.ensure_active_operator`（只现查库确认账号存在且未封禁，不要求 admin）。**全部写工具 `direct=True` 直接执行**：不建提案、不需要管理员授权、不需要双人动态码 / TOTP；`/proposals/{oid}/confirm` 仅保留兼容旧提案，不再要求 `totp_code`。新增批量/检查/历史 IP 封禁工具与只读观测工具 `port_list` / `process_list` / `disk_usage`；下文历史条款与本节冲突时以本节为准。
+> **2026-12-23 工具粒度优化**：新增 OpenCode 风格的 `fs_edit`（按精确文本局部替换并返回 diff）、`fs_grep`（递归正则搜索）、`fs_glob`（glob 查路径）；`fs_read` 支持 `offset`/`next_offset` 分页。单次工具结果上限放宽到 16000 字符，`fs_list`/`host_exec`/`ssh_exec` 的上限与超时同步放宽，单轮工具调用上限 12；工具描述统一改为「写操作直接执行」口径。
+> **2026-12-23 私有工具细粒度优化**：读工具普遍支持按需投影 `fields`、分页 `page`/`offset`、`limit`/`size` 上限放宽与更完整过滤；`platform_logs` 支持分页、`data_chars`、字段投影与 500 条/页；`ai_call_logs` 支持 90 天窗口、分页、`model`/`key_scope`/`purpose`/`request_id`/`provider` 过滤与 `fields`；`ai_gateway_status`/`ai_prompt_audit_list`/`attachment_stats`/`volunteer_audit`/`settings_snapshot`/`scheduler_jobs`/`scheduler_status`/`agent_queue_status`（`include_runs`）/`user_lookup`/`ban_history`/`port_list`/`process_list`/`nginx_ip_ban_history`/`user_search`/`list_activities`/`list_activity_members`/`user_activities`/`list_groups`/`activity_statistics`/`user_volunteer_time`/`script_catalog` 均补充可按需参数与更完整的返回信息。
 > **2026-10-29 命名与安全修订**：AI 产品统一称 **ZVAgent**（「智能体 / AI 助手 / Agent」同指此产品，「AI 网关」仍是模块名）；新增只读 `ban_history`、只读场景与 fail-closed 审核语义，见 §10。
 
 ---
@@ -13,7 +14,7 @@
 
 1. **模型不是安全边界**。能力由封闭工具注册表 + 权限谓词决定，提示词只影响语气。
 2. **写操作直接执行（2026-12 修订）**。全部写工具注册时统一 `direct=True`：模型调用即执行并落 `executed` 事件，不生成提案、不等待人工确认。旧提案接口保留用于兼容历史行。
-3. **不需要管理员授权与双人验证（2026-12 修订）**。工具声明向所有 AI 角色开放，permission 恒真，guard 只校验账号当前有效/未封禁；所有写工具不含 `dual_auth_action`，确认旧提案也不需要 TOTP。通用 DB 写的表级 policy 拦截同时对 Agent 放行（`_admin_only` 现为开放访问）。
+3. **不需要管理员授权与双人验证（2026-12 修订）**。工具声明向所有 AI 角色开放，permission 恒真，guard 只校验账号当前有效/未封禁；所有写工具不含 `dual_auth_action`，确认旧提案也不需要 TOTP。通用数据库读写与 DDL 工具已整体移除（`_admin_only` 现为开放访问），Agent 不再拥有任意查库/改库通道。
 4. **批准的就是执行的**。`ARGS_PAYLOAD` 全文 + `ARGS_HASH` 覆盖全文；确认时重算失败 → 409，
    一次都不执行。`ARGS_SUMMARY` 只用于展示，永不参与校验。
 5. **权限每次现查**。工具执行前每次走 `ops_auth.ensure_active_operator` 现查库：账号存在且未封禁；不信任 token 快照，不再要求 admin 角色。
@@ -88,12 +89,7 @@
 {"totp_code":"123456"}
 ```
 
-- `totp_code`：工具 `requires_dual_auth=true` 时必填（运维写工具默认 true；活动域两条写工具保持 false，
-  不改变既有行为）。**义工业务表的 DML 提案为 false**：`db_insert` / `db_update` / `db_delete`
-  的 `table` 命中 `services/agent/policy.py::VOLUNTEER_TABLES` 时，仍需本人确认但不要求动态码；
-  非义工表（`USERS` / `AI_*` / `BAN_*` / `SYSTEM_SETTINGS` 等）与 `db_ddl` 仍为 true。
-  缺失 → 422 `AI_AGENT_TOTP_REQUIRED`；格式错 → 422；码错/已被用/无第二管理员 → 403/409，
-  与 `dual_auth` 的既有语义逐字一致（翻译 `DualAuthError`）。
+- `totp_code`：新调用不再产生提案，也不再要求动态码；`/proposals/{oid}/confirm` 仅用于确认历史 pending 提案，忽略 `totp_code`。旧语义里的运维写工具默认 TOTP、义工业务表免 TOTP 的差异随通用数据库工具一并退役（`services/agent/policy.py` 已删除）。
 - **30 分钟授权缓存**：首次校验通过后，同一 `operator` 的同一 `action`（`agent_write`）在
   `DUAL_AUTH_CACHE_TTL_SECONDS`（默认 1800，`0` = 关闭）内**不必再输码**；此时候略 `totp_code` 直接 200。
   缓存命中写一条 `system_dual_auth` 审计并带 `cached=true`。换人/换 action 不继承。
@@ -174,7 +170,7 @@ class ProposalDraft:
 ## 4. 运维工具清单（新增，全部落在 `services/agent/ops_tools.py`）
 
 权限：`permission=_admin_only`（`per` 含 admin）+ `guard=ops_auth.ensure_system_admin`。
-读写分界与既有 REST 完全一致；参数上限取 `services/file_ops.py` / `db_content.py` 的常量，不另立。
+读写分界与既有 REST 完全一致；参数上限取 `services/file_ops.py` 的常量，不另立。数据库内容读写/DDL 工具已移除（2026-12-25），不再提供通用 `db_*` 工具。
 
 ### 4.1 读（自动执行，仍落事件）
 
@@ -183,12 +179,10 @@ class ProposalDraft:
 | `fs_list` | `path`, `limit=100`(1–200), `offset=0` | `file_ops.list_dir` | 100 条、总 8KB |
 | `fs_stat` | `path` | `file_ops.stat_entry` | 8KB |
 | `fs_read` | `path`, `max_bytes=8000`(≤32768) | `file_ops.preview_file`，仅文本 | 8KB |
-| `db_schema` | — | `db_content.list_schema` | 200 表 |
-| `db_columns` | `table` | `db_content.get_columns` | 8KB |
-| `db_rows` | `table`, `limit=50`(≤200), `offset=0`, `order_by?`, `desc=false` | `db_content.read_rows` | 50 行 |
-| `db_query` | `sql`, `limit=100`(≤500) | `validate_readonly_sql` + `db_content.run_query` | 100 行、30s |
 
-`db_*` 一律 `async with session_scope() as s:`。
+通用数据库读取工具（`db_schema` / `db_columns` / `db_rows` / `db_query`）已于
+2026-12-25 移除；Agent 只能通过平台侧专用只读观测工具（如 `db_diagnostics`）
+与授权接口获取运维信息。
 
 ### 4.2 写（2026-12 起直接执行；下表为工具能力清单）
 
@@ -199,10 +193,6 @@ class ProposalDraft:
 | `fs_rename` | `source`, `target` | `{kind:"rename",from,to}` | `file_ops.rename_path` |
 | `fs_delete` | `path`, `recursive=false` | `{kind:"delete",path,entries,entries_truncated}`（条目数 >10000 由服务层拒绝） | `file_ops.delete_path` |
 | `fs_chmod` | `path`, `mode`(0–511) | `{kind:"chmod",path,from,to}`（八进制字符串） | `file_ops.chmod_path` |
-| `db_insert` | `table`, `values`(object) | `{kind:"row_insert",table,columns,values}` | `db_content.insert_row` |
-| `db_update` | `table`, `key`(object), `values`(object) | `{kind:"row_update",table,key,values}` | `db_content.update_row` |
-| `db_delete` | `table`, `key`(object) | `{kind:"row_delete",table,key}` | `db_content.delete_row` |
-| `db_ddl` | `sql`, `confirm?` | `{kind:"sql",sql,summary,verb,target,destructive}`（`validate_ddl_sql` 先行校验，非法直接 `AgentError`） | `db_content.run_ddl` |
 | `ssh_exec` | `command`(≤1024), `timeout=30`(≤60) | `{kind:"command",target:"root@127.0.0.1:22",command}` | `agent.ssh_exec.run_once` |
 | `host_exec` | `command`(≤2000), `timeout=60`(≤120) | 本机命令 | `agent.host_exec.run_once` |
 | `nginx_ip_ban_add_many` / `remove_many` | `ips`(1–50 单 IP), `target`, `reason` | 批量逐个应用并返回每项结果 | `nginx_ip_ban.add_ban/remove_ban` |
@@ -214,7 +204,7 @@ class ProposalDraft:
 `check=False`；输出 8KB 截断（stdout/stderr 分别计）；每次执行写一条
 `audit_system_op(action="agent_ssh_exec", log_type="system_ssh_command")`，detail 只含命令与退出码。
 
-**敏感值**：`db_*.values` 与 `ssh_exec.command` 允许出现在 `PREVIEW` 与 `ARGS_PAYLOAD`（确认与重放需要），
+**敏感值**：`fs_*` 内容与 `ssh_exec.command` 允许出现在 `PREVIEW` 与 `ARGS_PAYLOAD`（确认与重放需要），
 但 `ARGS_SUMMARY` / `RESULT_SUMMARY` 必须脱敏：`ops_tools.redact()` 抹掉 `password|secret|token|key`
 键值、`--password=` 形态、以及超过 200 字符的字符串（换成长度标注）。
 
@@ -378,7 +368,7 @@ AI 产品对外统一称 **ZVAgent**。文档、界面文案、日志描述里�
 
 终端页与文件编辑器通过 `POST /api/ai/scenes/{scene}/runs` 提问，与普通 ZVAgent 会话共用会话 + run 管线，但：
 
-1. **工具只读**：执行器按 `scene` 把 `tool_specs` 裁到 `kind='read'`；写工具、提案流、`ssh_exec`、数据库 DML/DDL 都不在 `tools` 数组里。这不是提示词约束，模型连能力声明都看不到。
+1. **工具只读**：执行器按 `scene` 把 `tool_specs` 裁到 `kind='read'`；写工具、提案流、`ssh_exec`、数据库工具都不在 `tools` 数组里。这不是提示词约束，模型连能力声明都看不到。
 2. **参考内容不落消息表**：`context`（≤8000）先脱敏再截断，只注入 prompt 与 prompt 留存；`ai_messages` 里只有用户问题本身。
 3. **跳过 30 分钟密码门**：只读 + admin 的风险面是「能看」而不是「能改」；豁免条件写死在 `run_queue.submit`，不开放成参数——那等于给调用方一个跳过门禁的开关。
 4. **会话隔离与保留**：`ai_conversations.scene` 非空即场景会话，普通列表固定 `scene IS NULL`；14 天保留，级联删除 messages / runs。

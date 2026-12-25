@@ -34,7 +34,7 @@ updates:
           - patch
 
   - package-ecosystem: npm
-    directory: /zvp5/zvp5-frontend-art
+    directory: /zvp5/zvp5-frontend-3d
     schedule:
       interval: weekly
       day: monday
@@ -42,7 +42,7 @@ updates:
       timezone: Asia/Shanghai
     open-pull-requests-limit: 5
     groups:
-      frontend-art-patches:
+      frontend-3d-patches:
         patterns:
           - "*"
         update-types:

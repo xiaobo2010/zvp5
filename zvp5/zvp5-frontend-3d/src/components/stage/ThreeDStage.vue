@@ -453,7 +453,7 @@ async function submitPassword() {
     await changePassword(props.data.identity.userOid, newPassword.value, token)
     clearSession()
     passwordDialog.value?.close()
-    window.location.assign('/#/login')
+    window.location.assign('/user/login')
   } catch (reason) {
     passwordError.value = readableError(reason, '密码修改失败，请稍后重试。')
   } finally {
@@ -498,7 +498,7 @@ async function submitUnbind() {
 
 async function handleLogout() {
   await logoutSession()
-  window.location.assign('/#/login')
+  window.location.assign('/user/login')
 }
 
 function openNotice(item: StageExtraItem) {

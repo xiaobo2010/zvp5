@@ -72,6 +72,7 @@ def test_meta_row_shape_has_no_body() -> None:
             "oid": "a" * 24,
             "user_oid": USER_OID,
             "purpose": "agent",
+            "session_id": "sess-1",
             "roles_snapshot": "admin",
             "created_at": START,
             "prompt_chars": 12,
@@ -80,6 +81,7 @@ def test_meta_row_shape_has_no_body() -> None:
 
     assert "prompt_text" not in row
     assert row["purpose"] == "agent"
+    assert row["session_id"] == "sess-1"
     assert row["prompt_chars"] == 12
 
 
@@ -97,6 +99,13 @@ def test_purpose_is_an_exact_predicate() -> None:
 def test_purpose_does_not_use_like() -> None:
     """场景是封闭枚举值，模糊匹配会把 ``chat`` 和 ``chat-x`` 混在一起。"""
     assert "LIKE" not in _where(_page(purpose="chat")).upper()
+
+
+def test_session_id_is_an_exact_predicate() -> None:
+    where = _where(_page(session_id="sess-abc"))
+
+    assert "ai_prompt_audit.session_id = 'sess-abc'" in where
+    assert "LIKE" not in where.upper()
 
 
 def test_time_bounds_are_closed_interval() -> None:
@@ -157,11 +166,17 @@ def test_empty_keyword_is_not_a_filter() -> None:
     assert not prompt_repo._filters(keyword=None)
 
 
+def test_empty_session_id_is_not_a_filter() -> None:
+    assert not prompt_repo._filters(session_id="")
+    assert not prompt_repo._filters(session_id=None)
+
+
 def test_filters_combine_into_one_where_clause() -> None:
     where = _where(
         _page(
             user_oid=USER_OID,
             purpose="agent",
+            session_id="sess-1",
             keyword="运动会",
             since=START,
             until=END,
@@ -170,6 +185,7 @@ def test_filters_combine_into_one_where_clause() -> None:
 
     assert f"ai_prompt_audit.user_oid = '{USER_OID}'" in where
     assert "ai_prompt_audit.purpose = 'agent'" in where
+    assert "ai_prompt_audit.session_id = 'sess-1'" in where
     assert "DBMS_LOB.INSTR(ai_prompt_audit.prompt_text, '运动会') > 0" in where
     # Oracle 方言把 datetime 渲染成 TO_DATE(...)（仍是直接列比较）。
     assert (
@@ -189,6 +205,7 @@ def test_count_uses_the_same_conditions_as_the_page() -> None:
     filters = {
         "user_oid": USER_OID,
         "purpose": "agent",
+        "session_id": "sess-1",
         "keyword": "运动会",
         "since": START,
         "until": END,
@@ -223,6 +240,31 @@ def test_created_at_range_is_index_friendly() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 会话聚合（session_stats）
+# ---------------------------------------------------------------------------
+
+
+def test_session_stats_groups_by_session_and_keeps_null_bucket() -> None:
+    sql = _sql(prompt_repo._session_stats_stmt(prompt_repo._filters(purpose="agent")))
+
+    assert "SELECT ai_prompt_audit.session_id" in sql
+    assert "count(*) AS prompts" in sql
+    assert "count(distinct(ai_prompt_audit.user_oid)) AS users" in sql
+    assert "min(ai_prompt_audit.created_at) AS first_at" in sql
+    assert "max(ai_prompt_audit.created_at) AS last_at" in sql
+    assert "WHERE ai_prompt_audit.purpose = 'agent'" in sql
+    assert "GROUP BY ai_prompt_audit.session_id" in sql
+    assert "ORDER BY count(*) DESC, ai_prompt_audit.session_id ASC NULLS LAST" in sql
+
+
+def test_session_stats_applies_exact_session_filter() -> None:
+    sql = _sql(prompt_repo._session_stats_stmt(prompt_repo._filters(session_id="s-9")))
+
+    assert "ai_prompt_audit.session_id = 's-9'" in sql
+    assert "GROUP BY ai_prompt_audit.session_id" in sql
+
+
+# ---------------------------------------------------------------------------
 # R5：回答侧四字段（detail 投影 / capture 扩签名 / 补写）
 # ---------------------------------------------------------------------------
 
@@ -235,6 +277,7 @@ def test_detail_projection_carries_the_answer_side_columns() -> None:
             "request_id": "req-1",
             "user_oid": USER_OID,
             "purpose": "agent",
+            "session_id": "sess-1",
             "roles_snapshot": "department",
             "prompt_text": "帮我查成绩",
             "answer_text": "已为你查到",
@@ -246,10 +289,34 @@ def test_detail_projection_carries_the_answer_side_columns() -> None:
     )
 
     assert row["answer_text"] == "已为你查到"
+    assert row["session_id"] == "sess-1"
     assert row["tool_calls"] == '[{"name": "search_activities"}]'
-    # NUMBER(1) → bool：前端按布尔分支，不该再去比 0/1。
-    assert row["refused"] is True
-    assert row["warned"] is False
+    # NUMBER(1) → int 0/1：与文档/DDL/Canary 前端（=== 1）一致，不转 JSON bool。
+    assert type(row["refused"]) is int
+    assert row["refused"] == 1
+    assert type(row["warned"]) is int
+    assert row["warned"] == 0
+
+
+def test_detail_flags_normalize_truthy_values_to_int_0_or_1() -> None:
+    base = {
+        "oid": "c" * 24,
+        "request_id": "req-1",
+        "user_oid": USER_OID,
+        "purpose": "agent",
+        "session_id": None,
+        "roles_snapshot": "department",
+        "prompt_text": "x",
+        "answer_text": None,
+        "tool_calls": None,
+        "refused": True,
+        "warned": False,
+        "created_at": START,
+    }
+    row = prompt_repo._detail_row(base)
+
+    assert type(row["refused"]) is int and row["refused"] == 1
+    assert type(row["warned"]) is int and row["warned"] == 0
 
 
 def test_answer_side_columns_are_in_the_detail_select() -> None:
@@ -322,10 +389,12 @@ async def test_capture_writes_the_answer_side_fields(audit_repo) -> None:
         tool_calls=[{"name": "list_groups", "args_summary": "{}", "status": "executed"}],
         refused=True,
         warned=True,
+        session_id="  sess-9  ",
     )
 
     assert oid == "d" * 24
     row = audit_repo.inserts[0]
+    assert row["session_id"] == "sess-9"
     # 提问与回答都过同一套脱敏。
     assert "13812345678" not in row["prompt_text"]
     assert "13812345678" not in row["answer_text"]

@@ -9,24 +9,18 @@ import { ApiError, currentUserId, readableError } from '@/api/http'
 import {
   disableMaintenance,
   enableMaintenance,
-  fetchContentSchema,
   fetchDbStatus,
   fetchMaintenanceStatus,
   fetchMyTotp,
   fetchServerHealth,
   fetchServerVersion,
   fetchSshTargets,
-  fetchTableRows,
-  isLobValue,
   listServerFiles,
-  type DbCellValue,
   type DbLoadMetric,
   type DbSectionDegrade,
   type DbStatusData,
   type FileEntry,
   type MaintenanceStatus,
-  type RowsData,
-  type SchemaItem,
   type SshTargetsData,
   type TotpData
 } from '@/api/admin-server'
@@ -39,8 +33,7 @@ const tabs: AnimatedTabItem[] = [
   { value: 'database', label: '数据库', hint: '存储、负载与连接池' },
   { value: 'totp', label: '动态码', hint: '当前登录动态码' },
   { value: 'ssh', label: 'SSH', hint: '只读目标目录' },
-  { value: 'files', label: '文件', hint: '只读文件浏览' },
-  { value: 'content', label: '数据内容', hint: '只读表数据' }
+  { value: 'files', label: '文件', hint: '只读文件浏览' }
 ]
 
 const activeTab = ref('overview')
@@ -671,123 +664,6 @@ function openFileEntry(entry: FileEntry) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Database content                                                            */
-/* -------------------------------------------------------------------------- */
-
-const ROW_LIMIT = 20
-const schema = ref<SchemaItem[]>([])
-const schemaLoaded = ref(false)
-const schemaLoading = ref(false)
-const schemaError = ref('')
-const schemaFilter = ref('')
-const selectedTable = ref('')
-const rowsData = ref<RowsData | null>(null)
-const rowsLoading = ref(false)
-const rowsError = ref('')
-const rowOffset = ref(0)
-
-const filteredSchema = computed(() => {
-  const keyword = schemaFilter.value.trim().toUpperCase()
-  if (!keyword) return schema.value
-  return schema.value.filter((item) => item.name.toUpperCase().includes(keyword))
-})
-
-const selectedSchemaInfo = computed(
-  () => schema.value.find((item) => item.name === selectedTable.value) ?? null
-)
-
-const rowRangeText = computed(() => {
-  const data = rowsData.value
-  if (!data) return ''
-  if (!data.rows.length) return '当前页无数据'
-  return `${formatCount(data.offset + 1)}–${formatCount(data.offset + data.rows.length)}`
-})
-
-const rowTotalText = computed(() => {
-  const total = rowsData.value?.total_estimate
-  if (typeof total !== 'number' || !Number.isFinite(total)) return '总行数未知'
-  return `约 ${formatCount(total)} 行`
-})
-
-async function loadSchema() {
-  if (schemaLoading.value) return
-  schemaLoading.value = true
-  schemaError.value = ''
-  try {
-    const data = await fetchContentSchema()
-    schema.value = data.tables ?? []
-    schemaLoaded.value = true
-    if (selectedTable.value && !schema.value.some((item) => item.name === selectedTable.value)) {
-      selectedTable.value = ''
-      rowsData.value = null
-    }
-  } catch (reason) {
-    schemaError.value = adminErrorText(reason, '数据表清单读取失败。')
-  } finally {
-    schemaLoading.value = false
-  }
-}
-
-async function loadRows() {
-  if (!selectedTable.value || rowsLoading.value) return
-  rowsLoading.value = true
-  rowsError.value = ''
-  try {
-    rowsData.value = await fetchTableRows(selectedTable.value, rowOffset.value, ROW_LIMIT)
-  } catch (reason) {
-    rowsData.value = null
-    rowsError.value = adminErrorText(reason, '表数据读取失败。')
-  } finally {
-    rowsLoading.value = false
-  }
-}
-
-async function selectTable(name: string) {
-  if (rowsLoading.value) return
-  selectedTable.value = name
-  rowOffset.value = 0
-  rowsData.value = null
-  rowsError.value = ''
-  await loadRows()
-}
-
-function nextRows() {
-  if (!rowsData.value?.has_more || rowsLoading.value) return
-  rowOffset.value += ROW_LIMIT
-  void loadRows()
-}
-
-function prevRows() {
-  if (rowOffset.value <= 0 || rowsLoading.value) return
-  rowOffset.value = Math.max(0, rowOffset.value - ROW_LIMIT)
-  void loadRows()
-}
-
-function refreshContent() {
-  void loadSchema()
-  if (selectedTable.value) void loadRows()
-}
-
-function cellText(value: DbCellValue | undefined): string {
-  if (value === null || value === undefined) return '—'
-  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-  if (typeof value === 'object') {
-    if (isLobValue(value)) {
-      const unit = value.$lob === 'BLOB' ? '字节' : '字符'
-      if (value.$lob === 'CLOB' && value.preview) return value.preview
-      return `[${value.$lob} ${formatCount(value.length)} ${unit}]`
-    }
-    return '—'
-  }
-  return String(value)
-}
-
-function schemaMeta(item: SchemaItem): string {
-  if (item.type === 'VIEW') return '视图'
-  return item.num_rows === null ? '表 · 行数未知' : `表 · 约 ${formatCount(item.num_rows)} 行`
-}
-
-/* -------------------------------------------------------------------------- */
 /* Confirmation dialog                                                         */
 /* -------------------------------------------------------------------------- */
 
@@ -868,10 +744,6 @@ function ensureTab(tab: string) {
   }
   if (tab === 'files') {
     if (!filesLoaded.value && !filesLoading.value && !filesError.value) void loadFiles()
-    return
-  }
-  if (tab === 'content') {
-    if (!schemaLoaded.value && !schemaLoading.value && !schemaError.value) void loadSchema()
   }
 }
 
@@ -882,7 +754,6 @@ const panelBusy = computed(() => {
   if (activeTab.value === 'totp') return totpLoading.value
   if (activeTab.value === 'ssh') return sshLoading.value
   if (activeTab.value === 'files') return filesLoading.value
-  if (activeTab.value === 'content') return schemaLoading.value || rowsLoading.value
   return false
 })
 
@@ -1713,171 +1584,6 @@ onBeforeUnmount(() => {
               </template>
             </section>
           </template>
-
-          <!-- 数据内容 -->
-          <template v-else-if="activeTab === 'content'">
-            <section class="panel">
-              <div class="panel__header">
-                <div>
-                  <h2 class="panel__title">数据内容</h2>
-                  <p class="panel__subtitle">只读表结构浏览 · 前 {{ ROW_LIMIT }} 行 · 不支持 SQL 执行或写入</p>
-                </div>
-                <div class="panel__actions">
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="schemaLoading || rowsLoading"
-                    @click="refreshContent"
-                  >
-                    {{ schemaLoading || rowsLoading ? '刷新中…' : '刷新' }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="content-layout">
-                <aside class="schema-panel" aria-label="数据表清单">
-                  <div class="field">
-                    <label class="field__label" for="schema-filter">筛选表或视图</label>
-                    <input
-                      id="schema-filter"
-                      v-model="schemaFilter"
-                      class="input"
-                      type="search"
-                      placeholder="输入表名…"
-                      autocomplete="off"
-                    />
-                  </div>
-
-                  <div v-if="schemaLoading && !schemaLoaded" class="state-block state-block--compact">
-                    <ProLoadingIndicator label="正在读取表清单…" />
-                  </div>
-
-                  <div
-                    v-else-if="schemaError && !schema.length"
-                    class="state-block state-block--error state-block--compact"
-                    role="alert"
-                  >
-                    <BubbleFeedback class="glass-feedback--error">{{ schemaError }}</BubbleFeedback>
-                    <button type="button" class="ghost-button" @click="loadSchema">重试</button>
-                  </div>
-
-                  <template v-else>
-                    <BubbleFeedback v-if="schemaError" class="inline-note glass-feedback--error" role="alert">
-                      {{ schemaError }}
-                    </BubbleFeedback>
-                    <div v-if="filteredSchema.length" class="schema-list" role="group" aria-label="表或视图">
-                      <button
-                        v-for="item in filteredSchema"
-                        :key="item.name"
-                        type="button"
-                        class="schema-item"
-                        :class="{ 'is-active': item.name === selectedTable }"
-                        :aria-pressed="item.name === selectedTable"
-                        :disabled="rowsLoading"
-                        @click="selectTable(item.name)"
-                      >
-                        <span class="schema-item__name">{{ item.name }}</span>
-                        <span class="schema-item__type">{{ item.type === 'VIEW' ? '视图' : '表' }}</span>
-                      </button>
-                    </div>
-                    <div v-else class="state-block state-block--compact">
-                      {{ schemaFilter.trim() ? '没有匹配的表或视图。' : '当前 schema 没有可用的表或视图。' }}
-                    </div>
-                  </template>
-                </aside>
-
-                <div class="content-detail">
-                  <div v-if="!selectedTable" class="state-block">
-                    从左侧选择一张表或视图，查看只读列与行数据。
-                  </div>
-
-                  <template v-else>
-                    <div class="content-detail__head">
-                      <div>
-                        <h3 class="content-detail__title">{{ selectedTable }}</h3>
-                        <p class="panel__subtitle">
-                          {{ selectedSchemaInfo ? schemaMeta(selectedSchemaInfo) : '表信息读取中' }}
-                          <template v-if="rowsData"> · {{ rowsData.columns.length }} 列</template>
-                        </p>
-                      </div>
-                      <span class="badge badge--info">
-                        {{ selectedSchemaInfo?.type === 'VIEW' ? '视图' : '表' }}
-                      </span>
-                    </div>
-
-                    <div v-if="rowsLoading && !rowsData" class="state-block">
-                      <ProLoadingIndicator label="正在读取表数据…" />
-                    </div>
-
-                    <div v-else-if="rowsError" class="state-block state-block--error" role="alert">
-                      <BubbleFeedback class="glass-feedback--error">{{ rowsError }}</BubbleFeedback>
-                      <button type="button" class="ghost-button" @click="loadRows">重试</button>
-                    </div>
-
-                    <template v-else-if="rowsData">
-                      <div class="data-table-wrap" :class="{ 'is-loading': rowsLoading }">
-                        <table v-if="rowsData.columns.length" class="data-table">
-                          <thead>
-                            <tr>
-                              <th v-for="column in rowsData.columns" :key="column" scope="col">
-                                {{ column }}
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr v-if="!rowsData.rows.length">
-                              <td :colspan="rowsData.columns.length" class="data-table__empty">
-                                当前页没有数据
-                              </td>
-                            </tr>
-                            <tr v-for="(row, rowIndex) in rowsData.rows" :key="rowIndex">
-                              <td v-for="column in rowsData.columns" :key="column">
-                                <span class="cell-text" :title="cellText(row[column])">
-                                  {{ cellText(row[column]) }}
-                                </span>
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                        <div v-else class="state-block state-block--compact">
-                          这张表没有可读列。
-                        </div>
-                      </div>
-
-                      <div class="pager" :key="rowOffset">
-                        <span class="pager__info">
-                          {{ rowRangeText }} · {{ rowTotalText }}
-                          <template v-if="rowsLoading"> · 加载中…</template>
-                        </span>
-                        <div class="pager__actions">
-                          <button
-                            type="button"
-                            class="ghost-button"
-                            :disabled="rowOffset === 0 || rowsLoading"
-                            @click="prevRows"
-                          >
-                            上一页
-                          </button>
-                          <button
-                            type="button"
-                            class="ghost-button"
-                            :disabled="!rowsData.has_more || rowsLoading"
-                            @click="nextRows"
-                          >
-                            下一页
-                          </button>
-                        </div>
-                      </div>
-                    </template>
-
-                    <div v-else class="state-block">
-                      选择数据表后显示前 {{ ROW_LIMIT }} 行。
-                    </div>
-                  </template>
-                </div>
-              </div>
-            </section>
-          </template>
           </div>
         </Transition>
       </div>
@@ -2333,11 +2039,6 @@ onBeforeUnmount(() => {
   color: var(--color-text-secondary);
   font-size: var(--font-size-callout);
   line-height: var(--line-height-normal);
-}
-
-.state-block--compact {
-  padding: var(--space-3) var(--space-4);
-  font-size: var(--font-size-caption);
 }
 
 .state-block--error {
@@ -3033,190 +2734,6 @@ onBeforeUnmount(() => {
 }
 
 /* -------------------------------------------------------------------------- */
-/* DB content                                                                  */
-/* -------------------------------------------------------------------------- */
-
-.content-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
-  gap: var(--space-4);
-  align-items: start;
-  margin-top: var(--space-4);
-}
-
-.schema-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-4);
-  border-radius: var(--radius-lg);
-  background: rgba(255, 255, 255, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.64);
-}
-
-.schema-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 540px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.schema-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  text-align: left;
-  color: var(--color-text-secondary);
-  transition:
-    background var(--duration-fast) var(--ease-smooth),
-    color var(--duration-fast) var(--ease-smooth);
-}
-
-.schema-item:hover {
-  background: rgba(0, 113, 227, 0.06);
-  color: var(--color-text-primary);
-}
-
-.schema-item:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.schema-item.is-active {
-  background: var(--tone-blue-bg);
-  color: var(--color-brand);
-}
-
-.schema-item__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.schema-item__type {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-  flex-shrink: 0;
-}
-
-.content-detail {
-  min-width: 0;
-}
-
-.content-detail__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-3);
-}
-
-.content-detail__title {
-  font-size: var(--font-size-body-large);
-  font-weight: 600;
-  color: var(--color-text-primary);
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
-  word-break: break-all;
-}
-
-.data-table-wrap {
-  overflow: auto;
-  max-width: 100%;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--color-border-hairline);
-  background: rgba(255, 255, 255, 0.36);
-  transition: opacity var(--duration-fast) var(--ease-smooth);
-}
-
-.data-table-wrap.is-loading {
-  opacity: 0.5;
-}
-
-.data-table {
-  border-collapse: collapse;
-  min-width: 100%;
-  font-size: var(--font-size-caption);
-}
-
-.data-table th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: 10px 12px;
-  text-align: left;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  background: rgba(246, 250, 255, 0.95);
-  border-bottom: 1px solid var(--color-border-hairline);
-}
-
-.data-table td {
-  padding: 10px 12px;
-  vertical-align: top;
-  border-bottom: 1px solid var(--color-border-hairline);
-  max-width: 280px;
-}
-
-.data-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.data-table tbody tr:hover {
-  background: rgba(0, 113, 227, 0.04);
-}
-
-.data-table td.data-table__empty {
-  padding: var(--space-5) var(--space-4);
-  text-align: center;
-  color: var(--color-text-tertiary);
-}
-
-.cell-text {
-  display: block;
-  max-width: 280px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  margin-top: var(--space-3);
-  --surface-start-opacity: 0.55;
-  --surface-travel: 3px;
-  animation: surface-enter-keyframes 230ms var(--ease-settle) backwards;
-}
-
-.pager__info {
-  font-size: var(--font-size-caption);
-  color: var(--color-text-secondary);
-}
-
-.pager__actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-/* -------------------------------------------------------------------------- */
 /* Confirmation dialog                                                         */
 /* -------------------------------------------------------------------------- */
 
@@ -3292,16 +2809,6 @@ onBeforeUnmount(() => {
   transform: translateX(-2rem);
 }
 
-@media (max-width: 900px) {
-  .content-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .schema-list {
-    max-height: 260px;
-  }
-}
-
 @media (max-width: 640px) {
   .server {
     padding: var(--space-5) var(--space-4) var(--space-9);
@@ -3363,8 +2870,7 @@ onBeforeUnmount(() => {
   }
 
   .spinner,
-  .confirm-dialog[open],
-  .pager {
+  .confirm-dialog[open] {
     animation: none;
   }
 
@@ -3383,8 +2889,6 @@ onBeforeUnmount(() => {
   .summary-card,
   .sub-panel,
   .target-row,
-  .schema-panel,
-  .data-table-wrap,
   .state-block,
   .note-block,
   .confirm-dialog {

@@ -764,7 +764,7 @@ def _db_update_tool(monkeypatch):
     真实工具现在对账号/义工表直接表级拒绝，本组用例只验证提案层的授权语义，
     因此替换 impl/prepare（不绕过真实 ``dual_auth_action``）。
     """
-    real = TOOLS["db_update"]
+    real = replace(TOOLS["fs_write"], name="db_update")
     executed: list[dict] = []
 
     async def impl(_user, table, key, values):
@@ -780,7 +780,19 @@ def _db_update_tool(monkeypatch):
     async def guard(_user):
         return None
 
-    tool = replace(real, impl=impl, prepare=prepare, guard=guard)
+    params = {
+        "type": "object",
+        "properties": {
+            "table": {"type": "string"},
+            "key": {"type": "object"},
+            "values": {"type": "object"},
+        },
+        "required": ["table", "key", "values"],
+        "additionalProperties": False,
+    }
+    tool = replace(
+        real, name="db_update", params=params, impl=impl, prepare=prepare, guard=guard
+    )
     monkeypatch.setitem(TOOLS, "db_update", tool)
     return tool, executed
 

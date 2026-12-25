@@ -19,8 +19,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
+import time
 from uuid import uuid4
 
 from fastapi import (
@@ -34,7 +36,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 
 from db import backends
-from services import ssh_bridge, ssh_danger
+from services import credential_guard, ssh_bridge, ssh_danger
 from services.ai import routing as ai_routing
 from services.ai import textgen
 from services.ai import thinking as ai_thinking
@@ -407,13 +409,31 @@ def _valid_size(value) -> bool:
     )
 
 
+_OUTPUT_SCAN_WINDOW_CHARS = 1024
+_OUTPUT_REDACTED_PLACEHOLDER = "\n[回显已拦截：检测到受保护内容]\n"
+
+
 async def _pump_output(
     websocket: WebSocket,
     session: ssh_bridge.SshSession,
     transcript: SessionTranscript | None = None,
     transcript_lock: asyncio.Lock | None = None,
+    *,
+    operator_oid: str = "",
+    operator_name: str = "",
+    session_id: str = "",
+    guard_state: dict | None = None,
 ) -> None:
-    """SSH → WS：分片下发，进程退出时补一个 exit 帧再收尾。"""
+    """SSH → WS：分片下发，进程退出时补一个 exit 帧再收尾。
+
+    输出侧兜底：命令分类可能被交互式读取/历史命令绕过，这里对回显再做一次
+    高置信扫描；命中后不再下发原文，并持续抑制到下一次安全命令开始。
+    """
+    state = (
+        guard_state
+        if guard_state is not None
+        else {"tainted": False, "leak_logged": False, "tail": ""}
+    )
     try:
         while True:
             chunk = await session.read_output()
@@ -423,6 +443,70 @@ async def _pump_output(
                 await _close(websocket, 1000, "process exited")
                 return
             if chunk:
+                window = str(state.get("tail") or "") + chunk
+                state["tail"] = window[-_OUTPUT_SCAN_WINDOW_CHARS:]
+                hit = (
+                    None
+                    if state.get("tainted")
+                    else ssh_danger.scan_credential_output(window)
+                )
+                if hit is not None:
+                    state["tainted"] = True
+                if state.get("tainted"):
+                    if hit is not None and not state.get("leak_logged"):
+                        state["leak_logged"] = True
+                        if transcript is not None:
+                            if transcript_lock is not None:
+                                async with transcript_lock:
+                                    transcript.append_output(
+                                        _OUTPUT_REDACTED_PLACEHOLDER
+                                    )
+                            else:
+                                transcript.append_output(
+                                    _OUTPUT_REDACTED_PLACEHOLDER
+                                )
+                        _, blocked = (
+                            await credential_guard.record_credential_refusal(
+                                operator_oid,
+                                operator_name,
+                                source="web_ssh_output",
+                                stage="output",
+                                pattern=hit,
+                                session_id=session_id,
+                            )
+                        )
+                        await _send_quietly(
+                            websocket,
+                            {
+                                "type": "error",
+                                "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                                "detail": "检测到受保护内容，回显已阻止并记录审计",
+                            },
+                        )
+                        await _send_quietly(
+                            websocket,
+                            {
+                                "type": "output",
+                                "data": (
+                                    "\r\n\x1b[31m[已拦截] 检测到受保护内容，"
+                                    "回显已阻止并记录审计\x1b[0m\r\n"
+                                ),
+                            },
+                        )
+                        if blocked:
+                            await _send_quietly(
+                                websocket,
+                                {
+                                    "type": "error",
+                                    "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                                    "detail": "SSH 终端已禁用：24 小时内累计 3 次危险操作请求",
+                                },
+                            )
+                            await _close(
+                                websocket, ssh_bridge.WS_CLOSE_BLOCKED, "SSH 终端已禁用"
+                            )
+                            return
+                    continue
                 if transcript is not None:
                     if transcript_lock is not None:
                         async with transcript_lock:
@@ -581,10 +665,23 @@ async def _pump_input(
     transcript: SessionTranscript | None = None,
     transcript_lock: asyncio.Lock | None = None,
     session_id: str = "",
+    guard_state: dict | None = None,
+    session_opened_at: float = 0.0,
 ) -> str:
-    """WS → SSH；返回关闭原因（只用于审计）。"""
+    """WS → SSH；返回关闭原因（只用于审计）。
+
+    输入侧拦截：先用影子缓冲试跑本帧，得到「本帧将完成的命令行」；命中凭证
+    规则时整帧不写入远端（危险命令不会到达 shell），必要时发 Ctrl-U 清掉远端
+    已敲入的半行，记录审计并返回错误帧。
+    """
     buffer = CommandLineBuffer()
     pending = pending if pending is not None else set()
+    state = (
+        guard_state
+        if guard_state is not None
+        else {"tainted": False, "leak_logged": False, "tail": ""}
+    )
+    last_block_check = 0.0
     while True:
         try:
             message = await asyncio.wait_for(
@@ -614,6 +711,39 @@ async def _pump_input(
             )
             continue
 
+        if operator_oid:
+            if credential_guard.is_blocked_since(operator_oid, session_opened_at):
+                await _send_quietly(
+                    websocket,
+                    {
+                        "type": "error",
+                        "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                        "detail": "SSH 终端已禁用：24 小时内累计 3 次危险操作请求",
+                    },
+                )
+                await _close(websocket, ssh_bridge.WS_CLOSE_BLOCKED, "SSH 终端已禁用")
+                return "blocked"
+            # DB 校验用轻量节流缓存，避免每键都查库。
+            now = time.monotonic()
+            if now - last_block_check >= 2.0:
+                last_block_check = now
+                try:
+                    if await ssh_danger.is_blocked(operator_oid):
+                        await _send_quietly(
+                            websocket,
+                            {
+                                "type": "error",
+                                "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                                "detail": "SSH 终端已禁用：24 小时内累计 3 次危险操作请求",
+                            },
+                        )
+                        await _close(
+                            websocket, ssh_bridge.WS_CLOSE_BLOCKED, "SSH 终端已禁用"
+                        )
+                        return "blocked"
+                except Exception:  # noqa: BLE001 - 查询失败不打断终端
+                    pass
+
         kind = message.get("type")
 
         if kind == "input":
@@ -629,14 +759,104 @@ async def _pump_input(
                     websocket, {"type": "error", "detail": "输入过长（单条上限 8KB）"}
                 )
                 continue
+            probe = copy.deepcopy(buffer)
+            lines = probe.feed(data)
+            if probe.unsupported:
+                # 无法在服务端推断结果的编辑键：整帧拒发，避免影子缓冲与真实
+                # shell 不一致导致绕过（不计入凭证三次禁令）。
+                had_pending = bool(buffer.pending)
+                if had_pending:
+                    try:
+                        await session.write("\x15")
+                    except (OSError, RuntimeError):
+                        await _send_quietly(
+                            websocket, {"type": "error", "detail": "终端连接已断开"}
+                        )
+                        return "write_failed"
+                buffer = CommandLineBuffer()
+                await _send_quietly(
+                    websocket,
+                    {
+                        "type": "output",
+                        "data": (
+                            "\r\n\x1b[31m[已拦截] 不支持 Tab 补全/历史命令/"
+                            "光标编辑，请直接输入完整命令\x1b[0m\r\n"
+                        ),
+                    },
+                )
+                continue
+            match = None
+            blocked_command = ""
+            for command in lines:
+                match = ssh_danger.classify_terminal_command(command)
+                if match is not None:
+                    blocked_command = command
+                    break
+            if match is not None:
+                had_pending = bool(buffer.pending)
+                if had_pending:
+                    try:
+                        await session.write("\x15")
+                    except (OSError, RuntimeError):
+                        await _send_quietly(
+                            websocket, {"type": "error", "detail": "终端连接已断开"}
+                        )
+                        return "write_failed"
+                buffer = CommandLineBuffer()
+                _, blocked = await credential_guard.record_credential_refusal(
+                    operator_oid,
+                    operator_name,
+                    source="web_ssh_input",
+                    stage="input",
+                    pattern=match.pattern,
+                    command_head=credential_guard.command_head(blocked_command),
+                    session_id=session_id,
+                )
+                await _send_quietly(
+                    websocket,
+                    {
+                        "type": "error",
+                        "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                        "detail": "命令涉及读取受保护资源或凭证，已拒绝执行并记录审计",
+                    },
+                )
+                await _send_quietly(
+                    websocket,
+                    {
+                        "type": "output",
+                        "data": (
+                            "\r\n\x1b[31m[已拦截] 命令涉及读取受保护资源或凭证，"
+                            "已拒绝执行并记录审计\x1b[0m\r\n"
+                        ),
+                    },
+                )
+                if blocked:
+                    await _send_quietly(
+                        websocket,
+                        {
+                            "type": "error",
+                            "code": credential_guard.CREDENTIAL_BLOCKED_ERROR_CODE,
+                            "detail": "SSH 终端已禁用：24 小时内累计 3 次危险操作请求",
+                        },
+                    )
+                    await _close(
+                        websocket, ssh_bridge.WS_CLOSE_BLOCKED, "SSH 终端已禁用"
+                    )
+                    return "blocked"
+                continue
             try:
                 if transcript_lock is not None:
                     await transcript_lock.acquire()
                 try:
+                    if lines:
+                        state["tainted"] = False
+                        state["leak_logged"] = False
+                        state["tail"] = ""
                     await session.write(data)
+                    buffer = probe
                     # 只解析已经写成功的输入：写失败说明这行没到达远端，不该留成命令。
                     # 与输出泵共用一把锁，保证「命令登记」先于其后的回显到达。
-                    for command in buffer.feed(data):
+                    for command in lines:
                         if operator_oid:
                             completed = (
                                 transcript.start_command(command)
@@ -694,6 +914,24 @@ async def _pump_input(
         await _send_quietly(
             websocket, {"type": "error", "detail": "未知消息类型"}
         )
+
+
+async def _drain_audit_tasks(tasks: set[asyncio.Task]) -> None:
+    """等所有已排队的命令审计落库；外层取消也要把清理走完。"""
+    pending = [task for task in tasks if not task.done()]
+    if not pending:
+        return
+    gather = asyncio.gather(*pending, return_exceptions=True)
+    while not gather.done():
+        try:
+            await asyncio.shield(gather)
+        except asyncio.CancelledError:
+            # 断开/取消瞬间不能丢最后几条审计：吞掉取消，继续等写完。
+            continue
+    try:
+        gather.result()
+    except Exception:  # noqa: BLE001 - return_exceptions 已兜底
+        pass
 
 
 @router.websocket("/ws")
@@ -773,6 +1011,7 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
     operator_name = ""
     transcript = SessionTranscript()
     transcript_lock = asyncio.Lock()
+    guard_state = {"tainted": False, "leak_logged": False, "tail": ""}
     reason = "client"
     try:
         try:
@@ -797,8 +1036,18 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
             log_type="system_ssh",
         )
 
+        session_opened_at = time.monotonic()
         output_task = asyncio.create_task(
-            _pump_output(websocket, session, transcript, transcript_lock)
+            _pump_output(
+                websocket,
+                session,
+                transcript,
+                transcript_lock,
+                operator_oid=operator_oid,
+                operator_name=operator_name,
+                session_id=session_id,
+                guard_state=guard_state,
+            )
         )
         reason = await _pump_input(
             websocket,
@@ -809,6 +1058,8 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
             transcript,
             transcript_lock,
             session_id,
+            guard_state=guard_state,
+            session_opened_at=session_opened_at,
         )
     except WebSocketDisconnect:
         reason = "client"
@@ -819,9 +1070,8 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
                 session.close()
             if output_task is not None:
                 output_task.cancel()
-                # gather 收掉异常；外层被取消时 CancelledError 会继续向上传，
-                # 不会被这里捕获忽略（registry 释放放在内层 finally）。
-                await asyncio.gather(output_task, return_exceptions=True)
+            # 先把当前命令封口并排进审计队列，再等待任何协程：外层被取消时
+            # 也不会漏掉最后一条命令审计。
             completed = transcript.finish()
             if completed is not None and operator_oid:
                 cmd, out, truncated = completed
@@ -834,10 +1084,15 @@ async def open_terminal(websocket: WebSocket, ticket: str = Query(default="")):
                     output_truncated=truncated,
                     session_id=session_id,
                 )
+            if output_task is not None:
+                try:
+                    await asyncio.gather(output_task, return_exceptions=True)
+                except asyncio.CancelledError:
+                    pass
             if audit_tasks:
                 # 等命令审计落库：断开瞬间还在排队的几条不能丢。审计自身
                 # 捕获所有异常，return_exceptions 只处理调度层的意外。
-                await asyncio.gather(*audit_tasks, return_exceptions=True)
+                await _drain_audit_tasks(audit_tasks)
         finally:
             registry.release(operator_oid)
             await audit_system_op(

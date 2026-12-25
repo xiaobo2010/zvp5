@@ -629,7 +629,7 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --el-table-bg-color: var(--yg-bg-surface);
   --el-table-tr-bg-color: var(--yg-bg-surface);
   --el-table-header-bg-color: var(--yg-bg-surface-sunken);
-  --el-table-row-hover-bg-color: rgba(73, 244, 226, 0.06);
+  --el-table-row-hover-bg-color: var(--phi-row-hover);
   --el-table-border-color: rgba(244, 246, 248, 0.08);
   --el-table-text-color: var(--yg-text-primary);
   --el-table-header-text-color: var(--yg-text-tertiary);
@@ -866,7 +866,7 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --el-table-border-color: var(--yg-border-subtle);
   --el-table-header-text-color: var(--yg-text-tertiary);
   --el-table-text-color: var(--yg-text-primary);
-  --el-table-row-hover-bg-color: var(--yg-bg-hover);
+  --el-table-row-hover-bg-color: var(--phi-row-hover);
   color: var(--yg-text-primary);
 }
 
@@ -883,7 +883,7 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
 .yg-phi .el-table .el-table__body tr:hover > td.el-table__cell,
 .yg-phi .el-table .el-table__body tr.hover-row > td.el-table__cell,
 .yg-phi .el-table .el-table__body tr.current-row > td.el-table__cell {
-  background-color: var(--yg-bg-hover);
+  background-color: var(--phi-row-hover);
 }
 
 /* 暗色下的状态/身份标签：保留软底，但文字改成亮色 */
@@ -932,6 +932,7 @@ html.dark .yg-phi .yg-glass-nav--v2.yg-glass-nav--portrait::after {
   --phi-accent: #49f4e2;
   --phi-accent-ink: #49f4e2;
   --phi-accent-soft: rgba(73, 244, 226, 0.18);
+  --phi-row-hover: color-mix(in srgb, var(--phi-accent) 18%, var(--phi-panel));
   --phi-accent-glow: rgba(73, 244, 226, 0.42);
   --phi-line: rgba(244, 246, 248, 0.14);
   --phi-line-strong: rgba(244, 246, 248, 0.24);
@@ -1028,6 +1029,7 @@ html[data-theme='light'] .yg-phi {
   --phi-accent: #007a70;
   --phi-accent-ink: #007a70;
   --phi-accent-soft: rgba(11, 159, 147, 0.13);
+  --phi-row-hover: color-mix(in srgb, var(--phi-accent) 13%, var(--phi-panel));
   --phi-accent-glow: rgba(11, 159, 147, 0.34);
   --phi-breathe: #008b73;
   --phi-breathe-strong: rgba(0, 139, 115, 0.075);
@@ -1848,8 +1850,8 @@ html[data-theme='light'] .yg-phi .el-switch.is-checked .el-switch__core {
   --el-table-border-color: var(--phi-line);
   --el-table-header-text-color: var(--phi-ink-3);
   --el-table-text-color: var(--phi-ink);
-  --el-table-row-hover-bg-color: var(--phi-accent-soft);
-  --el-table-current-row-bg-color: var(--phi-accent-soft);
+  --el-table-row-hover-bg-color: var(--phi-row-hover);
+  --el-table-current-row-bg-color: var(--phi-row-hover);
   --el-fill-color-lighter: var(--phi-panel-hi);
 }
 
@@ -1867,8 +1869,31 @@ html[data-theme='light'] .yg-phi .el-switch.is-checked .el-switch__core {
 }
 
 .yg-phi .el-table .el-table__body tr:hover > td.el-table__cell,
-.yg-phi .el-table .el-table__body tr.hover-row > td.el-table__cell {
-  background-color: var(--phi-accent-soft);
+.yg-phi .el-table .el-table__body tr.hover-row > td.el-table__cell,
+.yg-phi .el-table .el-table__body tr.current-row > td.el-table__cell {
+  background-color: var(--phi-row-hover);
+}
+
+/* 固定列保险：sticky 单元格必须实色底，横向滚动时才不会透出下层列文字 */
+.yg-phi .el-table .el-table__body tr > td.el-table-fixed-column--left,
+.yg-phi .el-table .el-table__body tr > td.el-table-fixed-column--right {
+  background-color: var(--phi-panel);
+}
+
+/* 斑马纹行同样要把实色底带到固定列，否则横向滚动时与同行其他列底色不一致；
+   放在 hover / current-row 之前，保持这些状态优先。 */
+.yg-phi .el-table .el-table__body tr.el-table__row--striped > td.el-table-fixed-column--left,
+.yg-phi .el-table .el-table__body tr.el-table__row--striped > td.el-table-fixed-column--right {
+  background-color: var(--el-fill-color-lighter, var(--phi-panel-hi));
+}
+
+.yg-phi .el-table .el-table__body tr:hover > td.el-table-fixed-column--left,
+.yg-phi .el-table .el-table__body tr:hover > td.el-table-fixed-column--right,
+.yg-phi .el-table .el-table__body tr.hover-row > td.el-table-fixed-column--left,
+.yg-phi .el-table .el-table__body tr.hover-row > td.el-table-fixed-column--right,
+.yg-phi .el-table .el-table__body tr.current-row > td.el-table-fixed-column--left,
+.yg-phi .el-table .el-table__body tr.current-row > td.el-table-fixed-column--right {
+  background-color: var(--phi-row-hover);
 }
 
 /* ElPagination：去掉方块页码底，选中页只留文字强调 + 底部细标记 */

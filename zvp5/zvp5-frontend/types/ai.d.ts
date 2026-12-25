@@ -196,6 +196,8 @@ export interface AiPromptAuditRecord {
   purpose: string | null
   /** 留痕时刻的角色快照（逗号分隔的角色标识）。 */
   roles_snapshot: string | null
+  /** 会话标识；历史记录未采集时为 null。 */
+  session_id: string | null
   /** 正文长度（后端 LENGTH），用来判断这条值不值得点开。 */
   prompt_chars: number
   created_at: string
@@ -209,17 +211,35 @@ export interface AiPromptAuditDetail {
   request_id: string | null
   purpose: string | null
   roles_snapshot: string | null
+  /** 会话标识；历史记录未采集时为 null。 */
+  session_id: string | null
   /** 已脱敏、截断后的正文；null 表示库里就是空的。 */
   prompt_text: string | null
   /** assistant 最终回复文本；null 表示没有留存。 */
   answer_text: string | null
   /** 工具调用 JSON 数组文本（[{name,args_summary,result_summary,status}]）；null 表示没有。 */
   tool_calls: string | null
-  /** 1 表示该次调用被安全策略拒答。 */
-  refused: number
-  /** 1 表示该次调用命中了安全警告。 */
-  warned: number
+  /** 1 / true 表示该次调用被安全策略拒答（兼容后端返回 number 或 JSON boolean）。 */
+  refused: number | boolean
+  /** 1 / true 表示该次调用命中了安全警告（兼容后端返回 number 或 JSON boolean）。 */
+  warned: number | boolean
   created_at: string
+}
+
+/** /ai/prompts/stats 里的一条会话桶；session_id 为 null 表示历史记录未采集。 */
+export interface AiPromptSessionStat {
+  session_id: string | null
+  prompts: number
+  users: number
+  first_at: string | null
+  last_at: string | null
+}
+
+/** /ai/prompts/stats：窗口内的会话统计与会话数。 */
+export interface AiPromptStats {
+  total: number
+  session_count: number
+  sessions: AiPromptSessionStat[]
 }
 
 export interface AiOcrEngineRecord {

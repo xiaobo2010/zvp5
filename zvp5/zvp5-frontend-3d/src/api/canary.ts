@@ -1,4 +1,4 @@
-// Minimal ZVMS API client for the Astra-Alpha 3D theme.
+// Minimal ZVMS API client for the Astra 3D theme.
 //
 // The theme speaks the same public API conventions as the other ZVMS themes
 // (Bearer token in localStorage, legacy `{status, data}` envelopes, the Xuehai
@@ -98,7 +98,7 @@ function token(): string {
 }
 
 /**
- * Xuehai device identity, mirrored from the canary client: the native browser
+ * Xuehai device identity, mirrored from the main frontend client: the native browser
  * bridge exposes the raw user id; the data-center App only has it in the UA.
  * The backend uses this header as the device subject for login/device guards.
  */
@@ -290,13 +290,13 @@ export function isAuthError(reason: unknown): boolean {
 
 export async function fetchProfile(): Promise<CanaryUser> {
   const id = currentUserId()
-  if (!id) throw new CanaryApiError('请先登录 canary 账号。', 401)
+  if (!id) throw new CanaryApiError('请先登录 ZVMS 账号。', 401)
   return canaryRequest<CanaryUser>(`/v1/users/${encodeURIComponent(id)}`)
 }
 
 export async function fetchTime(): Promise<CanaryTime> {
   const id = currentUserId()
-  if (!id) throw new CanaryApiError('请先登录 canary 账号。', 401)
+  if (!id) throw new CanaryApiError('请先登录 ZVMS 账号。', 401)
   return canaryRequest<CanaryTime>(`/v1/users/${encodeURIComponent(id)}/time`)
 }
 
@@ -310,7 +310,7 @@ export async function fetchActivities(
   classId = ''
 ): Promise<CanaryActivityPage> {
   const id = currentUserId()
-  if (!id) throw new CanaryApiError('请先登录 canary 账号。', 401)
+  if (!id) throw new CanaryApiError('请先登录 ZVMS 账号。', 401)
 
   if (scope === 'mine') {
     return canaryRequest<CanaryActivityPage>(

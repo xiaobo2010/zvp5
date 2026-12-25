@@ -939,6 +939,7 @@ async def submit(
                 user=dict(user),
                 purpose=executor.PURPOSE_AGENT,
                 messages=[{"role": "user", "content": text}],
+                session_id=ai_session.conversation_session(conversation_oid),
             )
             await _reject_unsafe(
                 user,

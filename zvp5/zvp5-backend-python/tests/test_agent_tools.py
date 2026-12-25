@@ -18,11 +18,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi import HTTPException
 
 from services.agent import tools
 from services.agent.tool_impl import AgentError
-from util.permission import volunteer_member
 
 ADMIN = {"id": "000000000000000000000001", "per": ["admin"]}
 DEPARTMENT = {"id": "000000000000000000000002", "per": ["department"]}
@@ -138,7 +136,7 @@ def test_department_specs_expose_all_tools_after_open_permissions() -> None:
 
     assert len(names) == len(tools.TOOLS)
     assert set(names) == set(tools.TOOLS)
-    assert {"fs_list", "db_ddl", "ssh_exec", "host_exec", "nginx_ip_ban_add"} <= set(names)
+    assert {"fs_list", "fs_edit", "ssh_exec", "host_exec", "nginx_ip_ban_add"} <= set(names)
 
 
 def test_platform_help_is_declared_for_both_ai_roles() -> None:

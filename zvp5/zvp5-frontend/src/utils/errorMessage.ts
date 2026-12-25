@@ -64,6 +64,7 @@ export const EN_ERROR_MESSAGES: Record<string, string> = {
   'Permission denied': '没有权限执行该操作',
   SSH_BLOCKED_DANGER_LIMIT: '24 小时内累计 3 次危险 SSH 请求，已禁止使用 SSH 终端',
   SSH_SUGGEST_DANGEROUS: '该操作可能中断线上服务或读取危险凭证，已拒绝生成并记录警告',
+  SSH_UNKNOWN_TARGET: 'SSH 目标服务器不存在或已下线，请刷新页面后重试',
   'User not found': '用户不存在',
   'User not in any class': '该用户不属于任何班级',
   'Attachment not found': '附件不存在',

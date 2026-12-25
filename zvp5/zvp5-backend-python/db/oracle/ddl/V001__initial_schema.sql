@@ -1776,6 +1776,7 @@ CREATE TABLE ai_prompt_audit (
   user_oid VARCHAR2(32 CHAR),
   roles_snapshot VARCHAR2(64 CHAR),
   purpose VARCHAR2(24 CHAR),
+  session_id VARCHAR2(128 CHAR),
   prompt_text CLOB,
   answer_text CLOB,
   tool_calls CLOB,
@@ -2188,6 +2189,16 @@ END;
 BEGIN
   EXECUTE IMMEDIATE '
 CREATE INDEX ix_ai_prompt_audit_created ON ai_prompt_audit (created_at)';
+EXCEPTION
+  WHEN OTHERS THEN
+    IF SQLCODE NOT IN (-955, -1408) THEN RAISE; END IF;
+END;
+/
+
+-- AI_PROMPT_AUDIT 的会话统计索引（V059）：按 session_id 过滤/聚合 + 时间排序。
+BEGIN
+  EXECUTE IMMEDIATE '
+CREATE INDEX ix_ai_prompt_audit_session_created ON ai_prompt_audit (session_id, created_at)';
 EXCEPTION
   WHEN OTHERS THEN
     IF SQLCODE NOT IN (-955, -1408) THEN RAISE; END IF;

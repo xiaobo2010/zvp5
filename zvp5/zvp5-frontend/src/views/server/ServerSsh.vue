@@ -57,6 +57,8 @@ let connectTimer: number | null = null
 let riskResolver: ((ok: boolean) => void) | null = null
 // 风险框的结论先暂存,等 @closed 再结算;null 表示当前没有待结算的结论。
 let riskVerdict: boolean | null = null
+// 同一次连接里服务端会连发多帧 error + close，warning 只提示一次，避免刷屏。
+let warningNotified = false
 
 const CONNECT_TIMEOUT_MS = 15000
 const riskVisible = ref(false)
@@ -171,7 +173,14 @@ function resetForTargetChange() {
   term?.reset()
   status.value = 'idle'
   banner.value = ''
+  warningNotified = false
   scrolledUp.value = false
+}
+
+function notifyWarningOnce(message: string) {
+  if (warningNotified) return
+  warningNotified = true
+  ElMessage.warning(message)
 }
 
 watch(selectedTarget, (next, previous) => {
@@ -436,7 +445,7 @@ function stopPing() {
 interface OutFrame {
   type: string
   data?: string
-  code?: number
+  code?: number | string
   detail?: string
 }
 
@@ -458,6 +467,15 @@ function handleFrame(event: MessageEvent) {
     return
   }
   if (frame.type === 'error') {
+    if (frame.code === 'SSH_CREDENTIAL_BLOCKED') {
+      const detail =
+        typeof frame.detail === 'string' && frame.detail
+          ? frame.detail
+          : t('server.ssh.credentialBlocked')
+      banner.value = detail
+      notifyWarningOnce(detail)
+      return
+    }
     banner.value = t('server.ssh.outputError', { detail: frame.detail || '' })
     return
   }
@@ -523,6 +541,7 @@ function startTerminal(voirTicket: string) {
   teardown()
   status.value = 'connecting'
   banner.value = ''
+  warningNotified = false
   ensureTerminal()
   term?.reset()
   scrolledUp.value = false
@@ -546,8 +565,10 @@ function startTerminal(voirTicket: string) {
     }
     stopPing()
     if (event.code !== 1000 && reason) {
-      banner.value = reason
-      ElMessage.warning(reason)
+      // 保留前面 error 帧里更具体的说明，不要被通用的关闭码文案覆盖。
+      const message = banner.value || reason
+      banner.value = message
+      notifyWarningOnce(message)
     }
     ws = null
   }

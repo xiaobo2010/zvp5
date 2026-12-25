@@ -321,7 +321,7 @@ async def audit_system_op(
 async def require_dual_auth(operator: dict, code: str, *, action: str) -> str:
     """校验「另一位管理员」的动态码，成功返回审批人 oid。
 
-    ``action`` 是调用方的动作标识（如 ``"web_ssh"`` / ``"db_ddl"``），会写进
+    ``action`` 是调用方的动作标识（如 ``"web_ssh"``），会写进
     审计与使用记录，便于回溯某个动态码到底批准了什么。
     """
     operator_oid = _operator_oid(operator)

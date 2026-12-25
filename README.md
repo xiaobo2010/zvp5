@@ -52,7 +52,6 @@
 **服务端（管理员运维台）**
 
 - 数据库监控：表存储占用、行数、表空间容量、近期负载；保留期清理与备份
-- 数据库内容管理：按表浏览与编辑
 - 文件管理（根目录 jail，越界 403）
 - Web SSH 终端：多目标、双人 TOTP + 一次性 ticket、并发上限、审计留痕
 - 在线设置中心与用户配额、维护模式开关、角色策略、双人 TOTP 管理
@@ -78,9 +77,9 @@
 | --- | --- |
 | 前端 | Vue 3.5 · Vite（rolldown-vite）· TypeScript 5.8 · Element Plus 2.10 · Pinia 3 · vue-router 4 · vue-i18n 11（中/英）· UnoCSS · vite-plugin-pwa · Chart.js · Monaco · xterm |
 | 后端 | FastAPI 0.162 · Pydantic 2.14 · SQLAlchemy 2.0 async · python-oracledb（thin 模式）· python-socketio · APScheduler（14 个周期任务）· Redis（可选读穿缓存） |
-| 数据库 | Oracle Autonomous Database（唯一运行时数据库；DDL 版本化在 `zvp5/zvp5-backend-python/db/oracle/ddl/`，53 个版本） |
+| 数据库 | Oracle Autonomous Database（唯一运行时数据库；DDL 版本化在 `zvp5/zvp5-backend-python/db/oracle/ddl/`，58 个版本） |
 | 部署 | systemd + nginx + uvicorn（:8018）· GitHub Actions 发布流水线 |
-| 测试 | pytest（后端 253 个测试文件）· Vitest（前端 105 个 spec）· Cypress |
+| 测试 | pytest（后端 273 个测试文件）· Vitest（前端 142 个 spec）· Cypress |
 
 > 早期版本继承ZVMS4代码基于 MongoDB，现已全量迁移到 Oracle ADB；仓库中的 Mongo 相关代码仅作历史
 > 记录（见 `zvp5/docs/ADB_MIGRATION.md`）。
@@ -146,7 +145,7 @@ pnpm exec cypress install && pnpm test:e2e
 ```
 zvp5/
 ├── zvp5-backend-python/     FastAPI 后端
-│   ├── routers/              HTTP 层（30 个路由文件 + routers/ai/）
+│   ├── routers/              HTTP 层（29 个路由文件 + routers/ai/）
 │   ├── services/             业务编排（AI、agent、风控、维护、监控）
 │   ├── db/                   仓储实现（oracle/）+ 模型 + 版本化 DDL
 │   ├── util/ tasks/ tools/   无状态工具 / 定时任务 / 本地初始化脚本

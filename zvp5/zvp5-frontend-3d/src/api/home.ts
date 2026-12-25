@@ -5,6 +5,7 @@ export const LOG_TYPE_LABELS: Record<string, string> = {
   system_ssh: 'WebSSH 连接',
   system_ssh_command: 'SSH 命令执行',
   system_ssh_suggest_refused: 'SSH 危险请求拒答',
+  system_ssh_credential_refused: 'SSH 凭证读取拦截',
   system_ssh_blocked: 'SSH 终端禁令',
   risk_alert: '风险告警',
   risk_ban: '风险封禁',

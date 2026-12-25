@@ -766,7 +766,7 @@ async def test_on_round_legacy_shape_still_writes_one_batch(env, monkeypatch) ->
                     "content": "",
                     "tool_calls": [
                         {"id": "c1", "type": "function", "function": {"name": "fs_read", "arguments": "{}"}},
-                        {"id": "c2", "type": "function", "function": {"name": "db_query", "arguments": "{}"}},
+                        {"id": "c2", "type": "function", "function": {"name": "platform_logs", "arguments": "{}"}},
                     ],
                 },
                 {"role": "tool", "tool_call_id": "c1", "content": "文件内容"},
@@ -787,7 +787,7 @@ async def test_on_round_legacy_shape_still_writes_one_batch(env, monkeypatch) ->
     assert len(env.msg.batches) == 2
     first = env.msg.batches[0]
     assert [row["role"] for row in first["rows"]] == ["assistant", "tool", "tool"]
-    assert [row["tool_name"] for row in first["rows"][1:]] == ["fs_read", "db_query"]
+    assert [row["tool_name"] for row in first["rows"][1:]] == ["fs_read", "platform_logs"]
     assert first["rows"][0]["tool_calls"].startswith('[{"id": "c1"')
     assert first["usage"]["context_tokens"] == 100
 

@@ -43,6 +43,7 @@ const meta = computed(() => ({
   roles: detail.value?.rolesSnapshot || props.record?.rolesSnapshot || '',
   createdAt: detail.value?.createdAt || props.record?.createdAt || '',
   requestId: detail.value?.requestId ?? '',
+  sessionId: detail.value?.sessionId ?? props.record?.sessionId ?? null,
   promptChars: props.record?.promptChars ?? 0
 }))
 
@@ -263,6 +264,10 @@ onBeforeUnmount(() => {
           <span class="prompt-detail__meta-label">请求编号</span>
           <span class="prompt-detail__meta-value prompt-detail__mono">
             {{ meta.requestId || '—' }}
+          </span>
+          <span class="prompt-detail__meta-label">会话 ID</span>
+          <span class="prompt-detail__meta-value prompt-detail__mono">
+            {{ meta.sessionId || '未采集' }}
           </span>
         </div>
 

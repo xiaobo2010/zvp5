@@ -881,6 +881,79 @@ it('locks the target selector while the auth dialog is pending', async () => {
   wrapper.unmount()
 })
 
+it('surfaces a credential-blocked error frame as a warning banner and toast', async () => {
+  const wrapper = mountPage()
+  await flushPromises()
+  const ws = await connectTerminal(wrapper)
+
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: 'error',
+      code: 'SSH_CREDENTIAL_BLOCKED',
+      detail: '读取服务器凭证的操作已被拦截'
+    })
+  } as MessageEvent)
+  await flushPromises()
+
+  expect(elMessageWarningSpy).toHaveBeenCalledTimes(1)
+  expect(elMessageWarningSpy).toHaveBeenCalledWith('读取服务器凭证的操作已被拦截')
+  expect(wrapper.text()).toContain('读取服务器凭证的操作已被拦截')
+  expect(wrapper.text()).not.toContain('server.ssh.outputError')
+
+  wrapper.unmount()
+})
+
+it('dedupes repeated error frames and preserves the specific banner across close 4403', async () => {
+  const wrapper = mountPage()
+  await flushPromises()
+  const ws = await connectTerminal(wrapper)
+
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: 'error',
+      code: 'SSH_CREDENTIAL_BLOCKED',
+      detail: '命令涉及读取受保护资源或凭证，已拒绝执行并记录审计'
+    })
+  } as MessageEvent)
+  ws.onmessage?.({
+    data: JSON.stringify({ type: 'output', data: '\r\n[已拦截] 检测到受保护内容\r\n' })
+  } as MessageEvent)
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: 'error',
+      code: 'SSH_CREDENTIAL_BLOCKED',
+      detail: 'SSH 终端已禁用：24 小时内累计 3 次危险操作请求'
+    })
+  } as MessageEvent)
+  ws.onclose?.({ code: 4403 } as CloseEvent)
+  await flushPromises()
+
+  expect(elMessageWarningSpy).toHaveBeenCalledTimes(1)
+  expect(elMessageWarningSpy).toHaveBeenCalledWith(
+    '命令涉及读取受保护资源或凭证，已拒绝执行并记录审计'
+  )
+  expect(wrapper.text()).toContain('SSH 终端已禁用：24 小时内累计 3 次危险操作请求')
+  expect(wrapper.text()).not.toContain('server.ssh.wsErrorBlocked')
+
+  wrapper.unmount()
+})
+
+it('keeps generic error frames on the existing outputError path', async () => {
+  const wrapper = mountPage()
+  await flushPromises()
+  const ws = await connectTerminal(wrapper)
+
+  ws.onmessage?.({
+    data: JSON.stringify({ type: 'error', detail: 'boom' })
+  } as MessageEvent)
+  await flushPromises()
+
+  expect(elMessageWarningSpy).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('server.ssh.outputError')
+
+  wrapper.unmount()
+})
+
 it('disconnects the live session and clears the banner before switching target', async () => {
   const wrapper = mountPage()
   await flushPromises()

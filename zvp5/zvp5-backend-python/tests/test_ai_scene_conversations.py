@@ -531,13 +531,13 @@ def test_scene_specs_only_declare_read_tools() -> None:
     scene_names = {spec["function"]["name"] for spec in tool_specs(ADMIN, scene="terminal")}
 
     assert scene_names < names
-    assert {"fs_write", "fs_delete", "fs_chmod", "ssh_exec", "db_dml", "db_ddl"} & (
+    assert {"fs_write", "fs_delete", "fs_chmod", "ssh_exec", "db_ddl", "db_insert"} & (
         scene_names
     ) == set()
     for name in scene_names:
         assert TOOLS[name].kind == READ, name
     # 读工具仍然在（场景的用途就是「读」）。
-    assert {"fs_read", "fs_list", "db_query"} <= scene_names
+    assert {"fs_read", "fs_list"} <= scene_names
 
 
 def test_volunteer_scene_specs_only_declare_read_tools() -> None:
@@ -547,7 +547,7 @@ def test_volunteer_scene_specs_only_declare_read_tools() -> None:
 
     for name in volunteer:
         assert TOOLS[name].kind == READ, name
-    assert {"fs_write", "fs_delete", "ssh_exec", "db_dml", "db_ddl"} & volunteer == set()
+    assert {"fs_write", "fs_delete", "ssh_exec", "db_ddl", "db_insert"} & volunteer == set()
     # 义工分析要用的三件读工具必须在。
     assert {"user_volunteer_time", "user_activities", "list_activity_members"} <= volunteer
 

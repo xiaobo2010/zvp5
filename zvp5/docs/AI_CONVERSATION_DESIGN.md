@@ -605,9 +605,9 @@ GET /api/ai/runs/{run_id}?after_round=2&since_msg_seq=17
 这些压缩都以**字符数**衡量（确定性下界），不声称线上 token 百分比；具体收益见
 `tests/test_agent_token_compaction.py`。
 
-### 12.7 前端工作区与服务商交互语义（Pro / 主站 / Art）
+### 12.7 前端工作区与服务商交互语义（Pro / 主站）
 
-- **工作区布局与滚动**：Pro 桌面端聊天工作区（`AiGatewayView.vue` + `AiChatPanel.vue`）采用 `70dvh`（`70vh` 降级）与 `clamp(240px, 20vw, 280px)` 左侧会话栏，移除消息区 `520px` 固定上限，会话栏与消息列表各自独立滚动，输入区固定尾部；`<=768px` 移动端改为不透明抽屉收纳会话栏，输入区贴底并兼容 `safe-area-inset-bottom`。主站与 Art 对话工具结果块增加内部纵向滚动与长串换行。
+- **工作区布局与滚动**：Pro 桌面端聊天工作区（`AiGatewayView.vue` + `AiChatPanel.vue`）采用 `70dvh`（`70vh` 降级）与 `clamp(240px, 20vw, 280px)` 左侧会话栏，移除消息区 `520px` 固定上限，会话栏与消息列表各自独立滚动，输入区固定尾部；`<=768px` 移动端改为不透明抽屉收纳会话栏，输入区贴底并兼容 `safe-area-inset-bottom`。主站对话工具结果块增加内部纵向滚动与长串换行。
 - **服务商（`provider`）控制语义**：
   - 「自动」模式等价于请求体省略 `provider` 字段，由服务端按既有目录顺序与熔断状态自动选择与故障转移；非 `admin` 账号不渲染控件，也不在请求体中附带 `provider`。
   - 服务商归属于提交动作而非会话字段（`PATCH /api/ai/conversations/{oid}` 不含 `provider`）；UI 明确说明该选择作用于当前或后续提交的运行，不会改写历史轮次。

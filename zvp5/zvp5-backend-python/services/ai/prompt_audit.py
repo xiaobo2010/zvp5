@@ -31,6 +31,7 @@ from typing import Any
 from db import backends
 from services.ai import audit
 from services.ai import config as ai_config
+from services.ai import session as ai_session
 
 _logger = logging.getLogger(__name__)
 
@@ -144,14 +145,16 @@ async def capture(
     warned: bool = False,
     reference: str | None = None,
     key_scope: str | None = None,
+    session_id: str | None = None,
 ) -> str | None:
     """按捕获规则留一份正文，返回新 oid；不需要留 / 留失败回 ``None``。
 
     ``purpose`` 由调用方给（``chat`` / ``markdown-assistant`` / ``agent``）：
     这张表按场景查询才有意义，而场景在表里只是一个字符串（开放集合）。
 
-    挂点只有两处：``routers.ai_router.chat_completions``（覆盖 chat 与
-    markdown-assistant）与 ``services.agent.executor.run``（一次 run 一次）。
+    挂点三处：``routers.ai_router.chat_completions``（覆盖 chat 与
+    markdown-assistant）、``services.agent.executor.run``（一次 run 一次）与
+    ``services.agent.run_queue`` 的安全拒绝路径（被拒原文同样留档）。
     每轮重复捕获 agent 的 prompt 会把同一段话存十遍，也把配额成本变成存储成本。
 
     ``answer_text`` / ``tool_calls`` / ``refused`` / ``warned`` 是同一行的回答侧
@@ -181,6 +184,7 @@ async def capture(
             user_oid=user_oid,
             roles_snapshot=audit.roles_snapshot(user.get("per")),
             purpose=purpose,
+            session_id=ai_session.clean_session_id(session_id),
             prompt_text=prepare_prompt(prompt),
             answer_text=prepare_prompt(answer_text) if answer_text else None,
             tool_calls=tool_calls_payload(tool_calls),

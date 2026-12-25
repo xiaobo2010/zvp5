@@ -445,10 +445,33 @@ PROMPT_ENTRY_FIELDS = (
     "oid",
     "user_oid",
     "purpose",
+    "session_id",
     "roles_snapshot",
     "prompt_chars",
     "created_at",
 )
+
+PROMPT_SESSION_ID_MAX = 128
+
+
+def _prompt_session_filter(value: Any) -> str | None:
+    """规范化 session_id 过滤值：空白串视为未过滤；非法值 400 拒绝。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > PROMPT_SESSION_ID_MAX:
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT",
+            f"session_id 长度不能超过 {PROMPT_SESSION_ID_MAX} 个字符",
+            400,
+        )
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in text):
+        raise AgentError(
+            "AI_AGENT_BAD_ARGUMENT", "session_id 不能包含控制字符", 400
+        )
+    return text
 
 
 async def _impl_ai_prompt_audit_list(
@@ -456,12 +479,14 @@ async def _impl_ai_prompt_audit_list(
     oid: str | None = None,
     user_oid: str | None = None,
     purpose: str | None = None,
+    session_id: str | None = None,
     days: int = PROMPT_DEFAULT_DAYS,
     page: int = 1,
     page_size: int = PROMPT_PAGE_DEFAULT,
     fields: str | None = None,
 ) -> dict:
     wanted_fields = parse_fields(fields, allowed=PROMPT_ENTRY_FIELDS)
+    session_filter = _prompt_session_filter(session_id)
     repo = backends.get_ai_prompt_audit_repo()
 
     if oid:
@@ -486,6 +511,7 @@ async def _impl_ai_prompt_audit_list(
                 "oid": str(row.get("_id") or target),
                 "user_oid": row.get("user_oid"),
                 "purpose": row.get("purpose"),
+                "session_id": row.get("session_id"),
                 "roles_snapshot": row.get("roles_snapshot"),
                 "created_at": _iso(row.get("created_at")),
                 "prompt_text": row.get("prompt_text") or "",
@@ -501,7 +527,11 @@ async def _impl_ai_prompt_audit_list(
     page_no = max(1, int(page or 1))
     since = datetime.now() - timedelta(days=window)
 
-    filters: dict[str, Any] = {"purpose": purpose or None, "since": since}
+    filters: dict[str, Any] = {
+        "purpose": purpose or None,
+        "session_id": session_filter,
+        "since": since,
+    }
     if user_oid:
         if not is_valid_oid(str(user_oid)):
             raise AgentError(
@@ -517,6 +547,7 @@ async def _impl_ai_prompt_audit_list(
                 "oid": str(row.get("_id") or ""),
                 "user_oid": row.get("user_oid"),
                 "purpose": row.get("purpose"),
+                "session_id": row.get("session_id"),
                 "roles_snapshot": row.get("roles_snapshot"),
                 "prompt_chars": int(row.get("prompt_chars") or 0),
                 "created_at": _iso(row.get("created_at")),
@@ -1168,6 +1199,11 @@ _register(
                 "oid": {**_STR, "description": "可选：取此条正文（24 位 oid）"},
                 "user_oid": {**_STR, "description": "可选：按用户 oid 过滤"},
                 "purpose": {**_STR, "description": "可选：调用场景（chat/agent/...）"},
+                "session_id": {
+                    **_STR,
+                    "maxLength": PROMPT_SESSION_ID_MAX,
+                    "description": "可选：按会话 ID 精确过滤",
+                },
                 "days": {
                     **_INT,
                     "minimum": PROMPT_DAYS_MIN,

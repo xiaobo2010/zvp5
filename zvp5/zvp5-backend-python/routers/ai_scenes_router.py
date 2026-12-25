@@ -6,7 +6,7 @@
 * 会话按 ``(user, scene)`` 复用，标题固定「终端智能」/「文件编辑智能」/「义工分析」/
   「义工活动分析」；
 * 工具声明按 ``kind='read'`` 裁剪（执行器侧），写工具、提案流、``ssh_exec`` 与
-  数据库 DML/DDL 都不存在；
+  数据库工具都不存在；
 * 场景会话不出现在普通会话列表里（``AI_CONVERSATIONS.SCENE IS NULL`` 过滤）。
 
 权限校验分两层：第一层是 AI 面的角色白名单（``_has_ai_access``，admin + department），

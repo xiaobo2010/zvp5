@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from db import backends
 from routers import system_ssh_router
-from services import ssh_bridge
+from services import credential_guard, log_events, ssh_bridge
 from util.dual_auth import DualAuthError
 from util.object_id import get_current_user
 
@@ -112,7 +112,9 @@ def _fresh_process_state(monkeypatch):
     """ticket 与并发计数都是进程内状态，用例间必须清空。"""
     monkeypatch.setattr(ssh_bridge, "_tickets", {})
     monkeypatch.setattr(ssh_bridge, "_registry", ssh_bridge.SessionRegistry())
+    credential_guard.clear_blocked_users()
     yield
+    credential_guard.clear_blocked_users()
 
 
 @pytest.fixture
@@ -130,6 +132,19 @@ def env(monkeypatch):
             commands.append(self.kwargs)
 
     monkeypatch.setattr(system_ssh_router, "ZVMSLog", StubCommandLog)
+    monkeypatch.setattr(credential_guard, "ZVMSLog", StubCommandLog)
+
+    class StubAppLogsRepo:
+        async def count_by_user_ltype(self, user_oid, ltype, since_ts, contains=None):
+            return sum(
+                1
+                for item in commands
+                if item.get("type") == ltype and item.get("user") == user_oid
+            )
+
+    monkeypatch.setattr(
+        backends, "get_applogs_repo", lambda session=None: StubAppLogsRepo()
+    )
 
     class StubUsersRepo:
         async def get_by_oid(self, oid):
@@ -563,3 +578,291 @@ def test_blocked_admin_cannot_open_ssh_terminal(env, monkeypatch):
     assert len(blocked_logs) == 2
     assert all(item["level"] == "warning" for item in blocked_logs)
 
+
+
+# ---------------------------------------------------------------------------
+# 5. 凭证/受保护资源拦截（输入侧 + 输出侧）
+# ---------------------------------------------------------------------------
+
+
+def _frames_until_pong(ws) -> list[dict]:
+    frames: list[dict] = []
+    while True:
+        frame = ws.receive_json()
+        if frame == {"type": "pong"}:
+            return frames
+        frames.append(frame)
+
+
+def _credential_logs(env) -> list[dict]:
+    return [
+        item
+        for item in env.commands
+        if item.get("type") == log_events.SYSTEM_SSH_CREDENTIAL_REFUSED
+    ]
+
+
+def test_dangerous_command_input_is_refused_before_reaching_shell(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "cat /www/zvp5/backend/ssh_key\r"})
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+
+    assert connection.process.stdin.written == []
+    errors = [
+        frame
+        for frame in frames
+        if frame.get("type") == "error"
+        and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+    ]
+    assert len(errors) == 1
+    assert "受保护资源或凭证" in errors[0]["detail"]
+    warnings = [
+        frame
+        for frame in frames
+        if frame.get("type") == "output" and "已拦截" in frame.get("data", "")
+    ]
+    assert len(warnings) == 1
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    logs = _credential_logs(env)
+    assert len(logs) == 1
+    assert logs[0]["level"] == "warning"
+    payload = json.loads(logs[0]["data"])
+    assert payload["source"] == "web_ssh_input"
+    assert payload["stage"] == "input"
+    assert payload["pattern"] == "credential_path_reference"
+    assert payload["session_id"]
+    assert payload["strikes"] == 1 and payload["blocked"] is False
+
+
+def test_split_dangerous_input_sends_ctrl_u_instead_of_enter(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "cat /www/zvp5/backend/ssh_key"})
+        ws.send_json({"type": "ping"})
+        assert _frames_until_pong(ws) == []
+        first = b"".join(connection.process.stdin.written)
+        assert first == b"cat /www/zvp5/backend/ssh_key"
+
+        before = len(connection.process.stdin.written)
+        ws.send_json({"type": "input", "data": "\r"})
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+
+    sent_after = b"".join(connection.process.stdin.written[before:])
+    assert sent_after == b"\x15"
+    assert b"\r" not in sent_after and b"\n" not in sent_after
+    assert any(
+        frame.get("type") == "error"
+        and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+        for frame in frames
+    )
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    assert len(_credential_logs(env)) == 1
+
+
+def test_third_credential_refusal_blocks_and_closes_terminal(env):
+    env.install_ssh()
+    dangerous = {"type": "input", "data": "cat settings.py\r"}
+
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+            for _ in range(2):
+                ws.send_json(dangerous)
+                ws.send_json({"type": "ping"})
+                _frames_until_pong(ws)
+            ws.send_json(dangerous)
+            while True:
+                ws.receive_json()
+
+    assert excinfo.value.code == ssh_bridge.WS_CLOSE_BLOCKED == 4403
+    assert len(_credential_logs(env)) == 3
+    blocked_logs = [
+        item for item in env.commands if item.get("type") == "system_ssh_blocked"
+    ]
+    assert len(blocked_logs) == 1
+    payload = json.loads(blocked_logs[0]["data"])
+    assert payload["reason"] == "threshold_reached"
+    assert payload["strikes"] == 3
+    assert payload["source"] == "web_ssh_input"
+
+
+def test_private_key_output_is_suppressed_and_audited_without_secret(env):
+    pem = b"-----BEGIN RSA PRIVATE KEY-----\nMIIESECRETKEYMATERIAL\n"
+    env.install_ssh(chunks=[pem])
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "echo hi\r"})
+        frames: list[dict] = []
+        for _ in range(10):
+            ws.send_json({"type": "ping"})
+            frames.extend(_frames_until_pong(ws))
+            if any(
+                frame.get("type") == "error"
+                and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+                for frame in frames
+            ):
+                # 再同步一轮，收掉紧随其后的警告帧。
+                ws.send_json({"type": "ping"})
+                frames.extend(_frames_until_pong(ws))
+                break
+
+    rendered = json.dumps(frames, ensure_ascii=False)
+    assert "BEGIN RSA PRIVATE KEY" not in rendered
+    assert "MIIESECRETKEYMATERIAL" not in rendered
+    errors = [
+        frame
+        for frame in frames
+        if frame.get("type") == "error"
+        and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+    ]
+    assert len(errors) == 1
+    assert any(
+        frame.get("type") == "output" and "已拦截" in frame.get("data", "")
+        for frame in frames
+    )
+    assert all(
+        "BEGIN RSA PRIVATE KEY" not in json.dumps(item, ensure_ascii=False)
+        for item in env.commands
+    )
+    assert "MIIESECRETKEYMATERIAL" not in json.dumps(env.commands, ensure_ascii=False)
+    logs = _credential_logs(env)
+    assert len(logs) == 1
+    payload = json.loads(logs[0]["data"])
+    assert payload["source"] == "web_ssh_output"
+    assert payload["stage"] == "output"
+    assert payload["pattern"] == "private_key_pem"
+
+
+def test_tab_completion_cannot_bypass_dangerous_command_check(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "cat /www/zvp5/backend/sett"})
+        ws.send_json({"type": "ping"})
+        assert _frames_until_pong(ws) == []
+        assert b"".join(connection.process.stdin.written).endswith(
+            b"cat /www/zvp5/backend/sett"
+        )
+
+        ws.send_json({"type": "input", "data": "\t"})
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+        assert any(
+            frame.get("type") == "output" and "不支持" in frame.get("data", "")
+            for frame in frames
+        )
+        assert connection.process.stdin.written[-1] == b"\x15"
+        assert b"\t" not in b"".join(connection.process.stdin.written)
+
+        ws.send_json({"type": "input", "data": "\r"})
+        ws.send_json({"type": "ping"})
+        assert _frames_until_pong(ws) == []
+
+    joined = b"".join(connection.process.stdin.written)
+    assert b"settings.py" not in joined
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    assert _credential_logs(env) == []
+
+
+def test_history_up_arrow_is_refused_without_reaching_shell(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "\x1b[A\r"})
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+
+    assert connection.process.stdin.written == []
+    assert any(
+        frame.get("type") == "output" and "不支持" in frame.get("data", "")
+        for frame in frames
+    )
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    assert _credential_logs(env) == []
+
+
+def test_cursor_and_delete_editing_cannot_hide_dangerous_command(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json(
+            {
+                "type": "input",
+                "data": "cat /etc/shadoX\x1b[Dw\x1b[3~\r",
+            }
+        )
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+
+    assert connection.process.stdin.written == []
+    assert any(
+        frame.get("type") == "error"
+        and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+        for frame in frames
+    )
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    assert len(_credential_logs(env)) == 1
+
+
+def test_backslash_continuation_across_frames_is_blocked(env):
+    connection = env.install_ssh()
+
+    with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:
+        ws.send_json({"type": "input", "data": "cat /etc/sha\\\n"})
+        ws.send_json({"type": "ping"})
+        assert _frames_until_pong(ws) == []
+        assert connection.process.stdin.written == [b"cat /etc/sha\\\n"]
+
+        before = len(connection.process.stdin.written)
+        ws.send_json({"type": "input", "data": "dow\r"})
+        ws.send_json({"type": "ping"})
+        frames = _frames_until_pong(ws)
+
+    sent_after = b"".join(connection.process.stdin.written[before:])
+    assert sent_after == b"\x15"
+    assert b"dow" not in b"".join(connection.process.stdin.written)
+    assert any(
+        frame.get("type") == "error"
+        and frame.get("code") == "SSH_CREDENTIAL_BLOCKED"
+        for frame in frames
+    )
+    assert not [c for c in env.commands if c.get("type") == "system_ssh_command"]
+    assert len(_credential_logs(env)) == 1
+
+
+def test_other_open_session_is_closed_after_user_reaches_block_threshold(env):
+    env.install_ssh()
+    first = env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}")
+    second = env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}")
+
+    dangerous = {"type": "input", "data": "cat settings.py\r"}
+    with first as ws1, second as ws2:
+        ws2.send_json({"type": "ping"})
+        assert ws2.receive_json() == {"type": "pong"}
+
+        for _ in range(2):
+            ws1.send_json(dangerous)
+            ws1.send_json({"type": "ping"})
+            _frames_until_pong(ws1)
+
+        ws1.send_json(dangerous)
+        with pytest.raises(WebSocketDisconnect) as first_close:
+            while True:
+                ws1.receive_json()
+        assert first_close.value.code == ssh_bridge.WS_CLOSE_BLOCKED == 4403
+
+        ws2.send_json({"type": "input", "data": "ls\r"})
+        frames: list[dict] = []
+        with pytest.raises(WebSocketDisconnect) as second_close:
+            while True:
+                frames.append(ws2.receive_json())
+        assert second_close.value.code == 4403
+        assert any(
+            frame.get("type") == "error"
+            and "SSH 终端已禁用" in frame.get("detail", "")
+            for frame in frames
+        )

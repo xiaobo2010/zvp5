@@ -90,23 +90,6 @@ body.zvms-theme-scroll-lock {
   --picker-shadow: var(--glass-floating-shadow, var(--yg-shadow-lg, none));
 }
 
-.zvms-theme-dialog[data-theme-app='art'] {
-  --picker-bg: var(--yg-bg-surface-raised, Canvas);
-  --picker-surface: var(--yg-bg-surface, Canvas);
-  --picker-text: var(--yg-text-primary, CanvasText);
-  --picker-muted: var(--yg-text-secondary, CanvasText);
-  --picker-line: var(--yg-border-default, GrayText);
-  --picker-accent: var(--yg-text-link, LinkText);
-  --picker-accent-soft: var(--yg-color-primary-soft, var(--yg-bg-hover, Canvas));
-  --picker-hover: var(--yg-bg-hover, var(--yg-bg-surface-sunken, Canvas));
-  --picker-primary-bg: var(--yg-color-primary-strong, var(--yg-text-link, #0369A1));
-  --picker-primary-bg-hover: var(--yg-color-primary-strong-hover, var(--picker-primary-bg));
-  --picker-primary-bg-active: var(--yg-color-primary-strong-active, var(--picker-primary-bg));
-  --picker-on-primary: var(--yg-color-on-primary, #FFFFFF);
-  --picker-radius-lg: var(--yg-radius-xl, 1rem);
-  --picker-shadow: var(--yg-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.18));
-}
-
 .zvms-theme-dialog[data-theme-app='astra-alpha'] {
   --picker-bg: var(--yg-bg-surface-raised, #101624);
   --picker-surface: var(--yg-bg-surface-raised, #101624);

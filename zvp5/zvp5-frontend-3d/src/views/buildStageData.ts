@@ -106,9 +106,16 @@ function formatIso(value: string | null): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-function formatMs(value: number | undefined): string {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-  return formatIso(new Date(value).toISOString())
+function formatMs(value: number | string | undefined): string {
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : Number.NaN
+  if (!Number.isFinite(numeric)) return '—'
+  const ms = Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric
+  return formatIso(new Date(ms).toISOString())
 }
 
 function stripMarkdown(value: string): string {

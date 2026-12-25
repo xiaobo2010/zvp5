@@ -880,6 +880,14 @@ export const zhCN = {
     userAll: '全部用户',
     userOid: '用户 oid',
     userOidPlaceholder: '输入用户 oid 精确定位',
+    sessionId: '会话 ID',
+    sessionIdPlaceholder: '输入会话 ID 精确过滤',
+    sessionStats: '会话统计',
+    sessionCount: '会话数',
+    statsTotal: '记录数',
+    noSession: '未采集',
+    sessionsEmpty: '窗口内没有会话统计',
+    statsFailed: '会话统计加载失败，不影响列表',
     purpose: '场景',
     purposeAll: '全部场景',
     timeRange: '时间范围',
@@ -900,6 +908,7 @@ export const zhCN = {
     columns: {
       createdAt: '时间',
       user: '用户',
+      sessionId: '会话 ID',
       roles: '角色快照',
       purpose: '场景',
       chars: '字符数'
@@ -929,6 +938,7 @@ export const zhCN = {
       user: '用户',
       purpose: '场景',
       roles: '角色快照',
+      sessionId: '会话 ID',
       createdAt: '时间',
       requestId: '请求编号'
     }
@@ -1433,9 +1443,17 @@ export const zhCN = {
       title: '任务会话创建失败',
       hint: '服务端没能为这条任务准备会话，请稍后重试。'
     },
+    AI_PROMPT_NOT_FOUND: {
+      title: 'Prompt 记录不存在',
+      hint: '该记录不存在，或已超过保留期被清理。'
+    },
+    AI_AGENT_CREDENTIAL_BLOCKED: {
+      title: '凭证访问已被拦截',
+      hint: '命令涉及读取受保护资源或凭证，已拒绝执行并记录审计。'
+    },
     PERMISSION_DENIED: {
       title: '没有权限',
-      hint: '当前账号不能访问该附件。'
+      hint: '当前账号无权执行该操作，请联系管理员或确认登录身份。'
     },
     ATTACHMENT_NOT_FOUND: {
       title: '附件不存在',

@@ -19,6 +19,8 @@ import os
 import signal
 from pathlib import Path
 
+from services import ssh_danger
+
 from .tool_impl import AgentError
 
 MAX_COMMAND_CHARS = 8000
@@ -28,6 +30,39 @@ MAX_STREAM_CHARS = 32000
 
 # 工作目录优先用后端根（脚本的相对路径通常按它写），不存在再退到站点根。
 _CWD_CANDIDATES = ("/www/zvp5/backend", "/www/zvp5", "/tmp")
+
+# 子进程环境最小净化：名字命中这些片段的变量一律不传，避免模型通过
+# `env`/`printenv`/脚本把平台凭证带出去。PATH/LANG/HOME 等正常运行变量保留。
+_BLOCKED_ENV_FRAGMENTS = (
+    "PASSWORD",
+    "PASSWD",
+    "SECRET",
+    "TOKEN",
+    "API_KEY",
+    "AI_KEY",
+    "AES_KEY",
+    "PRIVATE_KEY",
+    "ACCESS_KEY",
+    "TNS_ADMIN",
+    "CREDENTIALS_DIRECTORY",
+    "CREDENTIAL",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "MYSQL_PWD",
+    "JWT",
+    "WALLET",
+    "ORACLE_",
+)
+
+
+def sanitized_env() -> dict[str, str]:
+    """返回去掉凭证类变量的环境副本。"""
+    env: dict[str, str] = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if any(fragment in upper for fragment in _BLOCKED_ENV_FRAGMENTS):
+            continue
+        env[name] = value
+    return env
 
 
 def cwd() -> str:
@@ -73,6 +108,14 @@ async def run_once(command: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) ->
     if limit > MAX_TIMEOUT_SECONDS:
         raise _bad_argument(f"timeout must be <= {MAX_TIMEOUT_SECONDS:g} seconds")
 
+    if ssh_danger.classify_terminal_command(command) is not None:
+        # 兜底（统一审计由 ops_tools 记录）：直接调用者也不能读受保护资源。
+        raise AgentError(
+            "AI_AGENT_CREDENTIAL_BLOCKED",
+            "命令涉及读取受保护资源或凭证，已拒绝执行并记录审计",
+            403,
+        )
+
     workdir = cwd()
     try:
         proc = await asyncio.create_subprocess_shell(
@@ -80,6 +123,7 @@ async def run_once(command: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) ->
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=workdir,
+            env=sanitized_env(),
             start_new_session=True,
         )
     except OSError as exc:  # noqa: BLE001 - 启动失败统一翻译
@@ -124,4 +168,5 @@ __all__ = [
     "MAX_STREAM_CHARS",
     "MAX_TIMEOUT_SECONDS",
     "run_once",
+    "sanitized_env",
 ]

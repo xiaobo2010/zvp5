@@ -20,12 +20,12 @@ from fastapi.routing import Mount
 import main
 from tests.route_utils import iter_leaf_routes
 
-# 展开 FastAPI 的 included-router 容器后，224 个叶子路由 = 222 条带 methods 的
+# 展开 FastAPI 的 included-router 容器后，218 个叶子路由 = 216 条带 methods 的
 # 路由（included-router 的条目经 ``_EffectiveRouteContext`` 包装 + main 自行注册的
 # 未包装的 ``APIRoute``）+ 1 个 socket.io Mount + 1 个 WebSocket 路由。
 # 文档路由不计入：``docs_url`` / ``openapi_url`` 都是 None（见
 # tests/test_cert_endpoint.py）。
-TOTAL_ROUTE_OBJECTS = 225
+TOTAL_ROUTE_OBJECTS = 218
 
 FROZEN_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ('/api/', ('GET',)),
@@ -65,6 +65,7 @@ FROZEN_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ('/api/ai/ocr-engines/{oid}', ('PATCH',)),
     ('/api/ai/ocr/file', ('POST',)),
     ('/api/ai/prompts', ('GET',)),
+    ('/api/ai/prompts/stats', ('GET',)),
     ('/api/ai/prompts/{oid}', ('GET',)),
     ('/api/ai/quota', ('GET',)),
     ('/api/ai/quota/requests', ('GET',)),
@@ -124,14 +125,6 @@ FROZEN_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ('/api/system/db/backup/run', ('POST',)),
     ('/api/system/db/cache/flush', ('POST',)),
     ('/api/system/db/cache/refresh', ('POST',)),
-    ('/api/system/db/content/ddl', ('POST',)),
-    ('/api/system/db/content/query', ('POST',)),
-    ('/api/system/db/content/schema', ('GET',)),
-    ('/api/system/db/content/table/{name}/columns', ('GET',)),
-    ('/api/system/db/content/table/{name}/rows', ('DELETE',)),
-    ('/api/system/db/content/table/{name}/rows', ('GET',)),
-    ('/api/system/db/content/table/{name}/rows', ('POST',)),
-    ('/api/system/db/content/table/{name}/rows', ('PUT',)),
     ('/api/system/db/maintenance/overview', ('GET',)),
     ('/api/system/db/maintenance/plan', ('POST',)),
     ('/api/system/db/maintenance/progress', ('GET',)),

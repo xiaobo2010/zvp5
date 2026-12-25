@@ -99,13 +99,13 @@ it('replaces the route when a tablet tab is picked', async () => {
   const wrapper = mountPage()
   await flushPromises()
 
-  const dbContentTab = tabButtons(wrapper).find((tab) => tab.text() === 'server.tabs.dbContent')
-  expect(dbContentTab).toBeTruthy()
+  const filesTab = tabButtons(wrapper).find((tab) => tab.text() === 'server.tabs.files')
+  expect(filesTab).toBeTruthy()
 
-  await dbContentTab!.trigger('click')
+  await filesTab!.trigger('click')
   await flushPromises()
 
-  expect(routerMock.replace).toHaveBeenCalledWith('/server/db/content')
+  expect(routerMock.replace).toHaveBeenCalledWith('/server/files')
 
   wrapper.unmount()
 })
@@ -129,7 +129,7 @@ it('renders the pill navigation with the active tab marked in compact mode', asy
   expect(wrapper.find('nav.server-tabs').exists()).toBe(true)
 
   const tabs = tabButtons(wrapper)
-  expect(tabs).toHaveLength(6)
+  expect(tabs).toHaveLength(5)
 
   const active = tabs.filter((tab) => tab.attributes('aria-selected') === 'true')
   expect(active).toHaveLength(1)

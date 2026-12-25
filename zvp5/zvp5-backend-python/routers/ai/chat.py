@@ -372,6 +372,7 @@ async def chat_completions(
         purpose=purpose,
         messages=payload.get("messages"),
         request_id=request_id,
+        session_id=session_id,
     )
 
     if not _has_ai_access(user):

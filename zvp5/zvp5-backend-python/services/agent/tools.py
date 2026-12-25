@@ -34,7 +34,7 @@ READ = "read"
 WRITE = "write"
 
 # 学生会（department）可见的工具集合。声明层过滤是**能力边界**的一部分：
-# 运维工具（ops_tools 注册的那 17 个）只对管理员声明，学生会连「有这个能力」都
+# 运维工具（例如 ops_tools 注册的 fs_* / ssh_exec 等）在旧口径下只对管理员声明，学生会连「有这个能力」都
 # 不该知道——执行期的 permission/guard 能否决调用，但模型仍会照着 tools 数组
 # 去试、去承诺，用户看到的是「它说能改数据库」。
 VOLUNTEER_TOOL_NAMES = frozenset(
@@ -99,8 +99,8 @@ class ToolDef:
     ``dual_auth_exempt``
         仅对声明了 ``dual_auth_action`` 的写工具生效：``exempt(arguments)`` 为真
         时这条提案**不要求**动态码（仍要本人确认、仍过 guard）。它解决的是
-        「工具同名、风险不同」的场景——``db_update`` 改义工业务表与改平台账号表
-        不该共用一个授权强度。谓词抛异常按「不免除」处理（fail closed）。
+        「工具同名、风险不同」的场景——同类工具改业务数据与改平台账号表不该
+        共用一个授权强度。谓词抛异常按「不免除」处理（fail closed）。
     ``direct``
         ``True`` → 这个写工具**直接执行**：过完 ``permission`` / ``guard`` /
         参数收敛后立即调用 ``impl``，不建提案、不要 TOTP。仅限

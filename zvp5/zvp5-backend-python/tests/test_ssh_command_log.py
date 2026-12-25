@@ -115,6 +115,22 @@ def test_ctrl_c_on_empty_line_records_nothing():
     assert buffer.pending == ""
 
 
+def test_ctrl_u_clears_the_current_line():
+    buffer = CommandLineBuffer()
+
+    assert buffer.feed("cat /etc/shadow") == []
+    assert buffer.pending == "cat /etc/shadow"
+    assert buffer.feed("\x15ls\r") == ["ls"]
+    assert buffer.pending == ""
+
+
+def test_ctrl_w_deletes_the_last_word():
+    buffer = CommandLineBuffer()
+
+    assert buffer.feed("ls -la /tmp\x17\r") == ["ls -la "]
+    assert buffer.feed("echo hello   \x17world\r") == ["echo world"]
+
+
 def test_blank_lines_are_not_recorded():
     buffer = CommandLineBuffer()
 
@@ -180,3 +196,50 @@ def test_unterminated_escape_cannot_swallow_the_session_forever():
     # 重同步之后恢复正常记录。
     assert buffer.feed("ls\r") == ["ls"]
 
+
+
+def test_backslash_newline_continuation_across_frames():
+    buffer = CommandLineBuffer()
+
+    assert buffer.feed("cat /etc/sha\\\n") == []
+    assert buffer.feed("dow\r") == ["cat /etc/shadow"]
+    assert buffer.pending == ""
+
+
+def test_cursor_movement_and_delete_match_shell_editing():
+    buffer = CommandLineBuffer()
+
+    assert buffer.feed("cat /etc/shadoX\x1b[Dw\x1b[3~\r") == ["cat /etc/shadow"]
+    assert buffer.feed("abc\x1b[HX\x1b[FY\r") == ["XabcY"]
+    assert buffer.feed("abc\x1b[1~X\x1b[4~Y\r") == ["XabcY"]
+
+
+def test_tab_completion_is_marked_unsupported():
+    buffer = CommandLineBuffer()
+
+    buffer.feed("cat /etc/sha\t")
+
+    assert buffer.unsupported == "tab_completion"
+
+
+def test_history_and_reverse_search_are_marked_unsupported():
+    buffer = CommandLineBuffer()
+    buffer.feed("\x1b[A")
+    assert buffer.unsupported == "history_command"
+
+    other = CommandLineBuffer()
+    other.feed("\x12")
+    assert other.unsupported == "reverse_search"
+
+    literal = CommandLineBuffer()
+    literal.feed("\x16")
+    assert literal.unsupported == "literal_insert"
+
+
+def test_bracketed_paste_wrappers_are_stripped_and_content_is_kept():
+    buffer = CommandLineBuffer()
+
+    lines = buffer.feed("\x1b[200~ls\rpwd\r\x1b[201~")
+
+    assert lines == ["ls", "pwd"]
+    assert buffer.unsupported is None

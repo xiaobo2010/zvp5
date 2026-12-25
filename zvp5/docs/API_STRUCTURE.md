@@ -111,7 +111,7 @@ FastAPI 按注册顺序匹配。以下顺序**不能动**：
 - 首页 → health/cert/version 的注册顺序（`meta_routes` 里拆成三个 register 函数就是为了保序）；单数 → 复数重定向层已在 v1 收口时整体退役；
 - 合并后的 users/groups 单文件里，静态段（`/auth`、`/me/*`、`/{id}/template`）必须先于参数段 `/{user_id}`、`/{group_id}` 注册。
 
-`tests/test_route_snapshot.py` 冻结了 217 条 `(path, methods)`，任何重排都会失败并打印差异项。
+`tests/test_route_snapshot.py` 冻结了 216 条 `(path, methods)`，任何重排都会失败并打印差异项。
 
 ## 7. Redis 缓存策略
 
@@ -129,9 +129,9 @@ FastAPI 按注册顺序匹配。以下顺序**不能动**：
 TTL 只兜「失效没送达」。放长的前提是写路径一定失效，因此两类**旁路写**必须显式补偿版本号：
 
 - 自带 `session` 的事务写会整体绕过缓存代理（`use_cache=session is None`）——目前只有 Excel 导入（`routers/imports_router.py`）与活动成员登记，导入在提交后 `bump_epoch("activities")`；
-- DB 控制台（`/api/system/db/content`）能改任意行，四个写端点提交后统一 `_invalidate_read_caches()`（users/groups/activities/roles/settings 各 bump 一次，O(1) 不发 SCAN）。
+- （`/api/system/db/content` DB 控制台已于 2026-12-25 整体移除，不再存在任意行写入通道；若未来新增旁路写，必须同样在提交后显式 bump 受影响域。）
 
-新增旁路写时如果忘了补，缓存会旧到 TTL 上限；`tests/test_cache_policy.py` 钉了 TTL 区间与补偿函数。
+新增旁路写时如果忘了补，缓存会旧到 TTL 上限；`tests/test_cache_policy.py` 钉了 TTL 的合理区间与抖动范围。
 
 **不要加的缓存**：`USER_TIME`（DB 已是物化结果，再加缓存双写不一致）、`AI_MESSAGES.list_after`（追加写、顺序敏感）、`ai_runs.claim_next`（CAS）。
 

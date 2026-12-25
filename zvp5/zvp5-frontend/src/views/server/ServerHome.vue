@@ -7,7 +7,7 @@ import { useWindowSize } from '@vueuse/core'
 import { ElPageHeader } from 'element-plus/es/components/page-header/index.mjs'
 import { ElSegmented } from 'element-plus/es/components/segmented/index.mjs'
 import { ElIcon } from 'element-plus/es/components/icon/index.mjs'
-import { ArrowLeft, Setting, DataLine, Key, Connection, Folder, Grid } from '@element-plus/icons-vue'
+import { ArrowLeft, Setting, DataLine, Key, Connection, Folder } from '@element-plus/icons-vue'
 import ZHexGrid from '@/components/decor/ZHexGrid.vue'
 import { prefetchRoute, prefetchRoutesWhenIdle } from '@/utils/routePrefetch'
 
@@ -53,11 +53,6 @@ const tabs: SegmentedTab[] = [
     label: 'Files',
     value: 'files',
     icon: Folder
-  },
-  {
-    label: 'Content',
-    value: 'dbContent',
-    icon: Grid
   }
 ]
 
@@ -68,12 +63,12 @@ const HOME_TAB = 'maintenance'
 function tabOfPath(path: string): string {
   const seg = path.split('/')
   if (seg[1] !== 'server' || !seg[2]) return HOME_TAB
-  const value = seg[2] === 'db' && seg[3] === 'content' ? 'dbContent' : seg[2]
+  const value = seg[2]
   return VALID_TABS.has(value) ? value : HOME_TAB
 }
 
 function pathOfTab(value: string): string {
-  return value === 'dbContent' ? '/server/db/content' : '/server/' + value
+  return '/server/' + value
 }
 
 // 分段导航与子路由双向同步:子页 path 即 tab value

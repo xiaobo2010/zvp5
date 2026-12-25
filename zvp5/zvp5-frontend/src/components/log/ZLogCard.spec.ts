@@ -184,6 +184,89 @@ it('renders nginx_ip_ban audit rows with action and detail', () => {
   wrapper.unmount()
 })
 
+it('renders system_ssh_credential_refused with source, stage and session id', () => {
+  const wrapper = mountCard(
+    logFixture({
+      type: 'system_ssh_credential_refused',
+      data: JSON.stringify({
+        reason: 'credential_access',
+        pattern: '~/.ssh/id_rsa',
+        source: 'ssh',
+        stage: 'input',
+        strikes: 1,
+        blocked: false,
+        command_head: 'cat ~/.ssh/id_rsa',
+        session_id: 'sess-1',
+        operator: '69b7a4ad0243d973f1e1a2b3',
+        operator_name: '张三'
+      })
+    })
+  )
+
+  expect(wrapper.find('.el-form-item-stub[data-label="类型"]').text()).toContain(
+    'SSH 凭证读取拦截'
+  )
+  const detail = wrapper.find('.el-form-item-stub[data-label="详情"]').text()
+  expect(detail).toContain('读取危险凭证')
+  expect(detail).toContain('张三')
+  expect(detail).toContain('命中规则：~/.ssh/id_rsa')
+  expect(detail).toContain('来源：ssh')
+  expect(detail).toContain('阶段：input')
+  expect(detail).toContain('24 小时内第 1 次')
+  expect(detail).toContain('命令：cat ~/.ssh/id_rsa')
+  expect(detail).toContain('会话 ID：sess-1')
+  expect(detail).not.toContain('69b7a4ad0243d973f1e1a2b3')
+
+  wrapper.unmount()
+})
+
+it('renders session id on system_ssh_command rows', () => {
+  const wrapper = mountCard(
+    logFixture({
+      type: 'system_ssh_command',
+      data: JSON.stringify({
+        command: 'systemctl status nginx',
+        session_id: 'sess-cmd-1',
+        operator: '69b7a4ad0243d973f1e1a2b3',
+        operator_name: '张三'
+      })
+    })
+  )
+
+  const detail = wrapper.find('.el-form-item-stub[data-label="详情"]').text()
+  expect(detail).toContain('张三 $ systemctl status nginx')
+  expect(detail).toContain('会话 ID：sess-cmd-1')
+
+  wrapper.unmount()
+})
+
+it('renders system_ssh_blocked detail and target', () => {
+  const wrapper = mountCard(
+    logFixture({
+      type: 'system_ssh_blocked',
+      data: JSON.stringify({
+        reason: 'blocked_access',
+        target: 'terminal',
+        detail: '24 小时内累计 3 次危险 SSH 请求，已禁止 SSH 终端',
+        strikes: 3,
+        blocked: true,
+        session_id: 'sess-blocked-1',
+        operator: '69b7a4ad0243d973f1e1a2b3',
+        operator_name: '张三'
+      })
+    })
+  )
+
+  const detail = wrapper.find('.el-form-item-stub[data-label="详情"]').text()
+  expect(detail).toContain('禁令期内尝试访问终端')
+  expect(detail).toContain('目标：terminal')
+  expect(detail).toContain('说明：24 小时内累计 3 次危险 SSH 请求，已禁止 SSH 终端')
+  expect(detail).toContain('会话 ID：sess-blocked-1')
+  expect(detail).not.toContain('69b7a4ad0243d973f1e1a2b3')
+
+  wrapper.unmount()
+})
+
 it('keeps raw content and does not crash when audit data is broken JSON', () => {
   const wrapper = mountCard(logFixture({ type: 'system_op', data: '{"action":"files",oops' }))
 
@@ -280,6 +363,7 @@ it('labels every event type the backend actually writes', () => {
     'system_settings_update',
     'system_user_quota_update',
     'system_ssh_suggest',
+    'system_ssh_credential_refused',
     'system_db_read',
     'system_db_query',
     'notification_rollback',

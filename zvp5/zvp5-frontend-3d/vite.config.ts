@@ -4,9 +4,11 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
 
 export default defineConfig(({ command }) => ({
-  // Production builds are served from the Pro Worker under /3d/, so every
-  // asset URL has to be prefixed. Dev keeps the root path for convenience.
-  base: command === 'build' ? '/3d/' : '/',
+  // The theme builds under /themes/astra-alpha/ (manifest base). Deployment's
+  // build-theme-apps.mjs always appends --base, so this default mainly keeps
+  // standalone `pnpm build` / `pnpm preview` consistent with production.
+  // Dev keeps the root path for convenience.
+  base: command === 'build' ? '/themes/astra-alpha/' : '/',
   plugins: [vue()],
   resolve: {
     alias: {

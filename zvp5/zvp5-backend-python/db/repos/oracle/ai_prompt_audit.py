@@ -57,6 +57,7 @@ def _meta_columns() -> tuple[Any, ...]:
         ai_prompt_audit_tbl.c.oid,
         ai_prompt_audit_tbl.c.user_oid,
         ai_prompt_audit_tbl.c.purpose,
+        ai_prompt_audit_tbl.c.session_id,
         ai_prompt_audit_tbl.c.roles_snapshot,
         ai_prompt_audit_tbl.c.created_at,
         func.length(ai_prompt_audit_tbl.c.prompt_text).label("prompt_chars"),
@@ -69,6 +70,7 @@ def _detail_columns() -> tuple[Any, ...]:
         ai_prompt_audit_tbl.c.request_id,
         ai_prompt_audit_tbl.c.user_oid,
         ai_prompt_audit_tbl.c.purpose,
+        ai_prompt_audit_tbl.c.session_id,
         ai_prompt_audit_tbl.c.roles_snapshot,
         ai_prompt_audit_tbl.c.prompt_text,
         ai_prompt_audit_tbl.c.answer_text,
@@ -101,6 +103,7 @@ def _filters(
     *,
     user_oid: str | None = None,
     purpose: str | None = None,
+    session_id: str | None = None,
     keyword: str | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
@@ -119,6 +122,9 @@ def _filters(
         conds.append(ai_prompt_audit_tbl.c.user_oid == normalize_oid(user_oid))
     if purpose is not None:
         conds.append(ai_prompt_audit_tbl.c.purpose == purpose)
+    session_filter = session_id or None
+    if session_filter is not None:
+        conds.append(ai_prompt_audit_tbl.c.session_id == session_filter)
     if keyword:
         conds.append(_keyword_cond(keyword))
     starts = [value for value in (since, time_start) if value is not None]
@@ -152,6 +158,29 @@ def _count_stmt(conds: list[Any]):
     return stmt
 
 
+def _session_stats_stmt(conds: list[Any]):
+    """按 session_id 聚合：每个会话的 prompt 数、去重用户数、首末时间。
+
+    ``GROUP BY session_id`` 会保留 NULL 桶（历史行没有会话信息），调用方以
+    ``session_id=None`` 识别它。排序固定为 prompts DESC，再按 session_id 升序
+    （NULL 桶放最后），保证分页/截断结果可复现。
+    """
+    prompts = func.count().label("prompts")
+    users = func.count(func.distinct(ai_prompt_audit_tbl.c.user_oid)).label("users")
+    stmt = select(
+        ai_prompt_audit_tbl.c.session_id,
+        prompts,
+        users,
+        func.min(ai_prompt_audit_tbl.c.created_at).label("first_at"),
+        func.max(ai_prompt_audit_tbl.c.created_at).label("last_at"),
+    ).select_from(ai_prompt_audit_tbl)
+    if conds:
+        stmt = stmt.where(*conds)
+    return stmt.group_by(ai_prompt_audit_tbl.c.session_id).order_by(
+        prompts.desc(), ai_prompt_audit_tbl.c.session_id.asc().nulls_last()
+    )
+
+
 def _count_expired_stmt(cutoff: datetime):
     return (
         select(func.count())
@@ -175,6 +204,7 @@ def _meta_row(mapping: Any) -> Row:
         "_id": mapping["oid"],
         "user_oid": mapping["user_oid"],
         "purpose": mapping["purpose"],
+        "session_id": mapping["session_id"],
         "roles_snapshot": mapping["roles_snapshot"],
         "created_at": mapping["created_at"],
         # Oracle 的 LENGTH(CLOB) 回 NUMBER；空正文（理论上不会写）按 0 算。
@@ -188,12 +218,15 @@ def _detail_row(mapping: Any) -> Row:
         "request_id": mapping["request_id"],
         "user_oid": mapping["user_oid"],
         "purpose": mapping["purpose"],
+        "session_id": mapping["session_id"],
         "roles_snapshot": mapping["roles_snapshot"],
         "prompt_text": mapping["prompt_text"],
         "answer_text": mapping["answer_text"],
         "tool_calls": mapping["tool_calls"],
-        "refused": bool(mapping["refused"]),
-        "warned": bool(mapping["warned"]),
+        # 与文档/DDL/Canary 前端（=== 1）一致：NUMBER(1) 原样回整数 0/1，
+        # 不转 JSON bool（Pro 前端同时兼容 0/1 与 bool）。
+        "refused": 1 if mapping["refused"] else 0,
+        "warned": 1 if mapping["warned"] else 0,
         "created_at": mapping["created_at"],
     }
 
@@ -211,6 +244,7 @@ class OracleAIPromptAuditRepo:
         user_oid: str | None = None,
         roles_snapshot: str | None = None,
         purpose: str | None = None,
+        session_id: str | None = None,
         prompt_text: str | None = None,
         answer_text: str | None = None,
         tool_calls: str | None = None,
@@ -230,6 +264,7 @@ class OracleAIPromptAuditRepo:
             user_oid=normalize_oid(user_oid) if user_oid else None,
             roles_snapshot=roles_snapshot,
             purpose=purpose,
+            session_id=session_id,
             prompt_text=prompt_text,
             answer_text=answer_text,
             tool_calls=tool_calls,
@@ -295,6 +330,7 @@ class OracleAIPromptAuditRepo:
         *,
         user_oid: str | None = None,
         purpose: str | None = None,
+        session_id: str | None = None,
         keyword: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -310,6 +346,7 @@ class OracleAIPromptAuditRepo:
         conds = _filters(
             user_oid=user_oid,
             purpose=purpose,
+            session_id=session_id,
             keyword=keyword,
             since=since,
             until=until,
@@ -326,6 +363,7 @@ class OracleAIPromptAuditRepo:
         *,
         user_oid: str | None = None,
         purpose: str | None = None,
+        session_id: str | None = None,
         keyword: str | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -336,6 +374,7 @@ class OracleAIPromptAuditRepo:
         conds = _filters(
             user_oid=user_oid,
             purpose=purpose,
+            session_id=session_id,
             keyword=keyword,
             since=since,
             until=until,
@@ -346,6 +385,45 @@ class OracleAIPromptAuditRepo:
         async with _session_for(self._session) as (session, _owns):
             total = (await session.execute(stmt)).scalar_one()
         return int(total)
+
+    async def session_stats(
+        self,
+        *,
+        user_oid: str | None = None,
+        purpose: str | None = None,
+        session_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        time_start: datetime | None = None,
+        time_end: datetime | None = None,
+    ) -> list[Row]:
+        """按 ``session_id`` 聚合 prompt 数 / 用户数 / 首末时间（只读）。
+
+        过滤条件与 :meth:`list_page` 的口径一致（不含正文关键字）。NULL
+        ``session_id`` 的历史行保留为一个独立桶（``session_id=None``）。
+        """
+        conds = _filters(
+            user_oid=user_oid,
+            purpose=purpose,
+            session_id=session_id,
+            since=since,
+            until=until,
+            time_start=time_start,
+            time_end=time_end,
+        )
+        stmt = _session_stats_stmt(conds)
+        async with _session_for(self._session) as (session, _owns):
+            rows = (await session.execute(stmt)).all()
+        return [
+            {
+                "session_id": row._mapping["session_id"],
+                "prompts": int(row._mapping["prompts"] or 0),
+                "users": int(row._mapping["users"] or 0),
+                "first_at": row._mapping["first_at"],
+                "last_at": row._mapping["last_at"],
+            }
+            for row in rows
+        ]
 
     async def get_by_oid(self, oid: str) -> Row | None:
         """按主键取一条**含正文**的记录；不存在回 ``None``。"""

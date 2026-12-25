@@ -5,7 +5,7 @@
 三者共用同一套守卫 :func:`routers.system_router._require_system_admin`（严格
 ``admin`` + 实时查库复核，不信 token 快照），未来双人授权的挂点也只有那一处。
 
-鉴权三层，顺序固定（与 ``system_db_content_router`` 同形）：
+鉴权三层，顺序固定：
 
 1. 管理员校验：``GET`` 与 ``PUT`` 都是严格 admin。
 2. 写操作：另一位管理员的 TOTP（``util.dual_auth.require_dual_auth``）——
@@ -55,7 +55,7 @@ _DB_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (
 # 超过这个数一律 400：多半是前端把「不限」编码成了一个大数字。
 QUOTA_MAX = 100_000_000
 
-# 审计里 detail 的长度上限，与 ``system_db_content_router`` 保持一致。
+# 审计里 detail 的长度上限。
 _AUDIT_DETAIL_LIMIT = 500
 
 

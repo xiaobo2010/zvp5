@@ -1,22 +1,20 @@
-"""用户/义工管理专用工具 + 通用数据库写抑制（离线）。
+"""用户/义工管理专用工具（离线）。
 
-这一组用例覆盖三条约束：
+这一组用例覆盖两条约束：
 
 1. **能力的唯一入口**：活动创建/修改/审核有专用工具，身份字段（创建人、负责人、
    审核人）不在 schema 里，只能由服务端从当前用户派生；账号供给/提权刻意不提供。
-2. **通用 DB 写仍然对学生会的表级边界**：``db_insert`` / ``db_update`` /
-   ``db_delete`` / ``db_ddl`` 对非管理员在 **prepare 与 impl 两处**都拒绝——后者
-   保证本次修改之前就已存在的 pending 提案、以及重放路径同样失效。管理员按
-   2026-12 产品决定走万能运维口径，不再受表白名单限制（仍有提案 + 双人动态码）。
-3. **审核 CAS 的缓存失效**：事务内写不提前失效，提交之后才删 key（与
+2. **审核 CAS 的缓存失效**：事务内写不提前失效，提交之后才删 key（与
    ``db.cached_repos.CachedActivitiesRepo.cas_status`` 的分工对齐）。
+
+通用数据库读写工具已整体移除，这里固定 ``db_*`` 不再出现在工具注册表。
 """
 
 from __future__ import annotations
 
 import pytest
 
-from services.agent import ops_tools, policy, tool_impl, tools, tools_domain
+from services.agent import tool_impl, tools, tools_domain
 from services.agent.tool_impl import AgentError
 
 ADMIN = {"id": "000000000000000000000001", "per": ["admin"]}
@@ -31,31 +29,6 @@ NEW_TOOLS = {
     "activity_update",
     "activity_review",
 }
-
-BLOCKED = (
-    "USERS",
-    "ACTIVITIES",
-    "ACTIVITY_MEMBERS",
-    "USER_TIME",
-    "TIME_WITH_ORIGIN",
-    "GROUPS",
-    "ROLE_FEATURES",
-    "ROLE_QUOTAS",
-    "USER_QUOTA_OVERRIDES",
-    "AI_QUOTA",
-    "AI_API_KEYS",
-    "AI_CONVERSATIONS",
-    "AI_MESSAGES",
-    "AI_RUNS",
-    "AI_AGENT_EVENTS",
-    "AI_SCHEDULED_TASKS",
-    "APP_LOGS",
-    "FILES",
-    "FILE_EVENTS",
-    " activities ",
-    '"USERS"',
-)
-
 
 # ---------------------------------------------------------------------------
 # 注册表 / schema
@@ -131,88 +104,23 @@ def test_strict_arguments_are_enforced(name: str, arguments: dict, field: str) -
 
 
 # ---------------------------------------------------------------------------
-# 表级策略
+# 通用数据库工具已移除
 # ---------------------------------------------------------------------------
 
-
-@pytest.mark.parametrize("table", BLOCKED)
-def test_owner_bearing_tables_are_generic_write_blocked(table: str) -> None:
-    assert policy.is_generic_write_blocked(table)
-    assert policy.generic_write_blocked_reason(table)
-
-
-@pytest.mark.parametrize(
-    "table", ["NOTIFICATIONS", "SYSTEM_SETTINGS", "BAN_RULES", "", None, "ACTIVITIES_LOG"]
-)
-def test_other_tables_are_not_in_the_block_list(table) -> None:
-    assert not policy.is_generic_write_blocked(table)
-    assert policy.generic_write_blocked_reason(table) is None
+REMOVED_DB_TOOLS = {
+    "db_schema",
+    "db_columns",
+    "db_rows",
+    "db_query",
+    "db_insert",
+    "db_update",
+    "db_delete",
+    "db_ddl",
+}
 
 
-# ---------------------------------------------------------------------------
-# 通用 DB 写：prepare 与「旧提案重放」的 impl 都必须拒绝
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_db_update_prepare_is_open_for_all_roles() -> None:
-    """2026-12 放开工具权限：所有角色都能用通用 DB 写（写操作直接执行）。"""
-    for user in (DEPARTMENT, ADMIN, STUDENT):
-        draft = await tools.TOOLS["db_update"].prepare(
-            user, table="USERS", key={"OID": "x"}, values={"ROLES": "admin"}
-        )
-        assert draft is not None
-        assert tools.run_allowed(tools.TOOLS["db_update"], user) is True
-
-
-@pytest.mark.asyncio
-async def test_db_insert_prepare_is_open_for_activity_owner_fields() -> None:
-    draft = await tools.TOOLS["db_insert"].prepare(
-        DEPARTMENT,
-        table="ACTIVITIES",
-        values={"NAME": "x", "CREATOR_OID": STUDENT["id"]},
-    )
-    assert draft is not None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("name", "kwargs"),
-    [
-        ("db_insert", {"table": "USERS", "values": {"ROLES": "admin"}}),
-        (
-            "db_update",
-            {"table": "ACTIVITIES", "key": {"OID": "x"}, "values": {"CREATOR_OID": "y"}},
-        ),
-        (
-            "db_update",
-            {"table": "ACTIVITY_MEMBERS", "key": {"OID": "x"}, "values": {"DURATION": 99}},
-        ),
-        ("db_delete", {"table": "USER_TIME", "key": {"USER_OID": "x"}}),
-    ],
-)
-async def test_legacy_dml_replay_is_allowed_after_open_permissions(
-    monkeypatch, name: str, kwargs: dict
-) -> None:
-    """表级白名单已取消：DEPARTMENT 走 impl 不再被 policy 拒绝（放行到服务层）。"""
-    assert tools.run_allowed(tools.TOOLS[name], DEPARTMENT) is True
-    assert policy.is_generic_write_blocked(kwargs.get("table")) is True
-
-
-@pytest.mark.asyncio
-async def test_db_ddl_prepare_is_open_for_all_roles() -> None:
-    draft = await tools.TOOLS["db_ddl"].prepare(
-        DEPARTMENT, sql="UPDATE USERS SET ROLES = 'admin'", confirm="USERS"
-    )
-    assert draft is not None
-    assert tools.run_allowed(tools.TOOLS["db_ddl"], STUDENT) is True
-
-
-def test_ddl_scan_ignores_table_names_inside_string_literals() -> None:
-    """``SET CONTENT='USERS'`` 不是写 USERS 表，不能误判。"""
-    ops_tools._ensure_generic_ddl_allowed(
-        "UPDATE NOTIFICATIONS SET CONTENT = 'USERS' WHERE OID = 'x'", DEPARTMENT
-    )
+def test_generic_database_tools_are_not_registered() -> None:
+    assert not REMOVED_DB_TOOLS & set(tools.TOOLS)
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { aiRequest } from '@/api/ai/http'
  *
  * 一个角色一行策略：`features` 是细粒度功能开关，`quotas` 是月度 AI 配额。
  * 写操作（PUT）要另一位管理员的 6 位动态码，按仓库既有约定放进请求体
- * `totp_code`（同 src/api/system/dbContent.ts、src/api/system/files.ts）。
+ * `totp_code`（同 src/api/system/files.ts）。
  *
  * 请求层复用 AI 网关那套（src/api/ai/http.ts 的 aiRequest）：它已经负责
  * 「只判状态码 + 拆 envelope + 401 跳登录 + 维护模式跳转 + 把后端 detail

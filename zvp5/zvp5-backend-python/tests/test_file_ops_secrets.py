@@ -65,10 +65,66 @@ def test_credential_names_are_protected(name: str) -> None:
         # 仓库自身：.git/config 里有远端地址与可能的凭据。
         "/www/zvp5/.git/config",
         "/www/zvp5/u/project/.git",
+        # 本轮补充的真实部署路径/前缀。
+        "/www/zvp5/adb-wallet-zvp5adb2",
+        "/www/zvp5/adb-wallet-zvp5adb2/ewallet.pem",
+        "/www/zvp5/adb-wallet-zvp5adb2/notes.txt",
+        "/www/zvp5/u/wallet-backup.json",
+        "/www/zvp5/backend/ssh_known_hosts",
+        "/www/zvp5/backend/known_hosts",
+        "/www/zvp5/backend/local_settings.py",
+        "/www/zvp5/backend/local_settings.py.bak",
+        "/www/zvp5/backend/zvp-secrets.env",
+        "/www/zvp5/backend/ssh-targets.env",
+        "/www/zvp5/backend/admin_pw.txt",
+        "/www/zvp5/u/.bash_history",
+        "/www/zvp5/u/.zsh_history",
+        "/www/zvp5/u/.mysql_history",
+        "/www/zvp5/u/.psql_history",
+        "/www/zvp5/backend/anything.sso",
     ],
 )
 def test_backup_and_directory_variants_are_protected(path: str) -> None:
     assert file_ops._is_protected_secret(path) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/www/zvp5/adb-wallet-zvp5adb2",
+        "/www/zvp5/backend/ssh_known_hosts",
+        "/www/zvp5/backend/settings.py",
+        "/www/zvp5/backend/.env",
+        "/www/zvp5/backend/.env.production",
+        "/www/zvp5/backend/ssh_key",
+        "/www/zvp5/backend/rsa_private_key.pem",
+    ],
+)
+def test_resolve_path_rejects_real_deployment_secrets(tmp_path, monkeypatch, path: str) -> None:
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (str(tmp_path),))
+    relative = path.removeprefix("/www/zvp5").lstrip("/")
+    target = tmp_path / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("SECRET=1\n", encoding="utf-8")
+
+    with pytest.raises(file_ops.FileOpError) as caught:
+        file_ops.resolve_path(str(target))
+    assert caught.value.status_code == 403
+
+
+def test_symlink_to_protected_secret_is_rejected(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (str(tmp_path),))
+    secret = tmp_path / "aes_key.txt"
+    secret.write_text("key", encoding="utf-8")
+    link = tmp_path / "benign.txt"
+    link.symlink_to(secret)
+
+    with pytest.raises(file_ops.FileOpError) as caught:
+        file_ops.resolve_path(str(link))
+    assert caught.value.status_code == 403
+    with pytest.raises(file_ops.FileOpError) as entry:
+        file_ops.resolve_entry_path(str(link))
+    assert entry.value.status_code == 403
 
 
 def test_every_exact_basename_still_matches() -> None:
@@ -147,3 +203,97 @@ def test_ordinary_files_are_untouched(tmp_path) -> None:
     notes = tmp_path / "notes.txt"
     notes.write_text("hello\n", encoding="utf-8")
     assert file_ops.preview_file(str(notes))["content"] == "hello\n"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/www/zvp5/u/id_dsa",
+        "/www/zvp5/u/id_dsa.bak",
+        "/www/zvp5/u/.python_history",
+        "/www/zvp5/u/.lesshst",
+        "/www/zvp5/u/.netrc",
+        "/www/zvp5/u/.docker/config.json",
+        "/www/zvp5/u/.kube/config",
+        "/www/zvp5/u/.aws/credentials",
+        "/www/zvp5/backend/.envrc",
+        "/www/zvp5/backend/cwallet.sso",
+    ],
+)
+def test_l2_credential_paths_are_protected(path: str) -> None:
+    assert file_ops._is_protected_secret(path) is True
+
+
+def _reader(payload: bytes):
+    chunks = [payload]
+
+    async def read(_size: int) -> bytes:
+        return chunks.pop(0) if chunks else b""
+
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "settings.py",
+        ".env",
+        "aes_key.txt",
+        "ssh_key",
+        "local_settings.py.bak",
+        "tnsnames.ora",
+        "cwallet.sso",
+        ".python_history",
+    ],
+)
+async def test_save_upload_cannot_overwrite_protected_files(
+    tmp_path, monkeypatch, name: str
+) -> None:
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (str(tmp_path),))
+    target = tmp_path / name
+    target.write_text("KEEP=1\n", encoding="utf-8")
+
+    with pytest.raises(file_ops.FileOpError) as caught:
+        await file_ops.save_upload(
+            str(tmp_path), name, _reader(b"PWNED\n"), overwrite=True
+        )
+
+    assert caught.value.status_code == 403
+    assert target.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+@pytest.mark.asyncio
+async def test_save_upload_rejects_new_protected_name_and_symlink(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (str(tmp_path),))
+    with pytest.raises(file_ops.FileOpError) as caught:
+        await file_ops.save_upload(
+            str(tmp_path), "ssh_key", _reader(b"KEY\n"), overwrite=True
+        )
+    assert caught.value.status_code == 403
+    assert not (tmp_path / "ssh_key").exists()
+
+    secret = tmp_path / "aes_key.txt"
+    secret.write_text("KEEP=1\n", encoding="utf-8")
+    link = tmp_path / "upload.txt"
+    link.symlink_to(secret)
+    with pytest.raises(file_ops.FileOpError) as linked:
+        await file_ops.save_upload(
+            str(tmp_path), "upload.txt", _reader(b"PWNED\n"), overwrite=True
+        )
+    assert linked.value.status_code == 403
+    assert secret.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+@pytest.mark.asyncio
+async def test_save_upload_still_writes_ordinary_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(file_ops, "ALLOWED_ROOTS", (str(tmp_path),))
+
+    result = await file_ops.save_upload(
+        str(tmp_path), "notes.txt", _reader(b"hello\n"), overwrite=True
+    )
+
+    assert result["name"] == "notes.txt"
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "hello\n"

@@ -198,11 +198,6 @@ const router = createRouter({
           path: 'files',
           name: 'server-files',
           component: () => import('../views/server/ServerFiles.vue')
-        },
-        {
-          path: 'db/content',
-          name: 'server-db-content',
-          component: () => import('../views/server/ServerDbContent.vue')
         }
       ]
     },

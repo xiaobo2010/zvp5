@@ -40,10 +40,13 @@ CONTROL_FILE = "V046__agent_control_and_audit.sql"
 SCENE_FILE = "V048__scene_conversations.sql"
 MODELS_FILE = "V050__ai_models.sql"
 UNIFY_AF_FILE = "V051__unify_af_quota.sql"
+PROMPT_SESSION_FILE = "V059__ai_prompt_audit_session_id.sql"
 
 # V046 给两张老表补的列。V033 / V035 是历史事实（建表时没有这些），后续迁移
 # 只做增量，所以比较那两份文件的形状时要把这些列摘掉。
 CONTROL_AUDIT_COLUMNS = {"answer_text", "tool_calls", "refused", "warned"}
+# V059 给 ai_prompt_audit 补的会话列。V033 是历史事实，比较建表形状时一并摘掉。
+SESSION_AUDIT_COLUMNS = {"session_id"}
 CONTROL_CONVERSATION_COLUMNS = {"thinking"}
 # V048 给 ai_conversations 补的只读场景标记。与 V046 同理：V035 建表时还没有它，
 # 比较那份历史文件时摘掉。
@@ -384,7 +387,7 @@ def test_agent_migration_matches_models_and_v001() -> None:
     # V001（全新实例）拿的是最新形状；V033 是历史事实，要摘掉 V046 的增量。
     assert v001["tables"]["ai_prompt_audit"] == expected_audit
     assert agent["tables"]["ai_prompt_audit"] == _without_created_at_default(
-        _without_columns(expected_audit, CONTROL_AUDIT_COLUMNS)
+        _without_columns(expected_audit, CONTROL_AUDIT_COLUMNS | SESSION_AUDIT_COLUMNS)
     )
 
     expected_events = modeled["tables"]["ai_agent_events"]
@@ -419,6 +422,47 @@ def test_agent_migration_matches_models_and_v001() -> None:
     for table in AGENT_TABLES:
         assert modeled["tables"][table]["columns"]["oid"][0] == "varchar2(32)"
         assert not any("oid" in ck and "0-9a-f]{24}" in ck for ck in modeled["tables"][table]["ck"])
+
+
+def test_prompt_session_migration_adds_session_id_and_index() -> None:
+    """V059 只补 ai_prompt_audit.session_id（nullable）与按会话的复合索引。"""
+    path = _migration(PROMPT_SESSION_FILE)
+    text = path.read_text(encoding="utf-8")
+    extracted = ddl_check.extract_execute_immediate(text)
+
+    added = re.findall(
+        r"ALTER TABLE ai_prompt_audit ADD \((.*)\)\s*$",
+        extracted,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    assert len(added) == 1, extracted
+    name, type_, notnull, default = ddl_check._parse_column(added[0])
+    assert name == "session_id"
+    assert (type_, notnull, default) == ("varchar2(128)", False, None)
+
+    modeled = ddl_check.parse_models()
+    v001 = ddl_check.parse_v001()
+    assert modeled["tables"]["ai_prompt_audit"]["columns"]["session_id"] == (
+        type_,
+        notnull,
+        default,
+    )
+    assert v001["tables"]["ai_prompt_audit"]["columns"]["session_id"] == (
+        type_,
+        notnull,
+        default,
+    )
+
+    index = ("ai_prompt_audit", False, ("session_id", "created_at"))
+    assert index in ddl_check.parse_schema(extracted)["indexes"]
+    assert index in modeled["indexes"]
+    assert index in v001["indexes"]
+
+    # 幂等：列已存在吞 -1430/-942，索引已存在吞 -955/-1408。
+    for code in ("-1430", "-942", "-955", "-1408"):
+        assert code in text
+    # 历史迁移保持冻结：V033 建表时还没有 session_id。
+    assert "session_id" not in _migration(AGENT_FILE).read_text(encoding="utf-8")
 
 
 def test_agent_migration_widens_ai_call_logs_with_round_and_roles() -> None:

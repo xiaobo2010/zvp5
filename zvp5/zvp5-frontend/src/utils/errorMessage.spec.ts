@@ -34,6 +34,12 @@ describe('resolveErrorMessage', () => {
     )
   })
 
+  it('localizes SSH_UNKNOWN_TARGET', () => {
+    expect(resolveErrorMessage(axiosErrorOf(400, { detail: 'SSH_UNKNOWN_TARGET' }))).toBe(
+      'SSH 目标服务器不存在或已下线，请刷新页面后重试'
+    )
+  })
+
   it('keeps an unmapped detail verbatim instead of swallowing it', () => {
     expect(resolveErrorMessage(axiosErrorOf(400, { detail: 'series 不能为空' }))).toBe(
       'series 不能为空'

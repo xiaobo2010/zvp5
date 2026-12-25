@@ -3,7 +3,9 @@ import {
   AI_PROMPT_DAYS_DEFAULT,
   AI_PROMPT_DAYS_MAX,
   AI_PROMPTS_PERPAGE_MAX,
+  AI_PROMPT_STATS_LIMIT_MAX,
   getAiPrompt,
+  getAiPromptStats,
   listAiPrompts
 } from './prompts'
 import { AiRequestError } from './errors'
@@ -21,6 +23,7 @@ const metaFixture = {
   user_name: '张三',
   purpose: 'chat',
   roles_snapshot: 'admin,department',
+  session_id: 'sess-001',
   prompt_chars: 1280,
   created_at: '2026-10-24T08:00:00'
 }
@@ -32,6 +35,7 @@ const detailFixture = {
   user_name: '张三',
   purpose: 'chat',
   roles_snapshot: 'admin,department',
+  session_id: 'sess-001',
   prompt_text: '你好，帮我查一下活动。',
   created_at: '2026-10-24T08:00:00'
 }
@@ -80,6 +84,17 @@ describe('prompt 审阅 API 契约', () => {
     axiosMock.mockResolvedValueOnce(envelope([], 0))
     await listAiPrompts({ userOid: '   ' })
     expect(paramsOf().user_oid).toBeUndefined()
+  })
+
+  it('会话 ID 去空白后传给后端；空白值不落到 query string', async () => {
+    axiosMock.mockResolvedValueOnce(envelope([], 0))
+    await listAiPrompts({ sessionId: '  sess-1  ' })
+    expect(paramsOf().session_id).toBe('sess-1')
+
+    axiosMock.mockReset()
+    axiosMock.mockResolvedValueOnce(envelope([], 0))
+    await listAiPrompts({ sessionId: '   ' })
+    expect(paramsOf().session_id).toBeUndefined()
   })
 
   it('天数被夹到 1..90（与正文留存期一致）', async () => {
@@ -224,5 +239,150 @@ describe('prompt 正文 API 契约', () => {
       status: 404,
       code: 'AI_PROMPT_NOT_FOUND'
     })
+  })
+
+  it('详情缺失 session_id 时收敛成 null', async () => {
+    axiosMock.mockResolvedValueOnce(envelope({ ...detailFixture, session_id: undefined }, 1))
+
+    const result = await getAiPrompt(detailFixture.oid)
+
+    expect(result.session_id).toBeNull()
+  })
+})
+
+describe('prompt 会话统计 API 契约', () => {
+  it('默认带上 7 天窗口与 limit=20', async () => {
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 3, session_count: 2, sessions: [] }, 0)
+    )
+
+    await getAiPromptStats()
+
+    expect(axiosMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'get',
+        url: '/ai/prompts/stats',
+        params: { days: AI_PROMPT_DAYS_DEFAULT, limit: 20 }
+      })
+    )
+  })
+
+  it('limit 被夹到 1..100', async () => {
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 0, session_count: 0, sessions: [] }, 0)
+    )
+    await getAiPromptStats({ limit: 500 })
+    expect(paramsOf().limit).toBe(AI_PROMPT_STATS_LIMIT_MAX)
+
+    axiosMock.mockReset()
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 0, session_count: 0, sessions: [] }, 0)
+    )
+    await getAiPromptStats({ limit: 0 })
+    expect(paramsOf().limit).toBe(1)
+  })
+
+  it('与列表同口径传过滤条件，空值不落 query string', async () => {
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 0, session_count: 0, sessions: [] }, 0)
+    )
+    await getAiPromptStats({
+      userOid: ' uid-1 ',
+      purpose: ' chat ',
+      sessionId: ' sess-1 ',
+      limit: 5
+    })
+    expect(paramsOf()).toMatchObject({
+      user_oid: 'uid-1',
+      purpose: 'chat',
+      session_id: 'sess-1',
+      limit: 5
+    })
+
+    axiosMock.mockReset()
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 0, session_count: 0, sessions: [] }, 0)
+    )
+    await getAiPromptStats({ userOid: '  ', purpose: ' ', sessionId: ' ' })
+    expect(paramsOf().user_oid).toBeUndefined()
+    expect(paramsOf().purpose).toBeUndefined()
+    expect(paramsOf().session_id).toBeUndefined()
+  })
+
+  it('给了任一时间边界就整段忽略 days，边界折成 epoch 秒', async () => {
+    axiosMock.mockResolvedValueOnce(
+      envelope({ total: 0, session_count: 0, sessions: [] }, 0)
+    )
+    await getAiPromptStats({
+      days: 30,
+      time_start: new Date('2026-10-01T00:00:00Z'),
+      time_end: new Date('2026-10-24T00:00:00Z')
+    })
+
+    const params = paramsOf()
+    expect(params.days).toBeUndefined()
+    expect(params.time_start).toBe(
+      Math.floor(new Date('2026-10-01T00:00:00Z').getTime() / 1000)
+    )
+    expect(params.time_end).toBe(Math.floor(new Date('2026-10-24T00:00:00Z').getTime() / 1000))
+  })
+
+  it('归一化数值、空桶与缺失时间字段', async () => {
+    axiosMock.mockResolvedValueOnce(
+      envelope(
+        {
+          total: '7',
+          session_count: null,
+          sessions: [
+            {
+              session_id: 'sess-1',
+              prompts: '3',
+              users: 2,
+              first_at: '2026-10-01T00:00:00',
+              last_at: null
+            },
+            {
+              session_id: '',
+              prompts: null,
+              users: undefined,
+              first_at: undefined,
+              last_at: ''
+            }
+          ]
+        },
+        0
+      )
+    )
+
+    const result = await getAiPromptStats()
+
+    expect(result).toEqual({
+      total: 7,
+      session_count: 0,
+      sessions: [
+        {
+          session_id: 'sess-1',
+          prompts: 3,
+          users: 2,
+          first_at: '2026-10-01T00:00:00',
+          last_at: null
+        },
+        {
+          session_id: null,
+          prompts: 0,
+          users: 0,
+          first_at: null,
+          last_at: null
+        }
+      ]
+    })
+  })
+
+  it('sessions 缺失时返回空数组', async () => {
+    axiosMock.mockResolvedValueOnce(envelope({ total: 1, session_count: 1 }, 0))
+
+    const result = await getAiPromptStats()
+
+    expect(result.sessions).toEqual([])
   })
 })

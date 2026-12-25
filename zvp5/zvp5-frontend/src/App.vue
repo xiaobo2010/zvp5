@@ -502,8 +502,7 @@ const VIEW_FAMILY: Record<string, string> = {
   'server-database': '/server',
   'server-totp': '/server',
   'server-ssh': '/server',
-  'server-files': '/server',
-  'server-db-content': '/server'
+  'server-files': '/server'
 }
 
 const viewKey = computed(() => {

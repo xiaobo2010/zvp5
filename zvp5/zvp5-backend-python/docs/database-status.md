@@ -128,7 +128,7 @@ Oracle OCI Monitoring 的 `SummarizeMetricsData` 可以查询 Autonomous Databas
 本轮已在本地运行离线测试，覆盖登录/权限、接口错误、缓存隔离、监控部分降级、负载单位和存储聚合。聚合 SQL 使用字典视图形状的 fixture 验证，不构成真实 Oracle SQL/权限联调。
 由于本地未提供 ADB 凭据及 wallet，上线前仍需在测试实例上确认字典视图权限、SQL/驱动兼容性、取消后的连接恢复及负载指标可见性。
 
-## 本轮迁移摘要（V045–V048）
+## 迁移摘要（V045–V048 与 V059）
 
 | 迁移 | 内容 | 影响表 |
 |---|---|---|
@@ -136,6 +136,7 @@ Oracle OCI Monitoring 的 `SummarizeMetricsData` 可以查询 Autonomous Databas
 | `V046__agent_control_and_audit.sql` | `AI_CONVERSATIONS` 加 `THINKING VARCHAR2(16)`（`low/medium/high`，NULL = 上游默认）；`AI_PROMPT_AUDIT` 加 `ANSWER_TEXT CLOB`、`TOOL_CALLS CLOB`（摘要 JSON）、`REFUSED NUMBER(1) DEFAULT 0 NOT NULL`、`WARNED NUMBER(1) DEFAULT 0 NOT NULL` | `ai_conversations`、`ai_prompt_audit` |
 | `V047__db_optimization.sql` | 新增 `ban_violations(created_at)`、`ai_call_logs(status, created_at)`；删除 4 条冗余索引（`ix_ban_violations_user`、`ix_time_academic_year_user_oid`、`ix_ai_messages_conv_created`、`ix_app_logs_ts_at`）；`DROP TABLE logs`；26 张有 `created_at` 的表补 `DEFAULT SYSTIMESTAMP`。`app_logs` 清理口径统一到 `ts_raw`，`ts_at` 只留数据、不重写存量 | 多表 |
 | `V048__scene_conversations.sql` | `AI_CONVERSATIONS` 加 `SCENE VARCHAR2(16)`（`terminal` / `file_edit` / NULL）；普通列表固定 `SCENE IS NULL`。不加 DEFAULT、不加 CHECK（写入侧只有 `services.ai.conversations.SCENES` 一个来源） | `ai_conversations` |
+| `V059__ai_prompt_audit_session_id.sql` | `AI_PROMPT_AUDIT` 加 `SESSION_ID VARCHAR2(128)`（可空，历史行保持 NULL），并建 `ix_ai_prompt_audit_session_created (session_id, created_at)`；支撑 prompt 审计按会话精确过滤与 `GET /api/ai/prompts/stats` 会话聚合统计 | `ai_prompt_audit` |
 
 保留窗口（`tasks/retention.py`）：
 

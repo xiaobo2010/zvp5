@@ -163,10 +163,12 @@ describe('UserHomeWorklist', () => {
           'system_ssh_command',
           'system_ssh_suggest_refused',
           'system_ssh_blocked',
+          'system_ssh_credential_refused',
           'risk_alert'
         ])
       })
     )
+    expect(logsMock.mock.calls[0]![5].types).toContain('system_ssh_credential_refused')
     expect(logsMock.mock.calls[0]![5].types).not.toContain('security_alert')
     expect(wrapper.text()).toContain('风险告警')
     expect(wrapper.text()).toContain('异常登录')

@@ -19,6 +19,7 @@ import {
   fetchAiLogs,
   fetchAiModels,
   fetchAiOcrEngines,
+  fetchAiPromptStats,
   fetchAiPrompts,
   fetchAiQuotaUsers,
   fetchAiScheduledTasks,
@@ -30,6 +31,7 @@ import {
   type AiModelRow,
   type AiOcrEngine,
   type AiPromptRecord,
+  type AiPromptStats,
   type AiQuotaUserRow,
   type AiScheduledTask
 } from '@/api/admin-ai'
@@ -460,10 +462,18 @@ const promptsPage = ref(1)
 const promptsDays = ref<number>(AI_PROMPT_DAYS_DEFAULT)
 const promptUserFilter = ref('')
 const promptFilterName = ref('')
+const promptSessionFilter = ref('')
+const promptSessionDraft = ref('')
 const promptsLoading = ref(false)
 const promptsError = ref('')
 const promptsLoaded = ref(false)
 let promptsSeq = 0
+
+const PROMPT_STATS_LIMIT = 10
+const promptStats = ref<AiPromptStats | null>(null)
+const promptStatsLoading = ref(false)
+const promptStatsError = ref('')
+let promptStatsSeq = 0
 
 const promptsPages = computed(() => totalPages(promptsTotal.value, AI_PROMPT_PAGE_SIZE))
 
@@ -479,7 +489,8 @@ async function loadPrompts() {
       promptsPage.value,
       AI_PROMPT_PAGE_SIZE,
       promptsDays.value,
-      promptUserFilter.value
+      promptUserFilter.value,
+      promptSessionFilter.value
     )
     if (seq !== promptsSeq) return
     prompts.value = data.rows
@@ -497,6 +508,34 @@ async function loadPrompts() {
   }
 }
 
+async function loadPromptStats() {
+  const seq = ++promptStatsSeq
+  promptStatsLoading.value = true
+  promptStatsError.value = ''
+  promptStats.value = null
+  try {
+    const data = await fetchAiPromptStats({
+      days: promptsDays.value,
+      userOid: promptUserFilter.value,
+      sessionId: promptSessionFilter.value,
+      limit: PROMPT_STATS_LIMIT
+    })
+    if (seq !== promptStatsSeq) return
+    promptStats.value = data
+  } catch (reason) {
+    if (seq !== promptStatsSeq) return
+    promptStats.value = null
+    promptStatsError.value = tabError(reason, '会话统计读取失败。')
+  } finally {
+    if (seq === promptStatsSeq) promptStatsLoading.value = false
+  }
+}
+
+function refreshPrompts() {
+  void loadPrompts()
+  void loadPromptStats()
+}
+
 /** From a call-log row: open the audit list narrowed to that user. */
 function openPromptsFor(log: AiLogRecord) {
   if (!log.userOid) return
@@ -506,7 +545,7 @@ function openPromptsFor(log: AiLogRecord) {
   promptsLoaded.value = false
   promptsError.value = ''
   if (activeTab.value === 'prompts') {
-    void loadPrompts()
+    refreshPrompts()
   } else {
     activeTab.value = 'prompts'
   }
@@ -518,7 +557,33 @@ function clearPromptUser() {
   promptFilterName.value = ''
   promptsPage.value = 1
   promptsLoaded.value = false
-  void loadPrompts()
+  refreshPrompts()
+}
+
+function applyPromptSessionFilter() {
+  const next = promptSessionDraft.value.trim()
+  if (next === promptSessionFilter.value) return
+  promptSessionFilter.value = next
+  promptsPage.value = 1
+  promptsLoaded.value = false
+  promptsError.value = ''
+  refreshPrompts()
+}
+
+function clearPromptSession() {
+  promptSessionDraft.value = ''
+  if (!promptSessionFilter.value) return
+  promptSessionFilter.value = ''
+  promptsPage.value = 1
+  promptsLoaded.value = false
+  promptStats.value = null
+  refreshPrompts()
+}
+
+function filterPromptSession(sessionId: string | null) {
+  if (!sessionId) return
+  promptSessionDraft.value = sessionId
+  applyPromptSessionFilter()
 }
 
 function changePromptsDays(days: number) {
@@ -526,7 +591,7 @@ function changePromptsDays(days: number) {
   promptsDays.value = days
   promptsPage.value = 1
   promptsLoaded.value = false
-  void loadPrompts()
+  refreshPrompts()
 }
 
 function promptsPrev() {
@@ -556,6 +621,10 @@ function promptCharsText(prompt: AiPromptRecord): string {
 
 function promptPurposeText(prompt: AiPromptRecord): string {
   return prompt.purpose ? purposeText(prompt.purpose) : '场景未标注'
+}
+
+function promptSessionText(prompt: AiPromptRecord): string {
+  return prompt.sessionId || '未采集'
 }
 
 function openPrompt(prompt: AiPromptRecord) {
@@ -807,7 +876,7 @@ function ensureTab(tab: string) {
     return
   }
   if (tab === 'prompts') {
-    if (!promptsLoaded.value && !promptsLoading.value && !promptsError.value) void loadPrompts()
+    if (!promptsLoaded.value && !promptsLoading.value && !promptsError.value) refreshPrompts()
     return
   }
   if (tab === 'scheduled') {
@@ -1511,6 +1580,25 @@ watch(activeTab, ensureTab, { immediate: true })
                     </p>
                   </div>
                   <div class="panel__actions">
+                    <form class="prompt-session-filter" role="search" @submit.prevent="applyPromptSessionFilter">
+                      <label class="sr-only" for="ai-prompt-session-filter">按会话 ID 筛选</label>
+                      <input
+                        id="ai-prompt-session-filter"
+                        v-model="promptSessionDraft"
+                        class="input prompt-session-filter__input"
+                        type="search"
+                        placeholder="会话 ID"
+                        autocomplete="off"
+                        @change="applyPromptSessionFilter"
+                      />
+                      <button
+                        type="submit"
+                        class="ghost-button ghost-button--small"
+                        :disabled="promptsLoading"
+                      >
+                        筛选
+                      </button>
+                    </form>
                     <div class="day-switch" role="group" aria-label="审阅窗口">
                       <button
                         v-for="days in AI_PROMPT_DAYS_OPTIONS"
@@ -1530,7 +1618,7 @@ watch(activeTab, ensureTab, { immediate: true })
                       type="button"
                       class="ghost-button"
                       :disabled="promptsLoading"
-                      @click="loadPrompts"
+                      @click="refreshPrompts"
                     >
                       {{ promptsLoading ? '刷新中…' : '刷新' }}
                     </button>
@@ -1545,6 +1633,95 @@ watch(activeTab, ensureTab, { immediate: true })
                   <span class="prompt-filter-note__id">{{ shortOid(promptUserFilter) }}</span>
                   <button type="button" class="text-button" @click="clearPromptUser">清除筛选</button>
                 </p>
+                <p v-if="promptSessionFilter" class="prompt-filter-note">
+                  当前只显示会话
+                  <span class="prompt-filter-note__id" :title="promptSessionFilter">{{ promptSessionFilter }}</span>
+                  的提示词记录
+                  <button type="button" class="ghost-button ghost-button--small" @click="clearPromptSession">
+                    清除筛选
+                  </button>
+                </p>
+
+                <section class="sub-panel prompt-stats" aria-label="会话统计">
+                  <div class="sub-panel__head">
+                    <h3 class="sub-panel__title">会话统计</h3>
+                    <span class="sub-panel__meta">
+                      最近 {{ promptsDays }} 天
+                      <template v-if="promptStats">
+                        · {{ formatNumber(promptStats.sessionCount) }} 个会话 ·
+                        {{ formatNumber(promptStats.total) }} 条记录
+                        <template
+                          v-if="promptStats.sessionCount > promptStats.sessions.length"
+                        >
+                          · 仅显示前 {{ formatNumber(promptStats.sessions.length) }} 个
+                        </template>
+                      </template>
+                    </span>
+                  </div>
+                  <p v-if="promptStatsLoading && !promptStats" class="empty-inline">
+                    正在统计会话…
+                  </p>
+                  <div
+                    v-else-if="promptStatsError && !promptStats"
+                    class="prompt-stats__error"
+                    role="alert"
+                  >
+                    <span>{{ promptStatsError }}</span>
+                    <button
+                      type="button"
+                      class="ghost-button ghost-button--small"
+                      @click="loadPromptStats"
+                    >
+                      重试
+                    </button>
+                  </div>
+                  <template v-else-if="promptStats">
+                    <BubbleFeedback
+                      v-if="promptStatsError"
+                      class="inline-note glass-feedback--error"
+                      role="alert"
+                    >
+                      {{ promptStatsError }}
+                    </BubbleFeedback>
+                    <p v-if="!promptStats.sessions.length" class="empty-inline">
+                      窗口内没有可统计的会话。
+                    </p>
+                    <ul v-else class="row-list">
+                      <li
+                        v-for="(session, index) in promptStats.sessions"
+                        :key="session.sessionId ?? `none-${index}`"
+                        class="row row--compact"
+                      >
+                        <div class="row__main">
+                          <span class="row__title">
+                            <span
+                              class="row__mono prompt-session-id"
+                              :title="session.sessionId || '未采集'"
+                            >
+                              {{ session.sessionId || '未采集' }}
+                            </span>
+                            <span class="badge badge--info">
+                              {{ formatNumber(session.prompts) }} 条
+                            </span>
+                            <span class="badge">{{ formatNumber(session.users) }} 人</span>
+                          </span>
+                          <span class="row__meta">
+                            首次 {{ formatDateTime(session.firstAt) }} ·
+                            最近 {{ formatDateTime(session.lastAt) }}
+                          </span>
+                        </div>
+                        <button
+                          v-if="session.sessionId"
+                          type="button"
+                          class="ghost-button ghost-button--small"
+                          @click="filterPromptSession(session.sessionId)"
+                        >
+                          筛选
+                        </button>
+                      </li>
+                    </ul>
+                  </template>
+                </section>
 
                 <div v-if="promptsLoading && !promptsLoaded" class="state-block">
                   <ProLoadingIndicator label="正在读取提示词记录…" />
@@ -1556,7 +1733,7 @@ watch(activeTab, ensureTab, { immediate: true })
                   role="alert"
                 >
                   <BubbleFeedback class="glass-feedback--error">{{ promptsError }}</BubbleFeedback>
-                  <button type="button" class="ghost-button" @click="loadPrompts">重试</button>
+                  <button type="button" class="ghost-button" @click="refreshPrompts">重试</button>
                 </div>
 
                 <template v-else>
@@ -1590,7 +1767,13 @@ watch(activeTab, ensureTab, { immediate: true })
                           </span>
                           <span class="row__meta">
                             {{ formatDateTime(prompt.createdAt) }} ·
-                            正文 {{ promptCharsText(prompt) }}
+                            正文 {{ promptCharsText(prompt) }} ·
+                            <span
+                              class="prompt-session-id"
+                              :title="promptSessionText(prompt)"
+                            >
+                              会话 {{ promptSessionText(prompt) }}
+                            </span>
                             <template v-if="prompt.rolesSnapshot">
                               · 角色 {{ prompt.rolesSnapshot }}
                             </template>
@@ -2743,6 +2926,43 @@ watch(activeTab, ensureTab, { immediate: true })
   font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
   font-size: 11px;
   opacity: 0.72;
+}
+
+.prompt-session-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.prompt-session-filter__input {
+  width: 180px;
+  padding: 7px var(--space-2);
+  font-size: var(--font-size-caption);
+}
+
+.prompt-session-id {
+  display: inline-block;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-size: 11px;
+}
+
+.prompt-stats {
+  margin-bottom: var(--space-4);
+}
+
+.prompt-stats__error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--font-size-caption);
+  color: var(--tone-rose);
 }
 
 .review-notice {

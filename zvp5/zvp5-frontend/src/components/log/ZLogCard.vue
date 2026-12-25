@@ -61,6 +61,7 @@ const AUDIT_TYPES = new Set([
   'system_ssh_command',
   'system_ssh_suggest_refused',
   'system_ssh_blocked',
+  'system_ssh_credential_refused',
   'nginx_ip_ban',
   'ai_governance',
   'ai_ops_extra'
@@ -105,10 +106,18 @@ const auditDetail = computed(() => {
       typeof doc.output_chunk === 'number' && typeof doc.output_chunks === 'number' && doc.output_chunks > 1
         ? ` [${doc.output_chunk}/${doc.output_chunks}]`
         : ''
-    const head = `${operator} $ ${command}${chunk}`
-    return { text: output ? `${head}\n${output}` : head, mono: true }
+    const lines = [`${operator} $ ${command}${chunk}`]
+    if (typeof doc.session_id === 'string' && doc.session_id) {
+      lines.push(`${t('log.audit.danger.sessionId')}：${doc.session_id}`)
+    }
+    if (output) lines.push(output)
+    return { text: lines.join('\n'), mono: true }
   }
-  if (type === 'system_ssh_suggest_refused' || type === 'system_ssh_blocked') {
+  if (
+    type === 'system_ssh_suggest_refused' ||
+    type === 'system_ssh_blocked' ||
+    type === 'system_ssh_credential_refused'
+  ) {
     const reason = typeof doc.reason === 'string' ? doc.reason : ''
     const reasonLabel = reason && te(`log.audit.danger.${reason}`) ? t(`log.audit.danger.${reason}`) : reason
     const parts: string[] = []
@@ -117,17 +126,32 @@ const auditDetail = computed(() => {
     if (typeof doc.pattern === 'string' && doc.pattern) {
       parts.push(`${t('log.audit.danger.pattern')}：${doc.pattern}`)
     }
+    if (typeof doc.source === 'string' && doc.source) {
+      parts.push(`${t('log.audit.danger.source')}：${doc.source}`)
+    }
+    if (typeof doc.stage === 'string' && doc.stage) {
+      parts.push(`${t('log.audit.danger.stage')}：${doc.stage}`)
+    }
     if (typeof doc.strikes === 'number') {
       parts.push(t('log.audit.danger.strikes', { count: doc.strikes }))
     }
     if (doc.blocked === true) {
       parts.push(t('log.audit.danger.blocked'))
     }
+    if (typeof doc.target === 'string' && doc.target) {
+      parts.push(`${t('log.audit.danger.target')}：${doc.target}`)
+    }
+    if (typeof doc.detail === 'string' && doc.detail) {
+      parts.push(`${t('log.audit.danger.detail')}：${doc.detail}`)
+    }
     if (typeof doc.intent_head === 'string' && doc.intent_head) {
       parts.push(`${t('log.audit.danger.intent')}：${doc.intent_head}`)
     }
     if (typeof doc.command_head === 'string' && doc.command_head) {
       parts.push(`${t('log.audit.danger.command')}：${doc.command_head}`)
+    }
+    if (typeof doc.session_id === 'string' && doc.session_id) {
+      parts.push(`${t('log.audit.danger.sessionId')}：${doc.session_id}`)
     }
     return { text: parts.join('\n'), mono: false }
   }

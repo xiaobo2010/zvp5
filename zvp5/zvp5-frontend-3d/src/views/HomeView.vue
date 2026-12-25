@@ -131,7 +131,7 @@ onMounted(load)
           使用 ZVMS 账号登录后回到这里刷新，即可进入 Astra 空间。
         </p>
         <div class="home__state-actions">
-          <a class="home__button home__button--primary" href="/#/login">前往登录</a>
+          <a class="home__button home__button--primary" href="/user/login">前往登录</a>
           <button class="home__button" type="button" @click="load">重新检查</button>
         </div>
       </div>

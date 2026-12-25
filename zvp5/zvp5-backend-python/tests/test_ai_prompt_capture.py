@@ -57,7 +57,12 @@ def _messages(*items: dict) -> list[dict]:
 
 
 def _capture(
-    user=SECRETARY, messages=None, purpose="chat", request_id="req-1", key_scope=None
+    user=SECRETARY,
+    messages=None,
+    purpose="chat",
+    request_id="req-1",
+    key_scope=None,
+    session_id=None,
 ):
     return asyncio.run(
         prompt_audit.capture(
@@ -68,6 +73,7 @@ def _capture(
             else _messages({"role": "user", "content": "你好"}),
             request_id=request_id,
             key_scope=key_scope,
+            session_id=session_id,
         )
     )
 
@@ -85,6 +91,14 @@ def test_department_prompt_is_captured(repo):
     assert row["request_id"] == "req-1"
     assert row["prompt_text"] == "你好"
     assert row["roles_snapshot"] == "department"
+
+
+def test_session_id_is_normalized_and_optional(repo):
+    _capture(session_id="  zvp5-sess-1  ")
+    _capture(session_id="   ")
+
+    assert repo.rows[0]["session_id"] == "zvp5-sess-1"
+    assert repo.rows[1]["session_id"] is None
 
 
 def test_admin_prompt_is_captured_by_default(repo):

@@ -36,6 +36,7 @@ const suspiciousTypes = [
   'system_ssh_command',
   'system_ssh_suggest_refused',
   'system_ssh_blocked',
+  'system_ssh_credential_refused',
   'risk_alert',
   'risk_ban',
   'platform_misuse_violation',

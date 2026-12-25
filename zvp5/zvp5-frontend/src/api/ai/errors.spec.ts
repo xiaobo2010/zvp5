@@ -48,6 +48,8 @@ describe('错误码到人话文案的映射', () => {
       'AI_KEY_FORBIDDEN',
       'AI_KEY_BAD_EXPIRY',
       'AI_LOGS_BAD_FILTER',
+      'AI_PROMPT_NOT_FOUND',
+      'AI_AGENT_CREDENTIAL_BLOCKED',
       'AI_OCR_ENGINE_DUPLICATE',
       'AI_OCR_ENGINE_INVALID',
       'AI_OCR_ENGINE_BAD_KIND',
@@ -74,6 +76,16 @@ describe('错误码到人话文案的映射', () => {
     expect(aiErrorSection('AI_RUN_PROVIDER_CONFLICT')).toBe('AI_RUN_PROVIDER_CONFLICT')
     expect(aiErrorSection('AI_RUN_PROVIDER_LOCK_INVALID')).toBe('AI_RUN_PROVIDER_LOCK_INVALID')
     expect(aiErrorSection('AI_AGENT_TOOL_TIMEOUT')).toBe('AI_AGENT_TOOL_TIMEOUT')
+    expect(aiErrorSection('AI_PROMPT_NOT_FOUND')).toBe('AI_PROMPT_NOT_FOUND')
+    expect(aiErrorSection('AI_AGENT_CREDENTIAL_BLOCKED')).toBe('AI_AGENT_CREDENTIAL_BLOCKED')
+  })
+
+  it('Prompt 不存在与 Agent 凭证拦截都有中文标题与建议动作', () => {
+    const errors = zhCN.ai.errors as Record<string, { title?: string; hint?: string }>
+    for (const code of ['AI_PROMPT_NOT_FOUND', 'AI_AGENT_CREDENTIAL_BLOCKED']) {
+      expect(errors[code]?.title, code).toBeTruthy()
+      expect(errors[code]?.hint, code).toBeTruthy()
+    }
   })
 
   it('运行服务商冲突/锁损坏/工具超时都有中文标题与建议动作', () => {
