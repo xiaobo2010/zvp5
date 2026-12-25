@@ -130,6 +130,9 @@ def append_event(run_id: str, event: Mapping[str, Any]) -> None:
     由执行器在 ``_write_event`` 落库成功后调用，让「工具跑完」与「时间线多一行」
     在同一拍发生，不必等 1 秒 TTL 到期回源。事件按 :data:`EVENT_KEYS` 归一：
     调用方少给一列也不会让前端拿到两种字段集。
+
+    按 ``oid`` 去重：提案行等路径可能先即时写入、轮提交后又一次进入缓存，重复
+    行会让前端看到两张一样的卡片/两行同样的工具记录。同 ``oid`` 用新值覆盖旧行。
     """
     key = str(run_id)
     entry = _entries.get(key)
@@ -138,7 +141,14 @@ def append_event(run_id: str, event: Mapping[str, Any]) -> None:
     if entry["expires_at"] <= _now():
         _entries.pop(key, None)
         return
-    entry["events"].append({field: event.get(field) for field in EVENT_KEYS})
+    normalized = {field: event.get(field) for field in EVENT_KEYS}
+    oid = str(normalized.get("oid") or "")
+    if oid:
+        for index, existing in enumerate(entry["events"]):
+            if str(existing.get("oid") or "") == oid:
+                entry["events"][index] = normalized
+                return
+    entry["events"].append(normalized)
 
 
 def set_provider_meta(

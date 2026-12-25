@@ -35,14 +35,14 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Mapping
 from uuid import uuid4
 
 from db import backends
 from services.ai import config as ai_config
 from util import dual_auth
 
-from . import tool_impl
+from . import live, run_cache, tool_impl
 from .tool_impl import AgentError
 from .tools import TOOLS, WRITE, ToolDef, get_tool, prepare_arguments, run_allowed
 
@@ -136,6 +136,15 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _invalidate_run(request_id: object) -> None:
+    """提案写库后失效对应 run 详情快照，并通知可能存在的 SSE 订阅者。"""
+    rid = str(request_id or "")
+    if not rid:
+        return
+    run_cache.invalidate(rid)
+    live.publish_resync(rid)
+
+
 async def _draft(tool: ToolDef, user: dict, kwargs: dict) -> ProposalDraft | None:
     """跑工具的 ``prepare`` 生成预览；没有 prepare 就返回 ``None``（调用方回落）。
 
@@ -218,6 +227,8 @@ async def propose(
         status=STATUS_PROPOSED,
         actor_oid=user["id"],
     )
+    # 提案行已落库：缓存里的时间线/提案列表还是旧的（1s/30s TTL），必须失效。
+    _invalidate_run(request_id)
     return {
         "oid": oid,
         "tool_name": tool.name,
@@ -254,19 +265,19 @@ async def _load_proposal(oid: str, user: dict) -> dict:
     created_at = row.get("created_at")
     if not isinstance(created_at, datetime):
         # 非法数据（NULL / 非时间）：当作过期处理比「永不过期」安全。
-        await _mark_expired(str(oid))
+        await _mark_expired(str(oid), request_id=row.get("request_id"))
         raise AgentError(
             "AI_AGENT_PROPOSAL_EXPIRED", "proposal has expired", 410
         )
 
     if datetime.now() >= _expires_at(created_at):
-        await _mark_expired(str(oid))
+        await _mark_expired(str(oid), request_id=row.get("request_id"))
         raise AgentError("AI_AGENT_PROPOSAL_EXPIRED", "proposal has expired", 410)
 
     return row
 
 
-async def _mark_expired(oid: str) -> None:
+async def _mark_expired(oid: str, *, request_id: str | None = None) -> None:
     """把提案落成 ``expired``（幂等，但**只从 ``proposed``**）。
 
     CAS 而不是无条件更新：过期判定与确认执行可能同时发生，无条件写会把已经
@@ -274,14 +285,24 @@ async def _mark_expired(oid: str) -> None:
     在审计里看起来从未发生。输掉竞态时影响 0 行，视同「别人已经处理了」。
     """
     try:
-        await backends.get_ai_agent_events_repo().update_status(
+        updated = await backends.get_ai_agent_events_repo().update_status(
             oid,
             STATUS_EXPIRED,
             from_status=STATUS_PROPOSED,
             result_summary="提案已过期（未执行）",
         )
     except Exception:  # noqa: BLE001 - 审计写失败不该把 410 变成 500
-        pass
+        return
+    if not updated:
+        return
+    rid = request_id
+    if not rid:
+        try:
+            row = await backends.get_ai_agent_events_repo().get(str(oid))
+        except Exception:  # noqa: BLE001 - 拿不到 run 归属就不失效缓存
+            row = None
+        rid = str((row or {}).get("request_id") or "") or None
+    _invalidate_run(rid)
 
 
 def _stored_arguments(row: dict) -> str:
@@ -370,17 +391,21 @@ async def _require_dual_auth(
         ) from None
 
 
-async def _deny(oid: str, reason: str) -> None:
+async def _deny(
+    oid: str, reason: str, *, request_id: str | None = None
+) -> None:
     """把提案落成 ``denied``（只从 ``proposed``，CAS）。"""
     try:
-        await backends.get_ai_agent_events_repo().update_status(
+        updated = await backends.get_ai_agent_events_repo().update_status(
             str(oid),
             STATUS_DENIED,
             from_status=STATUS_PROPOSED,
             result_summary=reason,
         )
     except Exception:  # noqa: BLE001 - 状态写失败不该改变 403 的结论
-        pass
+        return
+    if updated:
+        _invalidate_run(request_id)
 
 
 async def confirm(
@@ -393,6 +418,7 @@ async def confirm(
     ``proposed``：让用户看到「这次失败了」，比让它看起来从未发生过更接近事实。
     """
     row = await _load_proposal(oid, user)
+    request_id = row.get("request_id")
     arguments = _decode_arguments(row)
 
     tool = get_tool(row.get("tool_name"))
@@ -405,7 +431,9 @@ async def confirm(
         )
 
     if not run_allowed(tool, user):
-        await _deny(str(oid), "执行时权限校验未通过（未执行）")
+        await _deny(
+            str(oid), "执行时权限校验未通过（未执行）", request_id=request_id
+        )
         raise AgentError(
             "AI_AGENT_PROPOSAL_DENIED",
             "you are not allowed to run this tool",
@@ -416,12 +444,20 @@ async def confirm(
         try:
             await tool.guard(user)
         except AgentError as exc:
-            await _deny(str(oid), f"执行时权限校验未通过：{exc.message}"[:RESULT_SUMMARY_MAX])
+            await _deny(
+                str(oid),
+                f"执行时权限校验未通过：{exc.message}"[:RESULT_SUMMARY_MAX],
+                request_id=request_id,
+            )
             raise AgentError(
                 "AI_AGENT_PROPOSAL_DENIED", exc.message, exc.status_code
             ) from None
         except Exception:  # noqa: BLE001 - 权限校验抛错按拒绝处理（fail closed）
-            await _deny(str(oid), "执行时权限校验未通过（现查库失败）")
+            await _deny(
+                str(oid),
+                "执行时权限校验未通过（现查库失败）",
+                request_id=request_id,
+            )
             raise AgentError(
                 "AI_AGENT_PROPOSAL_DENIED",
                 "you are not allowed to run this tool",
@@ -450,37 +486,44 @@ async def confirm(
         raise AgentError(
             "AI_AGENT_PROPOSAL_CONFLICT", "proposal was already handled", 409
         )
+    _invalidate_run(request_id)
 
     try:
         with tool_impl.operator_context(user):
             result = await tool.impl(user, **kwargs)
     except AgentError as exc:
-        await repo.update_status(
+        updated = await repo.update_status(
             str(oid),
             STATUS_FAILED,
             from_status=STATUS_EXECUTING,
             result_summary=_summary({"error": exc.code}),
         )
+        if updated:
+            _invalidate_run(request_id)
         raise
     except Exception as exc:  # noqa: BLE001 - 执行失败要落审计，但细节不外泄
-        await repo.update_status(
+        updated = await repo.update_status(
             str(oid),
             STATUS_FAILED,
             from_status=STATUS_EXECUTING,
             result_summary=_summary({"error": type(exc).__name__}),
         )
+        if updated:
+            _invalidate_run(request_id)
         raise AgentError(
             "AI_AGENT_TOOL_FAILED", "tool execution failed", 502
         ) from None
 
     summary = _summary(result)
-    await repo.update_status(
+    updated = await repo.update_status(
         str(oid),
         STATUS_CONFIRMED,
         from_status=STATUS_EXECUTING,
         result_summary=summary,
         confirmed_at=datetime.now(),
     )
+    if updated:
+        _invalidate_run(request_id)
     return {
         "status": STATUS_CONFIRMED,
         "result_summary": summary,
@@ -507,6 +550,7 @@ async def reject(*, oid: str, user: dict) -> dict:
         raise AgentError(
             "AI_AGENT_PROPOSAL_CONFLICT", "proposal was already handled", 409
         )
+    _invalidate_run(row.get("request_id"))
     return {"status": STATUS_REJECTED}
 
 
@@ -616,7 +660,9 @@ async def _dual_auth_flags(user: dict, rows: list[dict]) -> dict[str, bool]:
     }
 
 
-async def _expire_many(oids: list[str]) -> None:
+async def _expire_many(
+    oids: list[str], *, request_ids: Mapping[str, str] | None = None
+) -> None:
     """把一批提案一次落成 ``expired``（``WHERE status='proposed'`` 仍然是 CAS）。
 
     逐条 ``update_status`` = 每条一次 UPDATE + 一次 COMMIT（跨洋 2×138ms）；
@@ -627,11 +673,12 @@ async def _expire_many(oids: list[str]) -> None:
     """
     if not oids:
         return
+    mapping = request_ids or {}
     repo = backends.get_ai_agent_events_repo()
     if not hasattr(repo, "_session"):
         # 测试替身 / 非 Oracle 实现：没有 caller-owned session 可借，走公开 API。
         for oid in oids:
-            await _mark_expired(oid)
+            await _mark_expired(oid, request_id=mapping.get(oid))
         return
     try:
         # 延迟导入：与 services/agent/tools_*.py 的写法一致（不在模块导入时建引擎）。
@@ -655,10 +702,24 @@ async def _expire_many(oids: list[str]) -> None:
                     )
                 )
             await session.commit()
+        # 批量 CAS 已提交：清理这些 run 的详情快照并通知订阅者。
+        affected = {str(rid) for rid in mapping.values() if str(rid or "")}
+        for oid in oids:
+            if oid in mapping:
+                continue
+            try:
+                row = await repo.get(str(oid))
+            except Exception:  # noqa: BLE001 - 拿不到 run 归属就不失效缓存
+                row = None
+            rid = str((row or {}).get("request_id") or "")
+            if rid:
+                affected.add(rid)
+        for rid in affected:
+            _invalidate_run(rid)
     except Exception as exc:  # noqa: BLE001 - 审计写失败不该把 200 变成 500
         _logger.warning("bulk expire of %d proposals failed: %r", len(oids), exc)
         for oid in oids:
-            await _mark_expired(oid)
+            await _mark_expired(oid, request_id=mapping.get(oid))
 
 
 async def list_mine(
@@ -681,15 +742,20 @@ async def list_mine(
     now = datetime.now()
     keep: list[dict] = []
     expired: list[str] = []
+    expired_requests: dict[str, str] = {}
     for row in rows:
         if row.get("status") == STATUS_PROPOSED:
             created_at = row.get("created_at")
             if not isinstance(created_at, datetime) or now >= _expires_at(created_at):
-                expired.append(str(row.get("_id") or row.get("oid") or ""))
+                oid = str(row.get("_id") or row.get("oid") or "")
+                expired.append(oid)
+                rid = str(row.get("request_id") or "")
+                if rid:
+                    expired_requests[oid] = rid
                 continue
         keep.append(row)
     # 先收集、后一次写：过期判定是纯本地计算，不值得为每条行各开一个事务。
-    await _expire_many(expired)
+    await _expire_many(expired, request_ids=expired_requests)
 
     flags = await _dual_auth_flags(user, keep[:limit])
     out: list[dict] = []

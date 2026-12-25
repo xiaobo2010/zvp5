@@ -346,27 +346,43 @@ class FakeRunsRepo:
         row["heartbeat_at"] = at or _now()
         return True
 
-    async def finish(self, run_id, *, status, stop_reason=None, rounds=None,
-                     error_code=None, error_message=None, result_message_oid=None,
-                     prompt_tokens=None, completion_tokens=None, total_tokens=None,
-                     finished_at=None) -> bool:
+    async def set_progress(self, run_id, *, rounds=None, prompt_tokens=None,
+                           completion_tokens=None, total_tokens=None) -> bool:
         row = self.rows.get(str(run_id))
         if row is None or row["status"] != "running":
             return False
-        row.update(
-            {
-                "status": status,
-                "stop_reason": stop_reason,
-                "rounds": rounds,
-                "error_code": error_code,
-                "error_message": error_message,
-                "result_message_oid": result_message_oid,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
-                "finished_at": finished_at or _now(),
-            }
-        )
+        for key, value in (
+            ("rounds", rounds),
+            ("prompt_tokens", prompt_tokens),
+            ("completion_tokens", completion_tokens),
+            ("total_tokens", total_tokens),
+        ):
+            if value is not None:
+                row[key] = value
+        return True
+
+    async def finish(self, run_id, *, status, stop_reason=None, rounds=None,
+                     error_code=None, error_message=None, result_message_oid=None,
+                     prompt_tokens=None, completion_tokens=None, total_tokens=None,
+                     model=None, finished_at=None) -> bool:
+        row = self.rows.get(str(run_id))
+        if row is None or row["status"] != "running":
+            return False
+        values = {
+            "status": status,
+            "stop_reason": stop_reason,
+            "rounds": rounds,
+            "error_code": error_code,
+            "error_message": error_message,
+            "result_message_oid": result_message_oid,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "finished_at": finished_at or _now(),
+        }
+        if model is not None and row.get("model") is None:
+            values["model"] = model
+        row.update(values)
         self.finishes.append(dict(row))
         return True
 
@@ -2037,3 +2053,161 @@ def test_run_view_hides_a_corrupt_lock_and_does_not_invent_requested_provider() 
     assert view["model"] is None
     # 实际命中仍来自 run_cache：它是「发生了什么的快照」，不是约束。
     assert view["provider"] == "openai"
+
+
+# ---------------------------------------------------------------------------
+# 审计修复：进度落库 / 缓存失效 / 无订阅者 live 状态 / finish 失败清理 /
+# model 展示与持久化
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_round_persists_progress_and_invalidates_cached_detail(
+    env, monkeypatch
+) -> None:
+    """一轮提交后 rounds/tokens 立刻落库，旧快照失效，after_round 能只回后续事件。"""
+    row = env.runs.seed(status="running")
+    run_id = row["_id"]
+    env.events.seed(
+        request_id=run_id, round_no=1, tool_kind="read", tool_name="fs_read"
+    )
+    # 模拟前端已经缓存过一份 running 快照（rounds=0、events 空）。
+    run_cache.put(run_id, row=dict(row), events=[], proposals=[], ttl=30.0)
+
+    state: dict = {}
+    callback = run_queue._on_round(run_id, CONV, OWNER, state)
+    await callback(
+        {
+            "round_no": 1,
+            "assistant": {"content": "第一轮", "tool_calls": None},
+            "tools": [],
+            "usage": {"prompt": 10, "completion": 5, "total": 15},
+        }
+    )
+
+    first = await run_queue.run_detail(user=ADMIN, run_id=run_id)
+    assert first["run"]["rounds"] == 1
+    assert first["run"]["prompt_tokens"] == 10
+    assert first["run"]["completion_tokens"] == 5
+    assert first["run"]["total_tokens"] == 15
+    assert [event["round_no"] for event in first["events"]] == [1]
+
+    env.events.seed(
+        request_id=run_id, round_no=2, tool_kind="read", tool_name="fs_read"
+    )
+    await callback(
+        {
+            "round_no": 2,
+            "assistant": {"content": "结论", "tool_calls": None},
+            "tools": [],
+            "usage": {"prompt": 20, "completion": 10, "total": 30},
+        }
+    )
+    delta = await run_queue.run_detail(user=ADMIN, run_id=run_id, after_round=1)
+    assert delta["run"]["rounds"] == 2
+    assert delta["run"]["total_tokens"] == 45
+    assert [event["round_no"] for event in delta["events"]] == [2]
+
+
+@pytest.mark.asyncio
+async def test_delta_keeps_live_text_without_subscribers(env, monkeypatch) -> None:
+    """无订阅者时 on_delta 仍更新 live 状态，重连 snapshot.live 能带回半段文本。"""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(*, on_round, should_stop, on_summary=None, record):
+        record["on_delta"](1, "写了一半")
+        started.set()
+        await release.wait()
+        return {"stop_reason": None, "rounds": 1}
+
+    install_executor(monkeypatch, handler)
+    submitted = await run_queue.submit(user=ADMIN, conversation_oid=CONV, content="跑")
+    run_id = submitted["run_id"]
+    await run_queue.kick()
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    subscription = None
+    try:
+        assistant = live.live_state(run_id)["assistant"]
+        assert assistant and assistant[0]["content"] == "写了一半"
+
+        subscription = live.subscribe(run_id)
+        frames = live.event_frames(
+            subscription,
+            run_id=run_id,
+            initial={"run": {"status": "running"}, "events": [], "proposals": []},
+            snapshot_seq=live.current_seq(run_id),
+            user={"id": OWNER},
+            heartbeat=0.01,
+        )
+        first = await anext(frames)
+        payload = json.loads(
+            first.decode("utf-8").removeprefix("data: ").strip()
+        )
+        assert payload["type"] == "snapshot"
+        assert payload["live"]["assistant"][0]["content"] == "写了一半"
+        await frames.aclose()
+    finally:
+        if subscription is not None:
+            live.unsubscribe(subscription)
+        release.set()
+        await wait_idle()
+        live.cleanup(run_id, drop_seq=True)
+
+
+@pytest.mark.asyncio
+async def test_finish_failure_still_invalidates_cache_and_resyncs(env, monkeypatch) -> None:
+    """finish 写库抛异常：仍要失效快照、通知订阅者、清理 live，并返回 False。"""
+    row = env.runs.seed(status="running")
+    run_id = row["_id"]
+    run_cache.put(run_id, row=dict(row), events=[], proposals=[], ttl=30.0)
+    subscription = live.subscribe(run_id)
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(env.runs, "finish", boom)
+    try:
+        assert (
+            await run_queue._finish(run_id, status="failed", stop_reason="error")
+            is False
+        )
+        assert run_cache.get(run_id) is None
+        frame = await subscription.get(0.5)
+        assert frame is not None
+        assert frame["type"] == "resync"
+    finally:
+        live.unsubscribe(subscription)
+        live.cleanup(run_id, drop_seq=True)
+
+
+def test_run_view_prefers_actual_meta_model_and_hides_lock_marker() -> None:
+    run_cache.reset()
+    run_cache.set_provider_meta(
+        "r-meta", provider="openai", model="openai/gpt-4o-mini"
+    )
+    view = run_queue.run_view(
+        {"_id": "r-meta", "model": "lock:openai", "status": "running"}
+    )
+    assert view["model"] == "openai/gpt-4o-mini"
+    assert view["provider_locked"] is True
+    assert view["requested_provider"] == "openai"
+
+
+@pytest.mark.asyncio
+async def test_finish_persists_actual_model_only_when_model_column_is_empty(env) -> None:
+    auto = env.runs.seed(status="running")
+    run_cache.set_provider_meta(auto["_id"], provider="lab", model="lab/gpt-x")
+
+    assert await run_queue._finish(auto["_id"], status="succeeded", stop_reason="completed")
+    assert env.runs.rows[auto["_id"]]["model"] == "lab/gpt-x"
+
+    locked = env.runs.seed(status="running", model="lock:openai")
+    assert await run_queue._finish(
+        locked["_id"],
+        status="succeeded",
+        stop_reason="completed",
+        model="openai/gpt-4o-mini",
+    )
+    assert env.runs.rows[locked["_id"]]["model"] == "lock:openai"

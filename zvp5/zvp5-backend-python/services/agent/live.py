@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, AsyncIterator, Mapping
 
 #: 单个订阅者最多积压多少帧。64 够覆盖「一轮 5 个工具 + 若干文本增量」的毛刺。
@@ -28,11 +28,14 @@ MAX_PENDING = 64
 #: SSE 心跳间隔（秒）。注释帧不参与 ``seq``，客户端解析器会忽略。
 HEARTBEAT_SECONDS = 15.0
 
+#: ``_seq`` 的容量上限兜底：异常路径（客户端断开、run 未收尾）也不允许它无限增长。
+MAX_SEQ_ENTRIES = 1024
+
 #: 与 ``run_queue`` 的终态集合同值。这里不 import 它（避免成环），只做一次性
 #: 判断；真正的状态仍以 ``run_detail`` 返回的 run 行自己携带的值为准。
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 
-_seq: dict[str, int] = {}
+_seq: "OrderedDict[str, int]" = OrderedDict()
 _subs: dict[str, set["Subscription"]] = {}
 _live_assistant: dict[str, dict[str, dict]] = {}
 _live_tools: dict[str, dict[str, dict]] = {}
@@ -60,15 +63,22 @@ def multi_worker() -> bool:
 
 
 def next_seq(run_id: str) -> int:
-    """run 内单调递增的帧序号（从 1 开始，允许空洞）。"""
+    """run 内单调递增的帧序号（从 1 开始，允许空洞）；LRU 兜底有界。"""
     key = str(run_id)
     value = _seq.get(key, 0) + 1
     _seq[key] = value
+    _seq.move_to_end(key)
+    while len(_seq) > MAX_SEQ_ENTRIES:
+        _seq.popitem(last=False)
     return value
 
 
 def current_seq(run_id: str) -> int:
-    return _seq.get(str(run_id), 0)
+    key = str(run_id)
+    value = _seq.get(key, 0)
+    if key in _seq:
+        _seq.move_to_end(key)
+    return value
 
 
 class Subscription:
@@ -227,10 +237,12 @@ def clear_round(run_id: str, round_no: int) -> None:
 
 
 def cleanup(run_id: str, *, drop_seq: bool = False) -> None:
-    """释放该 run 的 live 状态（没有订阅者时）；``drop_seq`` 仅在确认收尾后使用。
+    """释放该 run 的 live 状态；只在**没有订阅者**时生效。
 
-    断线重连时不能丢 ``seq``：客户端还带着上一段的最后序号，若从 0 重新开始，
-    去重逻辑会把新帧当旧帧丢弃。
+    ``drop_seq=True`` 一并释放 ``seq``：有订阅者时本函数 no-op（运行中连接的序号
+    与 live 状态不能被误删）；确认已无订阅者 / 终态收尾 / 异常退出路径用它清理，
+    避免 ``_seq`` 泄漏。仍存活的 run 若断线后立刻重连，由调用方按场景决定是否
+    保留 ``seq``（重连去重依赖它）。
     """
     key = str(run_id)
     if _subs.get(key):
@@ -268,6 +280,7 @@ def terminal_frame(run_id: str, detail: Mapping[str, Any]) -> dict:
         "status": run.get("status"),
         "stop_reason": run.get("stop_reason"),
         "error_code": run.get("error_code"),
+        "error_message": run.get("error_message"),
         "provider": run.get("provider"),
         "requested_provider": run.get("requested_provider"),
     }
@@ -299,13 +312,11 @@ async def event_frames(
             "live": live_state(run_id),
         }
 
-    terminal_seen = False
     try:
         detail = initial
         yield sse(snapshot_frame(detail, snapshot_seq))
         run = detail.get("run") if isinstance(detail, Mapping) else {}
         if str((run or {}).get("status") or "") in TERMINAL_STATUSES:
-            terminal_seen = True
             yield sse(terminal_frame(run_id, detail))
             yield DONE_FRAME
             return
@@ -334,20 +345,20 @@ async def event_frames(
                 yield sse(snapshot_frame(detail, int(frame.get("seq") or next_seq(run_id))))
                 run = detail.get("run") if isinstance(detail, Mapping) else {}
                 if str((run or {}).get("status") or "") in TERMINAL_STATUSES:
-                    terminal_seen = True
                     yield sse(terminal_frame(run_id, detail))
                     yield DONE_FRAME
                     return
                 continue
             if kind == "terminal":
-                terminal_seen = True
                 yield sse(frame)
                 yield DONE_FRAME
                 return
             yield sse(frame)
     finally:
         unsubscribe(subscription)
-        cleanup(run_id, drop_seq=terminal_seen)
+        # 已无其它订阅者时（提前断开 / 终态 / 错误）一并释放 seq，避免泄漏；
+        # 仍有其它订阅者时 cleanup 是 no-op，不会误删运行中的状态。
+        cleanup(run_id, drop_seq=True)
 
 
 __all__ = [
@@ -355,6 +366,7 @@ __all__ = [
     "HEARTBEAT_FRAME",
     "HEARTBEAT_SECONDS",
     "MAX_PENDING",
+    "MAX_SEQ_ENTRIES",
     "Subscription",
     "TERMINAL_STATUSES",
     "clear_live",

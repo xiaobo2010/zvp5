@@ -597,6 +597,9 @@ async def stream_run_events(
             detail = await run_queue.run_detail(user=user, run_id=oid)
         except Exception:
             live.unsubscribe(subscription)
+            # 读库失败（404/异常）不会进入 event_frames，必须在这里释放刚分配的
+            # seq；cleanup 在有其它订阅者（运行中的流）时是 no-op。
+            live.cleanup(oid, drop_seq=True)
             raise
     except AgentError as exc:
         return _error(

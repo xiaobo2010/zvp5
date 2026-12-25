@@ -267,6 +267,8 @@ def test_events_route_keeps_ownership_404_as_json(monkeypatch) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "AI_RUN_NOT_FOUND"
+    # 读库失败不能留下为这次请求分配的 seq。
+    assert live.current_seq("a" * 32) == 0
 
 
 @pytest.mark.asyncio
@@ -434,6 +436,44 @@ async def test_live_subscription_get_delivers_resync_when_overflow_happens_while
     await writer
     assert frame is not None
     assert frame["type"] == "resync"
+
+
+@pytest.mark.asyncio
+async def test_closing_event_stream_early_releases_seq_when_no_subscribers_left() -> None:
+    subscription = live.subscribe("run-close")
+    frames = live.event_frames(
+        subscription,
+        run_id="run-close",
+        initial={"run": {"status": "running"}},
+        snapshot_seq=live.current_seq("run-close"),
+        user={"id": "u"},
+        heartbeat=0.01,
+    )
+    await anext(frames)  # snapshot
+    live.publish(
+        "run-close",
+        {"type": "assistant", "round_no": 1, "stream_key": "run-close:1", "content": "半段"},
+    )
+    assert live.current_seq("run-close") >= 1
+    await frames.aclose()
+    assert live.current_seq("run-close") == 0
+
+
+def test_seq_table_is_bounded_by_lru_cap(monkeypatch) -> None:
+    monkeypatch.setattr(live, "MAX_SEQ_ENTRIES", 3)
+    for index in range(10):
+        live.next_seq(f"run-{index}")
+
+    assert len(live._seq) == 3
+    assert live.current_seq("run-0") == 0
+    assert live.current_seq("run-9") == 1
+
+
+def test_terminal_frame_carries_error_message() -> None:
+    frame = live.terminal_frame(
+        "run-err", {"run": {"status": "failed", "error_message": "boom"}}
+    )
+    assert frame["error_message"] == "boom"
 
 
 @pytest.mark.asyncio

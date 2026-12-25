@@ -341,6 +341,22 @@ class AIRunsRepo(Protocol):
         """
         ...
 
+    async def set_progress(
+        self,
+        run_id: str,
+        *,
+        rounds: int | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        total_tokens: int | None = None,
+    ) -> bool:
+        """Persist in-flight progress (轮数 / 累计 token) while ``running``.
+
+        只更新 ``running`` 行，返回是否有行命中：终态行上的进度不再变化，
+        晚到的一轮不能覆盖收尾写入的累计统计。``None`` 字段不写入。
+        """
+        ...
+
     async def finish(
         self,
         run_id: str,
@@ -354,9 +370,13 @@ class AIRunsRepo(Protocol):
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         total_tokens: int | None = None,
+        model: str | None = None,
         finished_at: datetime | None = None,
     ) -> bool:
         """CAS ``running → <terminal>``; ``False`` = it was already terminal.
+
+        ``model`` 只在 ``AI_RUNS.MODEL`` 为空时补写实际命中的模型：该列已有的
+        provider 锁标记 ``lock:<provider>`` 或提交期记录绝不被收尾覆盖。
 
         调用方拿到 ``False`` 必须**丢弃本轮**（不再写消息、不再扣额度）：这正是
         「watchdog 已判定失联、执行方还在写」的收敛点（评审 P0-2）。

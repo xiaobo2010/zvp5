@@ -330,6 +330,21 @@ class FakeRunsRepo:
             return None
         return dict(row)
 
+    async def set_progress(self, run_id, *, rounds=None, prompt_tokens=None,
+                           completion_tokens=None, total_tokens=None) -> bool:
+        row = self.rows.get(str(run_id))
+        if row is None or row["status"] != "running":
+            return False
+        for key, value in (
+            ("rounds", rounds),
+            ("prompt_tokens", prompt_tokens),
+            ("completion_tokens", completion_tokens),
+            ("total_tokens", total_tokens),
+        ):
+            if value is not None:
+                row[key] = value
+        return True
+
     async def finish(
         self,
         run_id: str,
@@ -343,24 +358,26 @@ class FakeRunsRepo:
         prompt_tokens=None,
         completion_tokens=None,
         total_tokens=None,
+        model=None,
     ) -> bool:
         row = self.rows.get(str(run_id))
         if row is None or row["status"] not in ("queued", "running"):
             return False
-        row.update(
-            {
-                "status": status,
-                "stop_reason": stop_reason,
-                "rounds": rounds if rounds is not None else row["rounds"],
-                "error_code": error_code,
-                "error_message": error_message,
-                "result_message_oid": result_message_oid,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
-                "finished_at": _now(20),
-            }
-        )
+        values = {
+            "status": status,
+            "stop_reason": stop_reason,
+            "rounds": rounds if rounds is not None else row["rounds"],
+            "error_code": error_code,
+            "error_message": error_message,
+            "result_message_oid": result_message_oid,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "finished_at": _now(20),
+        }
+        if model is not None and row.get("model") is None:
+            values["model"] = model
+        row.update(values)
         return True
 
     async def heartbeat(self, run_id: str) -> None:

@@ -265,6 +265,19 @@ def run_view(row: Mapping[str, Any]) -> dict:
     oid = str(row.get("_id") or "")
     meta = run_cache.get_provider_meta(oid)
     lock = run_lock.decode(row.get("model"))
+    meta_model = meta.get("model")
+    if meta_model and run_lock.is_marked(meta_model):
+        meta_model = None
+    if lock.marked:
+        # 锁标记本身是内部编码，不能外泄；活跃期实际命中的模型来自 run_cache，
+        # 终止后由 ``_finish`` 在 MODEL 列为空时持久化同一份值（锁标记不覆盖）。
+        model = meta_model
+    else:
+        model = meta_model or row.get("model")
+    # 已知限制：AI_RUNS 没有 provider 列（本期零 DDL），实际命中的 provider 只能
+    # 留在进程内 run_cache meta；进程重启后终态详情仍能回显持久化的锁/请求方，
+    # 但实际 provider 字段可能为空。活跃期与终态帧（terminal_frame）都读这份值，
+    # 至少保证同一进程内一致。
     provider = meta.get("provider") if meta.get("provider") is not None else row.get("provider")
     if lock.provider is not None:
         requested_provider = lock.provider
@@ -281,7 +294,7 @@ def run_view(row: Mapping[str, Any]) -> dict:
         "conversation_oid": str(row.get("conversation_oid") or ""),
         "status": row.get("status") or "interrupted",
         # 锁标记是内部编码：对外的「模型」要么是真的模型名，要么是空。
-        "model": None if lock.marked else row.get("model"),
+        "model": model,
         "provider": provider,
         "requested_provider": requested_provider,
         "provider_locked": lock.marked,
@@ -1364,8 +1377,8 @@ async def watchdog_tick() -> int:
         run_cache.invalidate(str(run_id))
         live.publish_resync(str(run_id))
         # 有订阅者时 cleanup 是 no-op（由 SSE 生成器 finally 收尾）；没有订阅者
-        # 时同时释放 live 状态，避免被取消的 run 留下进程内残留状态。
-        live.cleanup(str(run_id))
+        # 时同时释放 live 状态与 seq，避免被取消的终态 run 留下进程内残留状态。
+        live.cleanup(str(run_id), drop_seq=True)
     return int(hit or 0)
 
 
@@ -1572,8 +1585,10 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
         scene = conversations.scene_of(conversation)
 
         def _on_delta(round_no: int, text: str) -> None:
-            if not text or not live.has_subscribers(run_id):
+            if not text:
                 return
+            # 状态更新不依赖订阅者：没有人在看时也要保留半段文本，断线重连的
+            # snapshot.live 才能带回它（帧派发本身在 publish 内部按订阅者分发）。
             live.publish(
                 run_id,
                 {
@@ -1586,8 +1601,6 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
             )
 
         def _on_tool(frame: dict) -> None:
-            if not live.has_subscribers(run_id):
-                return
             live.publish(run_id, frame)
 
         selected_provider = persisted.provider
@@ -1659,6 +1672,7 @@ async def _execute(run: Mapping[str, Any], semaphore: asyncio.Semaphore) -> None
                 if banned
                 else "执行已被中止" if status == "interrupted" else None
             ),
+            model=(result or {}).get("model") if isinstance(result, Mapping) else None,
         )
     except asyncio.CancelledError:
         # watchdog 或进程退出：终态通常已经由 watchdog 写好，这里补一次 CAS
@@ -1764,9 +1778,15 @@ async def _finish(
     error_message: str | None = None,
     result_message_oid: str | None = None,
     usage: Mapping[str, Any] | None = None,
+    model: str | None = None,
 ) -> bool:
     """收尾：CAS ``running → <terminal>``；``False`` = 已经被别人写进终态。"""
     totals = usage or {}
+    if not model:
+        meta_model = run_cache.get_provider_meta(str(run_id)).get("model")
+        if isinstance(meta_model, str) and meta_model and not run_lock.is_marked(meta_model):
+            model = meta_model
+    persisted_model = run_lock.stored_model(model) if model else None
     try:
         written = await _runs().finish(
             run_id,
@@ -1779,19 +1799,29 @@ async def _finish(
             prompt_tokens=_optional_int(totals.get("prompt_tokens")),
             completion_tokens=_optional_int(totals.get("completion_tokens")),
             total_tokens=_optional_int(totals.get("total_tokens")),
+            model=persisted_model,
         )
     except Exception:  # noqa: BLE001 - 收尾失败只能记日志：进程还要继续跑别的 run
         _logger.exception("ai run %s finish failed", run_id)
+        # best-effort 清理：写库失败时也要让轮询快照失效、通知可能还在等的订阅者，
+        # 并释放无订阅者时的进程内状态（返回 False 不变）。
+        try:
+            run_cache.invalidate(str(run_id))
+            live.publish_resync(str(run_id))
+            live.cleanup(str(run_id), drop_seq=True)
+        except Exception:  # noqa: BLE001 - 清理失败不能掩盖原始收尾异常
+            _logger.warning("ai run %s finish cleanup failed", run_id, exc_info=True)
         return False
     if not written:
         _logger.info("ai run %s was already terminal, result dropped", run_id)
         # 行已经是终态（watchdog 抢先写的）。终态这个**事实**仍然要送到前端：
         # 快照里还是 running，SSE 订阅者还在等一个终态 resync；执行方是唯一还
         # 知道「这个 run 已经结束」的一方（watchdog 只写库，不认领 task）。
-        # 不能 drop_seq：断线重连的客户端还要靠它去重。
+        # 有订阅者时 cleanup 是 no-op（由 SSE 生成器收尾）；没有订阅者时连同
+        # seq 一起释放（终态不需要再为断线重连保留）。
         run_cache.invalidate(str(run_id))
         live.publish_resync(str(run_id))
-        live.cleanup(str(run_id))
+        live.cleanup(str(run_id), drop_seq=True)
     else:
         # 终态刚落：快照里还是 running，留着会让前端继续画「执行中」。
         run_cache.invalidate(str(run_id))
@@ -1934,19 +1964,13 @@ def _on_round(run_id: str, conversation_oid: str, owner_oid: str, state: dict):
         # 本轮的工具事件搭同一趟车（executor 在工具完成时攒好，带各自的时间戳）：
         # 它们原来是每条一次提交，ADB 上单次 commit 0.5~0.95s，一轮 2~3 个工具
         # 就能把 run 拖慢好几秒，而这些事件并没有「必须先于消息可见」的语义。
-        committed_events: list[dict] = []
         inserted = await conversations.append_round(
             conversation_oid,
             rows,
             usage=_usage_block(payload["tokens"]),
             events=events,
-            committed_events=committed_events,
         )
 
-        # 只有 savepoint 真正提交成功的事件才进轮询快照：事件写失败时消息照常
-        # 落库，但快照里不能出现一行「已持久化」的虚假审计记录。
-        for event in committed_events:
-            run_cache.append_event(run_id, _cache_event(event))
         if rows:
             state["rounds"] = max(int(state.get("rounds") or 0), round_no)
             _accumulate(state.setdefault("usage", {}), payload["tokens"])
@@ -1965,7 +1989,22 @@ def _on_round(run_id: str, conversation_oid: str, owner_oid: str, state: dict):
                     if final_row is not None
                     else None
                 )
-        # 本轮已持久化：清掉该轮的 ephemeral 状态，再让订阅者拉新快照。
+        # 运行中进度落库：``run_view`` 的 rounds / token 来自 run 行，不更新的话
+        # 前端 ``after_round`` 游标永远停在 0，每次轮询都会拉整条时间线。
+        usage_state = state.get("usage") or {}
+        try:
+            await _runs().set_progress(
+                run_id,
+                rounds=state["rounds"] if rows else None,
+                prompt_tokens=_optional_int(usage_state.get("prompt_tokens")),
+                completion_tokens=_optional_int(usage_state.get("completion_tokens")),
+                total_tokens=_optional_int(usage_state.get("total_tokens")),
+            )
+        except Exception:  # noqa: BLE001 - 进度是辅助展示，写失败不该废掉已提交的一轮
+            _logger.warning("ai run %s progress update failed", run_id, exc_info=True)
+        # 本轮已持久化：失效轮询快照（下一拍 run_detail 回源拿到新 round/token/事件），
+        # 清掉该轮的 ephemeral 状态，再让订阅者拉新快照。
+        run_cache.invalidate(run_id)
         live.clear_round(run_id, round_no)
         live.publish_resync(run_id)
         # 不复用这一行给下一轮边界：``_should_stop`` 必须重新读一次，才能看到
@@ -2189,25 +2228,6 @@ def _tools_of(
     return tools
 
 
-def _cache_event(event: Mapping[str, Any]) -> dict:
-    """落库事件行 → ``run_cache.EVENT_KEYS`` 形状（``created_at`` 转展示串）。"""
-    created = event.get("created_at")
-    if isinstance(created, datetime):
-        created_text = created.isoformat(sep=" ", timespec="seconds")
-    else:
-        created_text = created
-    return {
-        "oid": event.get("oid"),
-        "round_no": event.get("round_no"),
-        "tool_name": event.get("tool_name"),
-        "tool_kind": event.get("tool_kind"),
-        "args_summary": event.get("args_summary"),
-        "result_summary": event.get("result_summary"),
-        "status": event.get("status"),
-        "created_at": created_text,
-    }
-
-
 def _round_rows(
     run_id: str,
     round_no: int,
@@ -2401,7 +2421,8 @@ async def run_detail(
     seen: set[str] = set()
     incremental: list[dict] = []
     for event in events:
-        if _int(event.get("round_no")) <= floor:
+        # floor=0 是「拉全部」：不能把历史遗留的 round_no 为 NULL/0 的事件滤掉。
+        if floor > 0 and _int(event.get("round_no")) <= floor:
             continue
         oid = str(event.get("oid") or "")
         if oid and oid in seen:
@@ -2417,12 +2438,27 @@ async def run_detail(
         "proposals": proposals,
     }
     if since_msg_seq is not None:
-        detail["messages"] = await conversations.messages_since(
+        messages, has_more = await _messages_since(
             str(row.get("conversation_oid") or ""),
             max(0, int(since_msg_seq)),
-            limit=conversations.MESSAGE_LIMIT_MAX,
         )
+        detail["messages"] = messages
+        detail["messages_has_more"] = has_more
     return detail
+
+
+async def _messages_since(conversation_oid: str, after_seq: int) -> tuple[list[dict], bool]:
+    """``seq > after_seq`` 的消息增量 + 是否还有更多（多取 1 条判断）。
+
+    与 ``GET /conversations/{oid}/messages`` 同形状同顺序；多取一条是为了给终态后
+    超过单页上限（100）的历史留出 ``messages_has_more``，避免静默漏消息。
+    """
+    limit = conversations.MESSAGE_LIMIT_MAX
+    rows = await _messages().list_after(
+        str(conversation_oid), max(0, int(after_seq)), limit=limit + 1
+    )
+    has_more = len(rows) > limit
+    return [conversations.message_view(row) for row in rows[:limit]], has_more
 
 
 def _detail_ttl(row: Mapping[str, Any]) -> float:

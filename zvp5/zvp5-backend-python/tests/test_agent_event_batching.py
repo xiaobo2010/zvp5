@@ -399,7 +399,6 @@ async def test_run_cache_does_not_expose_uncommitted_buffered_events(
     """
     _two_tool_run(monkeypatch)
     run_cache.put("run-1", row={"status": "running"}, events=[], proposals=[])
-    monkeypatch.setattr(executor, "uuid4", lambda: type("U", (), {"hex": "run-1"})())
 
     rounds: list[dict] = []
     await executor.run(
@@ -602,6 +601,16 @@ async def test_on_round_hands_buffered_events_to_append_round(monkeypatch) -> No
     async def still_running(_run_id, _owner):
         return True
 
+    class _Runs:
+        def __init__(self) -> None:
+            self.progress: list[dict] = []
+
+        async def set_progress(self, run_id, **fields) -> bool:
+            self.progress.append({"run_id": run_id, **fields})
+            return True
+
+    runs = _Runs()
+    monkeypatch.setattr(backends, "get_ai_runs_repo", lambda session=None: runs)
     monkeypatch.setattr(run_queue.conversations, "append_round", fake_append)
     monkeypatch.setattr(run_queue, "_still_running", still_running)
 
@@ -630,6 +639,7 @@ async def test_on_round_hands_buffered_events_to_append_round(monkeypatch) -> No
     )
 
     assert seen and seen[0]["events"] == buffered
+    assert runs.progress and runs.progress[0]["rounds"] == 1
 
 
 @pytest.mark.asyncio
@@ -648,6 +658,11 @@ async def test_on_round_without_an_events_key_still_works(monkeypatch) -> None:
     async def still_running(_run_id, _owner):
         return True
 
+    class _Runs:
+        async def set_progress(self, run_id, **fields) -> bool:
+            return True
+
+    monkeypatch.setattr(backends, "get_ai_runs_repo", lambda session=None: _Runs())
     monkeypatch.setattr(run_queue.conversations, "append_round", fake_append)
     monkeypatch.setattr(run_queue, "_still_running", still_running)
 

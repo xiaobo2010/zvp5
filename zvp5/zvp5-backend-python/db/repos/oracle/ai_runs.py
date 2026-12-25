@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator
 
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import case, delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -217,6 +217,19 @@ def _heartbeat_stmt(run_id: str, at: datetime):
     )
 
 
+def _progress_stmt(run_id: str, values: dict[str, Any]):
+    """运行中进度（轮数 / token）：只允许写 ``running`` 行。
+
+    终态行上的进度不再变化；CAS 语义与心跳一致，避免晚到的一轮覆盖收尾写入的
+    累计统计。
+    """
+    return (
+        update(ai_runs_tbl)
+        .where(ai_runs_tbl.c.oid == run_id, ai_runs_tbl.c.status == "running")
+        .values(**values)
+    )
+
+
 def _finish_values(
     *,
     status: str,
@@ -229,6 +242,7 @@ def _finish_values(
     completion_tokens: int | None,
     total_tokens: int | None,
     finished_at: datetime,
+    model: str | None = None,
 ) -> dict[str, Any]:
     values: dict[str, Any] = {"status": status, "finished_at": finished_at}
     for name, value in (
@@ -243,6 +257,14 @@ def _finish_values(
     ):
         if value is not None:
             values[name] = value
+    if model:
+        # ``MODEL`` 列同时承担三种语义：提交记录、实际命中模型、provider 锁标记。
+        # 收尾只在**空列**上补实际模型：已有的锁标记/提交记录绝不能被覆盖，否则
+        # 重启后的 provider 约束或提交时记录会静默丢失。
+        values["model"] = case(
+            (ai_runs_tbl.c.model.is_(None), model),
+            else_=ai_runs_tbl.c.model,
+        )
     return values
 
 
@@ -528,6 +550,33 @@ class OracleAIRunsRepo:
                 await session.commit()
         return bool(result.rowcount)
 
+    async def set_progress(
+        self,
+        run_id: str,
+        *,
+        rounds: int | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        total_tokens: int | None = None,
+    ) -> bool:
+        """写入运行中的轮数 / 累计 token；只对 ``running`` 行生效。"""
+        values: dict[str, Any] = {}
+        for name, value in (
+            ("rounds", rounds),
+            ("prompt_tokens", prompt_tokens),
+            ("completion_tokens", completion_tokens),
+            ("total_tokens", total_tokens),
+        ):
+            if value is not None:
+                values[name] = value
+        if not values:
+            return False
+        async with _session_for(self._session) as (session, owns):
+            result = await session.execute(_progress_stmt(str(run_id), values))
+            if owns:
+                await session.commit()
+        return bool(result.rowcount)
+
     async def finish(
         self,
         run_id: str,
@@ -541,6 +590,7 @@ class OracleAIRunsRepo:
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         total_tokens: int | None = None,
+        model: str | None = None,
         finished_at: datetime | None = None,
     ) -> bool:
         if status not in TERMINAL_STATUSES:
@@ -558,6 +608,7 @@ class OracleAIRunsRepo:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             finished_at=finished_at or _now(),
+            model=model,
         )
         async with _session_for(self._session) as (session, owns):
             result = await session.execute(_finish_stmt(str(run_id), values))

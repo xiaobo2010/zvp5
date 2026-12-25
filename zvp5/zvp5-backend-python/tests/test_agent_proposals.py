@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from db import backends
-from services.agent import executor, proposal, tool_impl, tools
+from services.agent import executor, live, proposal, run_cache, run_queue, tool_impl, tools
 from services.agent.tool_impl import AgentError
 from services.agent.tools import TOOLS, WRITE
 from services.ai import config as ai_config
@@ -213,7 +213,11 @@ def _isolated(monkeypatch, quiet_ai_governance):
     monkeypatch.setattr(
         backends, "get_users_repo", lambda session=None: _ActiveUsersRepo()
     )
+    run_cache.reset()
+    live.reset()
     yield
+    run_cache.reset()
+    live.reset()
     credentials._cache.clear()
     routing.reset_state()
     rate_limit.reset_state()
@@ -1004,6 +1008,124 @@ async def test_executor_turns_a_write_call_into_a_proposal(monkeypatch, env) -> 
     assert result["events"][0]["status"] == "executed"
     assert members.updates == [(MEMBER, {"status": "effective"})]
     assert events.rows[0]["status"] == "executed"
+
+
+# ---------------------------------------------------------------------------
+# 缓存失效：提案创建 / 确认 / 驳回 / 过期后 run_detail 必须回源
+# ---------------------------------------------------------------------------
+
+
+class _RunsRepo:
+    async def get(self, run_id: str, owner_oid: str):
+        return {
+            "_id": str(run_id),
+            "conversation_oid": "c" * 32,
+            "owner_oid": str(owner_oid),
+            "status": "running",
+            "model": None,
+        }
+
+
+def _install_runs(monkeypatch) -> None:
+    monkeypatch.setattr(backends, "get_ai_runs_repo", lambda session=None: _RunsRepo())
+
+
+def _cache_row() -> dict:
+    return {"_id": "req-1", "owner_oid": ADMIN_ID, "status": "running"}
+
+
+@pytest.mark.asyncio
+async def test_propose_invalidates_cached_detail_and_resyncs(env, monkeypatch) -> None:
+    _install_runs(monkeypatch)
+    run_cache.put("req-1", row=_cache_row(), events=[], proposals=[], ttl=30.0)
+    subscription = live.subscribe("req-1")
+    try:
+        await _propose()
+        assert run_cache.get("req-1") is None
+        frame = await subscription.get(0.5)
+        assert frame is not None
+        assert frame["type"] == "resync"
+    finally:
+        live.unsubscribe(subscription)
+        live.cleanup("req-1", drop_seq=True)
+
+
+@pytest.mark.asyncio
+async def test_confirm_invalidates_cache_so_detail_returns_new_status(
+    env, monkeypatch
+) -> None:
+    _install_runs(monkeypatch)
+    created = await _propose()
+    first = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert first["proposals"][0]["status"] == "proposed"
+
+    subscription = live.subscribe("req-1")
+    try:
+        await proposal.confirm(oid=created["oid"], user=ADMIN)
+        frame = await subscription.get(0.5)
+        assert frame is not None
+        assert frame["type"] == "resync"
+    finally:
+        live.unsubscribe(subscription)
+        live.cleanup("req-1", drop_seq=True)
+
+    second = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert second["proposals"][0]["status"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_reject_invalidates_cache_so_detail_returns_new_status(
+    env, monkeypatch
+) -> None:
+    _install_runs(monkeypatch)
+    created = await _propose()
+    first = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert first["proposals"][0]["status"] == "proposed"
+
+    await proposal.reject(oid=created["oid"], user=ADMIN)
+
+    second = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert second["proposals"][0]["status"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_expired_proposal_invalidates_cache_so_detail_returns_new_status(
+    env, monkeypatch
+) -> None:
+    _install_runs(monkeypatch)
+    events, _members = env
+    created = await _propose()
+    first = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert first["proposals"][0]["status"] == "proposed"
+
+    events.rows[0]["created_at"] = datetime.now() - timedelta(
+        seconds=ai_config.agent_proposal_ttl_seconds() + 1
+    )
+    with pytest.raises(AgentError) as excinfo:
+        await proposal.confirm(oid=created["oid"], user=ADMIN)
+    assert excinfo.value.status_code == 410
+
+    second = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert second["proposals"][0]["status"] == "expired"
+
+
+@pytest.mark.asyncio
+async def test_list_mine_expiry_invalidates_cache_so_detail_returns_new_status(
+    env, monkeypatch
+) -> None:
+    _install_runs(monkeypatch)
+    events, _members = env
+    await _propose()
+    first = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert first["proposals"][0]["status"] == "proposed"
+
+    events.rows[0]["created_at"] = datetime.now() - timedelta(
+        seconds=ai_config.agent_proposal_ttl_seconds() + 1
+    )
+    assert await proposal.list_mine(user=ADMIN, status="proposed", limit=20) == []
+
+    second = await run_queue.run_detail(user=ADMIN, run_id="req-1")
+    assert second["proposals"][0]["status"] == "expired"
 
 
 # ---------------------------------------------------------------------------

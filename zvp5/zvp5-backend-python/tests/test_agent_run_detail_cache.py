@@ -134,21 +134,61 @@ class FakeEventsRepo:
         return rows
 
 
+class FakeMessagesRepo:
+    def __init__(self, calls: list[tuple[str, int]]) -> None:
+        self.rows: list[dict] = []
+        self.calls = calls
+
+    def seed(self, *, conversation_oid: str = CONV, seq: int, role: str = "assistant",
+             content: str = "") -> dict:
+        row = {
+            "_id": f"m{seq:032d}",
+            "conversation_oid": conversation_oid,
+            "seq": seq,
+            "role": role,
+            "content": content,
+            "tool_calls": None,
+            "tool_call_id": None,
+            "tool_name": None,
+            "round_no": None,
+            "request_id": None,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+            "created_at": TS,
+        }
+        self.rows.append(row)
+        return row
+
+    async def list_after(self, conversation_oid, after_seq=0, *, limit=100):
+        self.calls.append((str(conversation_oid), int(after_seq)))
+        rows = [
+            dict(row)
+            for row in self.rows
+            if str(row["conversation_oid"]) == str(conversation_oid)
+            and int(row["seq"]) > int(after_seq)
+        ]
+        rows.sort(key=lambda row: int(row["seq"]))
+        return rows[: int(limit)]
+
+
 @pytest.fixture
 def env(monkeypatch) -> dict:
     runs = FakeRunsRepo()
     events = FakeEventsRepo()
     message_calls: list[tuple[str, int]] = []
-
-    async def fake_messages_since(oid, after_seq, *, limit):
-        message_calls.append((str(oid), int(after_seq)))
-        return []
+    messages = FakeMessagesRepo(message_calls)
 
     monkeypatch.setattr(backends, "get_ai_runs_repo", lambda session=None: runs)
     monkeypatch.setattr(backends, "get_ai_agent_events_repo", lambda session=None: events)
-    monkeypatch.setattr(run_queue.conversations, "messages_since", fake_messages_since)
+    monkeypatch.setattr(backends, "get_ai_messages_repo", lambda session=None: messages)
     run_cache.reset()
-    yield {"runs": runs, "events": events, "message_calls": message_calls}
+    yield {
+        "runs": runs,
+        "events": events,
+        "messages": messages,
+        "message_calls": message_calls,
+    }
     run_cache.reset()
 
 
@@ -211,6 +251,40 @@ async def test_messages_are_still_queried_on_every_poll(env) -> None:
 
     assert env["message_calls"] == [(CONV, 0), (CONV, 3)]
     assert env["runs"].get_calls == [(RUN, OWNER)]
+
+
+@pytest.mark.asyncio
+async def test_messages_report_has_more_when_the_page_is_full(env) -> None:
+    env["runs"].seed(status="running")
+    for seq in range(1, 102):
+        env["messages"].seed(seq=seq, content=f"第 {seq} 条")
+
+    page = await run_queue.run_detail(user=ADMIN, run_id=RUN, since_msg_seq=0)
+
+    assert len(page["messages"]) == 100
+    assert page["messages_has_more"] is True
+    assert page["messages"][-1]["seq"] == 100
+
+    tail = await run_queue.run_detail(user=ADMIN, run_id=RUN, since_msg_seq=100)
+    assert [item["seq"] for item in tail["messages"]] == [101]
+    assert tail["messages_has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_default_round_floor_does_not_drop_null_or_zero_round_events(env) -> None:
+    env["runs"].seed(status="running")
+    env["events"].seed("e-null", round_no=None, tool_kind="read")
+    env["events"].seed("e-zero", round_no=0, tool_kind="read")
+    env["events"].seed("e-one", round_no=1, tool_kind="read")
+
+    full = await run_queue.run_detail(user=ADMIN, run_id=RUN)
+    assert [event["oid"] for event in full["events"]] == ["e-null", "e-zero", "e-one"]
+
+    delta = await run_queue.run_detail(user=ADMIN, run_id=RUN, after_round=0)
+    assert [event["oid"] for event in delta["events"]] == ["e-null", "e-zero", "e-one"]
+
+    newer = await run_queue.run_detail(user=ADMIN, run_id=RUN, after_round=1)
+    assert newer["events"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +417,27 @@ async def test_append_event_on_uncached_run_is_a_noop() -> None:
     run_cache.reset()
     run_cache.append_event("nope", {"oid": "x", "round_no": 1})
     assert run_cache.get("nope") is None
+
+
+@pytest.mark.asyncio
+async def test_append_event_dedupes_by_oid_and_keeps_the_latest_values(env) -> None:
+    env["runs"].seed(status="running")
+    await run_queue.run_detail(user=ADMIN, run_id=RUN)
+
+    event = {
+        "oid": "e1",
+        "round_no": 1,
+        "tool_name": "fs_read",
+        "tool_kind": "read",
+        "status": "pending",
+    }
+    run_cache.append_event(RUN, event)
+    run_cache.append_event(RUN, {**event, "status": "executed"})
+
+    cached = run_cache.get(RUN)
+    assert cached is not None
+    assert len(cached["events"]) == 1
+    assert cached["events"][0]["status"] == "executed"
 
 
 # ---------------------------------------------------------------------------
