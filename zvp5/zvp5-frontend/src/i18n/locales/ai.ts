@@ -46,6 +46,12 @@ export const zhCN = {
   },
   chat: {
     model: '模型',
+    defaultModel: '默认模型',
+    defaultModelAuto: '跟随可用列表第一项',
+    defaultModelHint: '新建会话时优先使用该模型',
+    defaultModelSaved: '默认模型已保存',
+    defaultModelSaveFailed: '默认模型保存失败，请稍后重试',
+    defaultModelLoadFailed: '默认模型读取失败，已使用可用模型列表第一项',
     modelLocked: '模型在建会话时确定',
     modelChangeable: '空会话可更换模型，发出第一条消息后锁定',
     modelLockedShort: '已锁定',
@@ -975,7 +981,11 @@ export const zhCN = {
       cronPlaceholder: '0 9 * * *',
       cronHint: '5 段式 crontab，按上海时区解释，例如 0 9 * * * 表示每天上午 9 点。',
       model: '模型',
-      modelPlaceholder: '留空使用平台默认模型',
+      modelPlaceholder: '选择模型',
+      modelRequired: '请选择模型',
+      modelLockedHint: '任务启用后模型已锁定，停用后可修改',
+      modelUnavailable: '该模型当前不可用',
+      modelLoadFailed: '可用模型加载失败，请稍后重试',
       enabled: '启用'
     },
     kind: {
@@ -1030,6 +1040,7 @@ export const zhCN = {
       skipped_quota: '额度不足',
       skipped_owner: '账号不可用',
       skipped_flagged: '内容拦截',
+      skipped_no_model: '未配置模型跳过',
       failed: '执行失败'
     },
     lastHint: {
@@ -1040,6 +1051,7 @@ export const zhCN = {
       skipped_quota: '本月额度已用尽，这一轮被跳过。',
       skipped_owner: '任务所有者不存在或已被封禁，这一轮被跳过。',
       skipped_flagged: '提示词被内容规则拦截，这一轮没有执行。',
+      skipped_no_model: '任务没有配置可用模型，这一轮被跳过。',
       failed: '执行过程中出错，可在执行历史里看详情。'
     },
     plan: {
@@ -1073,6 +1085,7 @@ export const zhCN = {
       loadFailed: '执行历史加载失败',
       status: '状态',
       model: '模型',
+      viewConversation: '查看会话',
       startedAt: '开始',
       finishedAt: '结束',
       error: '错误',
@@ -1442,6 +1455,22 @@ export const zhCN = {
     AI_SCHEDULE_CONVERSATION_FAILED: {
       title: '任务会话创建失败',
       hint: '服务端没能为这条任务准备会话，请稍后重试。'
+    },
+    AI_SCHEDULE_MODEL_REQUIRED: {
+      title: '未选择模型',
+      hint: '请为定时任务选择一个可用模型。'
+    },
+    AI_SCHEDULE_MODEL_NOT_AVAILABLE: {
+      title: '模型不可用',
+      hint: '所选模型不在你的可用模型列表中，请重新选择。'
+    },
+    AI_SCHEDULE_MODEL_LOCKED: {
+      title: '模型已锁定',
+      hint: '任务启用后模型不可修改，请先停用任务再调整。'
+    },
+    AI_DEFAULT_MODEL_NOT_AVAILABLE: {
+      title: '默认模型不可用',
+      hint: '所选模型不在当前可用列表中，请刷新后重新选择。'
     },
     AI_PROMPT_NOT_FOUND: {
       title: 'Prompt 记录不存在',

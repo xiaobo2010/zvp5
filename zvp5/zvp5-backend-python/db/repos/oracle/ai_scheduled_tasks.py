@@ -72,6 +72,7 @@ UPDATE_COLUMNS = frozenset(
 # 「某任务执行历史」的投影：只取列表要展示的列，正文/消息不进这一层。
 _RUN_COLUMNS = (
     ai_runs_tbl.c.oid,
+    ai_runs_tbl.c.conversation_oid,
     ai_runs_tbl.c.status,
     ai_runs_tbl.c.model,
     ai_runs_tbl.c.stop_reason,
@@ -158,6 +159,7 @@ def _task_row(mapping: Any) -> Row:
 def _run_row(mapping: Any) -> Row:
     return {
         "_id": mapping["oid"],
+        "conversation_oid": mapping["conversation_oid"],
         "status": mapping["status"],
         "model": mapping["model"],
         "stop_reason": mapping["stop_reason"],

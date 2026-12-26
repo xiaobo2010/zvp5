@@ -20,7 +20,7 @@ import time
 from typing import NoReturn
 from uuid import uuid4
 
-from . import audit, credentials, providers, quota, rate_limit, routing, session as ai_session, usage
+from . import audit, credentials, defaults, providers, quota, rate_limit, routing, session as ai_session, usage
 from . import config as ai_config
 from . import model_rates
 from . import thinking as thinking_param
@@ -257,7 +257,11 @@ async def suggest_ssh_command(
             routing.RouteError("AI_NO_PROVIDER", routing.NO_PROVIDER_MESSAGE, 503)
         )
 
-    selected_model = model or next(iter(available))
+    selected_model = model
+    if not selected_model:
+        selected_model = await defaults.default_model_for(user_oid)
+        if not selected_model or selected_model not in available:
+            selected_model = next(iter(available))
     try:
         resolved = credentials.resolve_model(entries, selected_model)
     except credentials.ModelAmbiguous as ambiguous:

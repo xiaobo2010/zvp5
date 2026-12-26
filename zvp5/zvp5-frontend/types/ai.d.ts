@@ -889,7 +889,8 @@ export type AiScheduledReviewDecision = 'approved' | 'rejected'
  *
  * queued = 已入队；failed = 执行出错；
  * skipped_* = 前置检查拦下的那一轮（未审核 / 正在跑 / 没有可用凭据 /
- * 额度用尽 / 所有者不可用 / 内容被规则拦截），后端在 last_error 里写明原因。
+ * 额度用尽 / 所有者不可用 / 内容被规则拦截 / 未配置模型），后端在
+ * last_error 里写明原因。
  */
 export type AiScheduledLastStatus =
   | 'queued'
@@ -899,6 +900,7 @@ export type AiScheduledLastStatus =
   | 'skipped_quota'
   | 'skipped_owner'
   | 'skipped_flagged'
+  | 'skipped_no_model'
   | 'failed'
 
 /** 一个定时任务的视图（列表、创建、更新、审核共用同一形状）。 */
@@ -953,6 +955,8 @@ export interface AiScheduledTaskRun {
   run_id: string
   status: string
   model: string | null
+  /** 这次执行关联的会话 oid；没有产生会话时为 null。 */
+  conversation_oid?: string | null
   stop_reason: string | null
   error_code: string | null
   error_message: string | null

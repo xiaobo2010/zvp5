@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
 import { ElCard } from 'element-plus/es/components/card/index.mjs'
@@ -20,18 +21,12 @@ import {
   ackAgentRisk,
   aiErrorCopy,
   aiErrorSection,
-  extractProviders,
   fetchRunDetail,
-  filterModelsByProvider,
   getAgentRiskAck,
+  getMyDefaultModel,
   listModels,
-  modelMatchesProvider,
-  readSavedProvider,
-  reconcileSavedProvider,
-  resolveModelForProvider,
-  resolveProviderModel,
-  unlockAgent,
-  writeSavedProvider
+  setMyDefaultModel,
+  unlockAgent
 } from '@/api/ai'
 import { runEventKey, useAiConversationsStore } from '@/stores/aiConversations'
 import { useUserStore } from '@/stores/user'
@@ -67,6 +62,8 @@ import {
 } from './agentSession'
 
 const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const { width, height } = useWindowSize()
 const store = useAiConversationsStore()
 const userStore = useUserStore()
@@ -97,12 +94,12 @@ const model = ref('')
 const thinkingChoice = ref<AiThinkingLevel | ''>('')
 const thinkingSaving = ref(false)
 
-/** 管理员角色：允许显式指定服务商与图片附件。 */
+/** 管理员角色：允许图片附件与系统提示词开关。 */
 const isAdmin = computed(() => userStore.position.includes('admin'))
 
-/** 管理员显式指定服务商；'' 表示自动模式。 */
-const selectedProvider = ref('')
-const providerNotice = ref('')
+/** 用户默认模型：'' 表示跟随可用列表第一项。 */
+const defaultModel = ref('')
+const defaultModelSaving = ref(false)
 
 /** 管理员全局开关：系统提示词注入（``ai.agent_system_prompt_enabled``）。 */
 const SYSTEM_PROMPT_SETTING_KEY = 'ai.agent_system_prompt_enabled'
@@ -157,22 +154,14 @@ async function toggleSystemPromptSetting(
   }
 }
 
-watch(
-  [isAdmin, () => userStore._id],
-  ([admin, userId]) => {
-    selectedProvider.value = admin ? readSavedProvider(userId) : ''
-  },
-  { immediate: true }
-)
+/** 模型下拉的候选项：全部可用合格 ID。 */
+const modelOptions = computed(() => models.value.map((item) => item.id))
 
-const providerOptions = computed(() => extractProviders(models.value))
-
-/** 模型下拉的候选项（管理员指定服务商时只显示对应模型）。 */
-const modelOptions = computed(() =>
-  filterModelsByProvider(models.value, isAdmin.value ? selectedProvider.value : '').map(
-    (item) => item.id
-  )
-)
+/** 默认模型下拉的候选项：空值代表跟随可用列表第一项。 */
+const defaultModelOptions = computed(() => [
+  { label: t('ai.chat.defaultModelAuto'), value: '' },
+  ...modelOptions.value.map((id) => ({ label: id, value: id }))
+])
 
 const thinkingOptions = computed(() => [
   { label: t('ai.chat.thinkingDefault'), value: '' },
@@ -217,73 +206,26 @@ async function changeModel(value: string) {
   }
 }
 
-async function onProviderChange(value: string) {
-  if (!isAdmin.value) {
+/** 保存用户默认模型；没有当前会话时同步更新预选模型。 */
+async function changeDefaultModel(value: string) {
+  if (defaultModelSaving.value) {
     return
   }
-  const nextProvider = typeof value === 'string' ? value.trim() : ''
-  selectedProvider.value = nextProvider
-  writeSavedProvider(userStore._id, nextProvider)
-  providerNotice.value = ''
-  if (!nextProvider) {
-    if (!model.value && models.value.length > 0) {
-      model.value = models.value[0]!.id
+  const next = typeof value === 'string' ? value : ''
+  defaultModelSaving.value = true
+  try {
+    const saved = await setMyDefaultModel(next || null)
+    defaultModel.value = saved ?? ''
+    if (!store.current) {
+      model.value = saved ?? models.value[0]?.id ?? ''
     }
-    return
-  }
-  const resolved = resolveModelForProvider(models.value, nextProvider, currentModel.value)
-  if (!resolved.changed) {
-    return
-  }
-  if (canChangeModel.value) {
-    if (resolved.model) {
-      await changeModel(resolved.model)
-      providerNotice.value = t('ai.chat.providerClearedModel', { provider: nextProvider })
-    } else if (!store.current) {
-      model.value = ''
-      providerNotice.value = t('ai.chat.providerClearedModel', { provider: nextProvider })
-    }
+    ElMessage.success(t('ai.chat.defaultModelSaved'))
+  } catch {
+    ElMessage.error(t('ai.chat.defaultModelSaveFailed'))
+  } finally {
+    defaultModelSaving.value = false
   }
 }
-
-function resetProviderToAuto() {
-  if (!isAdmin.value) return
-  selectedProvider.value = ''
-  writeSavedProvider(userStore._id, '')
-  providerNotice.value = ''
-}
-
-const providerMismatchWarning = computed(() => {
-  if (!isAdmin.value || !selectedProvider.value || !store.current || canChangeModel.value) {
-    return ''
-  }
-  if (!currentModel.value || modelMatchesProvider(currentModel.value, selectedProvider.value, models.value)) {
-    return ''
-  }
-  return t('ai.chat.providerMismatchLocked', {
-    model: currentModel.value,
-    provider: selectedProvider.value
-  })
-})
-
-const providerReResolveNotice = computed(() => {
-  if (!isAdmin.value || !selectedProvider.value || !store.current || canChangeModel.value) {
-    return ''
-  }
-  const resolution = resolveProviderModel(
-    currentModel.value,
-    selectedProvider.value,
-    models.value
-  )
-  if (resolution.conflict !== 'compatible' || !resolution.reResolved) {
-    return ''
-  }
-  return t('ai.chat.providerReResolve', {
-    bare: resolution.bareModel,
-    provider: selectedProvider.value,
-    model: resolution.targetModelId
-  })
-})
 
 /**
  * 设置卡折叠：默认折叠为一行摘要（优先保留对话区纵向空间），用户按账号记住选择。
@@ -698,8 +640,7 @@ const canSend = computed(
     cooldown.value <= 0 &&
     Boolean(store.current) &&
     !uploadingImages.value &&
-    !runActive.value &&
-    !providerMismatchWarning.value
+    !runActive.value
 )
 
 /**
@@ -1065,29 +1006,23 @@ async function passRiskGate(): Promise<boolean> {
 async function loadModels() {
   modelsLoading.value = true
   modelsFailed.value = false
+  const [modelsResult, defaultResult] = await Promise.allSettled([
+    listModels(),
+    getMyDefaultModel()
+  ])
   try {
-    const result = await listModels()
+    if (modelsResult.status !== 'fulfilled') {
+      throw modelsResult.reason
+    }
+    const result = modelsResult.value
     const list = Array.isArray(result?.data) ? result.data : []
     models.value = list
-    if (isAdmin.value && selectedProvider.value) {
-      const reconciled = reconcileSavedProvider(selectedProvider.value, extractProviders(list))
-      if (reconciled.fellBack) {
-        selectedProvider.value = ''
-        writeSavedProvider(userStore._id, '')
-        providerNotice.value = t('ai.chat.providerFallbackAuto', {
-          provider: reconciled.previousProvider
-        })
-      }
-    }
+    const saved = defaultResult.status === 'fulfilled' ? defaultResult.value : null
+    defaultModel.value = saved ?? ''
     if (list.length === 0) {
       model.value = ''
-    } else if (isAdmin.value && selectedProvider.value) {
-      const resolved = resolveModelForProvider(list, selectedProvider.value, model.value)
-      if (resolved.model) {
-        model.value = resolved.model
-      }
-    } else if (!model.value) {
-      model.value = list[0]!.id
+    } else if (!list.some((item) => item.id === model.value)) {
+      model.value = saved && list.some((item) => item.id === saved) ? saved : list[0]!.id
     }
   } catch {
     models.value = []
@@ -1567,9 +1502,6 @@ function onComposerKeydown(event: Event | KeyboardEvent): void {
 }
 
 async function send() {
-  if (providerMismatchWarning.value) {
-    return
-  }
   if (!(await passRiskGate())) {
     return
   }
@@ -1651,8 +1583,7 @@ async function sendAgentTurn(conversation: AiConversation, text: string, msgId: 
       store.submitRun(conversation.oid, text, {
         clientMsgId: msgId,
         streaming: streamingEnabled.value,
-        ...(inlineImages.length ? { inlineImages } : {}),
-        ...(isAdmin.value && selectedProvider.value ? { provider: selectedProvider.value } : {})
+        ...(inlineImages.length ? { inlineImages } : {})
       })
     )
     if (unmounted || store.currentOid !== conversation.oid) {
@@ -1772,6 +1703,16 @@ watch(
   }
 )
 
+function queryConversationOid(): string {
+  const raw = route.query?.conversation
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function clearConversationQuery(): void {
+  void router.replace({ path: '/ai/chat' })
+}
+
 onMounted(async () => {
   // 首次进入智能体：先显示风险提示，确认前不建会话、不切换、不提交。
   void passRiskGate()
@@ -1787,6 +1728,7 @@ onMounted(async () => {
   if (unmounted) {
     return
   }
+  const queryOid = queryConversationOid()
   // 先查询是否有正在运行的任务：有则接管进度，不另起一轮。
   const active = runs.find((item) => item.status === 'queued' || item.status === 'running')
   if (active) {
@@ -1798,12 +1740,35 @@ onMounted(async () => {
       return
     }
     await store.adoptRun(active, { streaming: streamingEnabled.value })
+    if (queryOid && active.conversation_oid === queryOid) {
+      clearConversationQuery()
+    }
     return
   }
   // 离开页面期间 run 可能已经结束：与活跃列表对账，避免 activeRun 卡在 running。
   await store.reconcileActiveRun(runs, store.activeRunsFailed)
   if (unmounted) {
     return
+  }
+  // query 指定的会话（如定时任务执行历史）：优先打开，不被「最近会话」覆盖。
+  if (queryOid) {
+    if (!(await passRiskGate())) {
+      return
+    }
+    if (unmounted) {
+      return
+    }
+    const opened = await store.openConversation(queryOid)
+    clearConversationQuery()
+    if (unmounted) {
+      return
+    }
+    if (opened) {
+      autoScroll = true
+      showScrollDown.value = false
+      void nextTick(scrollToBottom)
+      return
+    }
   }
   if (store.currentOid) {
     return
@@ -1972,10 +1937,6 @@ onUnmounted(() => {
 
         <p v-if="settingsFolded" class="ai-chat__settings-summary">
           <span class="ai-chat__summary-item">{{ t('ai.chat.model') }}：{{ currentModel || '—' }}</span>
-          <template v-if="isAdmin">
-            <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
-            <span class="ai-chat__summary-item">{{ t('ai.chat.provider') }}：{{ selectedProvider || t('ai.chat.providerAuto') }}</span>
-          </template>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
           <span class="ai-chat__summary-item">{{ t('ai.chat.thinking') }}：{{ thinkingLabel }}</span>
           <span class="ai-chat__settings-dot" aria-hidden="true">·</span>
@@ -2022,29 +1983,29 @@ onUnmounted(() => {
                 </template>
               </ZAiModelThinkingPicker>
 
+              <div class="ai-chat__stream ai-chat__default-model">
+                <span class="ai-chat__settings-label">{{ t('ai.chat.defaultModel') }}</span>
+                <ElSelect
+                  :model-value="defaultModel"
+                  size="small"
+                  :disabled="modelsLoading || defaultModelSaving"
+                  :aria-label="t('ai.chat.defaultModel')"
+                  class="ai-chat__default-model-select"
+                  @update:model-value="changeDefaultModel"
+                >
+                  <ElOption
+                    v-for="option in defaultModelOptions"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  />
+                </ElSelect>
+                <span class="ai-chat__settings-hint" :title="t('ai.chat.defaultModelHint')">
+                  {{ t('ai.chat.defaultModelHint') }}
+                </span>
+              </div>
+
               <template v-if="isAdmin">
-                <div class="ai-chat__provider">
-                  <span class="ai-chat__settings-label">{{ t('ai.chat.provider') }}</span>
-                  <ElSelect
-                    :model-value="selectedProvider"
-                    size="small"
-                    :disabled="modelsLoading || runActive"
-                    :aria-label="t('ai.chat.provider')"
-                    class="ai-chat__provider-select"
-                    @update:model-value="onProviderChange"
-                  >
-                    <ElOption :label="t('ai.chat.providerAuto')" value="" />
-                    <ElOption
-                      v-for="item in providerOptions"
-                      :key="item"
-                      :label="item"
-                      :value="item"
-                    />
-                  </ElSelect>
-                  <span class="ai-chat__settings-hint" :title="t('ai.chat.providerHint')">
-                    {{ t('ai.chat.providerHint') }}
-                  </span>
-                </div>
                 <div class="ai-chat__stream ai-chat__system-prompt">
                   <span class="ai-chat__settings-label">{{ t('ai.chat.systemPrompt') }}</span>
                   <ElSwitch
@@ -2150,23 +2111,6 @@ onUnmounted(() => {
                 </ElButton>
               </div>
             </div>
-          </div>
-          <div
-            v-if="isAdmin && (providerMismatchWarning || providerReResolveNotice || providerNotice)"
-            class="ai-chat__provider-notice-row"
-          >
-            <p class="ai-chat__provider-notice" role="status">
-              {{ providerMismatchWarning || providerReResolveNotice || providerNotice }}
-            </p>
-            <ElButton
-              v-if="providerMismatchWarning"
-              size="small"
-              text
-              type="primary"
-              @click="resetProviderToAuto"
-            >
-              {{ t('ai.chat.providerUseAuto') }}
-            </ElButton>
           </div>
           <p
             v-if="isAdmin && systemPromptError"
@@ -3165,22 +3109,15 @@ onUnmounted(() => {
   color: var(--yg-text-tertiary);
 }
 
-.ai-chat__provider {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--yg-space-2);
-  min-width: 0;
-}
-
-.ai-chat__provider .ai-chat__settings-hint {
+.ai-chat__default-model .ai-chat__settings-hint {
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.ai-chat__provider-select {
-  width: 140px;
+.ai-chat__default-model-select {
+  width: 180px;
+  max-width: 100%;
 }
 
 .ai-chat__system-prompt-status {
@@ -3191,20 +3128,6 @@ onUnmounted(() => {
 
 .ai-chat__system-prompt-status.is-error {
   color: var(--yg-color-danger);
-}
-
-.ai-chat__provider-notice-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--yg-space-2);
-}
-
-.ai-chat__provider-notice {
-  margin: var(--yg-space-2) 0 0;
-  font-size: var(--yg-font-size-xs);
-  color: var(--yg-text-warning);
 }
 
 /* 流式气泡：正文照常走 Markdown，末尾只加一个轻量光标，不改变气泡尺寸 */

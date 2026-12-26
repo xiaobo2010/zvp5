@@ -26,6 +26,7 @@ Versioned, hand-written Oracle DDL for the `zvms_new` → Oracle ADB migration.
 | `V057__correct_safety_guard_error_level.sql` | Corrects every `ai_safety_guard_error` row to `error`, including historical rows previously mislabeled as `warning`; safe to rerun. |
 | `V058__classify_audit_reads_as_info.sql` | Reclassifies normal attachment, prompt and database read audit events from `debug` to `info`, while preserving `warning` and `error`; safe to rerun. |
 | `V059__ai_prompt_audit_session_id.sql` | Adds nullable `AI_PROMPT_AUDIT.SESSION_ID VARCHAR2(128 CHAR)` (prompt audit session correlation; historical rows stay NULL) and `ix_ai_prompt_audit_session_created (session_id, created_at)` for exact session filtering and per-session aggregation on an existing instance. Idempotent (ALTER swallows -1430/-942, CREATE INDEX swallows -955/-1408). |
+| `V060__user_default_model_and_schedule_model_width.sql` | Adds nullable `USERS.DEFAULT_MODEL VARCHAR2(120 CHAR)` (per-user default model preference; NULL = unset, validity checked against the user's visible catalog by `services.ai.defaults`) and widens `AI_SCHEDULED_TASKS.MODEL` from `VARCHAR2(64)` to `VARCHAR2(120 CHAR)` to fit qualified `provider/model` ids. Idempotent (users ADD swallows -1430/-942, MODIFY swallows -942/-904). |
 | `../models.py` (`db/models.py`) | SQLAlchemy 2.0 Core `MetaData` mirror of V001. |
 | `../ddl_check.py` (`db/ddl_check.py`) | Offline drift check between the two. |
 

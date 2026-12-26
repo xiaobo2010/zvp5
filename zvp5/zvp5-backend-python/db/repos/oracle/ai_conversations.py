@@ -28,12 +28,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Mapping, Sequence
 
-from sqlalchemy import and_, delete, func, insert, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, insert, or_, select, text, update
 from sqlalchemy.exc import NotSupportedError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import ai_conversations as ai_conversations_tbl
 from db.models import ai_messages as ai_messages_tbl
+from db.models import ai_runs as ai_runs_tbl
 from db.oracle.session import session_scope
 from db.repos.oracle.users import UserGoneError
 
@@ -129,12 +130,25 @@ def _list_page_stmt(
     ``scene IS NULL`` 是固定的：列表是普通会话的列表，场景会话（终端 / 文件编辑）
     只经 `/api/ai/scenes/{scene}/runs` 触达，混进来会让 ZAiChat 的左栏凭空多出几条
     不是用户建的会话。
+
+    定时任务会话（存在 ``ai_runs.task_oid IS NOT NULL`` 的 run 指向它）同样不进
+    普通左栏列表；详情/消息/执行历史接口不受影响，仍可按 oid 访问。
     """
     tbl = ai_conversations_tbl
+    task_conversation = exists(
+        select(1).where(
+            ai_runs_tbl.c.conversation_oid == tbl.c.oid,
+            ai_runs_tbl.c.task_oid.is_not(None),
+        )
+    )
     stmt = (
         select(*_list_columns())
         .select_from(tbl)
-        .where(tbl.c.owner_oid == owner_oid, tbl.c.scene.is_(None))
+        .where(
+            tbl.c.owner_oid == owner_oid,
+            tbl.c.scene.is_(None),
+            ~task_conversation,
+        )
     )
     if status:
         stmt = stmt.where(tbl.c.status == status)

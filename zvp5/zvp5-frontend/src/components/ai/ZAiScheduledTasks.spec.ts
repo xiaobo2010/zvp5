@@ -6,6 +6,7 @@ import {
   deleteAiScheduledTask,
   listAiScheduledTaskRuns,
   listAiScheduledTasks,
+  listModels,
   reviewAiScheduledTask,
   runAiScheduledTaskNow,
   updateAiScheduledTask
@@ -13,13 +14,19 @@ import {
 import { AiRequestError } from '@/api/ai/errors'
 import type { AiScheduledTask, AiScheduledTaskRun } from '@/../types/ai'
 
-const { elMessageErrorSpy, elMessageSuccessSpy, elMessageWarningSpy, elMessageBoxConfirmSpy } =
-  vi.hoisted(() => ({
-    elMessageErrorSpy: vi.fn(),
-    elMessageSuccessSpy: vi.fn(),
-    elMessageWarningSpy: vi.fn(),
-    elMessageBoxConfirmSpy: vi.fn()
-  }))
+const {
+  elMessageErrorSpy,
+  elMessageSuccessSpy,
+  elMessageWarningSpy,
+  elMessageBoxConfirmSpy,
+  routerPushSpy
+} = vi.hoisted(() => ({
+  elMessageErrorSpy: vi.fn(),
+  elMessageSuccessSpy: vi.fn(),
+  elMessageWarningSpy: vi.fn(),
+  elMessageBoxConfirmSpy: vi.fn(),
+  routerPushSpy: vi.fn()
+}))
 
 const { userState } = vi.hoisted(() => ({
   userState: { position: [] as string[] }
@@ -35,7 +42,16 @@ vi.mock('@/api/ai', async (importOriginal) => {
     deleteAiScheduledTask: vi.fn(),
     reviewAiScheduledTask: vi.fn(),
     runAiScheduledTaskNow: vi.fn(),
-    listAiScheduledTaskRuns: vi.fn()
+    listAiScheduledTaskRuns: vi.fn(),
+    listModels: vi.fn()
+  }
+})
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRouter: () => ({ push: routerPushSpy })
   }
 })
 
@@ -329,28 +345,49 @@ vi.mock('element-plus', async () => {
 
   const ElSelect = defineComponent({
     name: 'ElSelect',
-    props: { modelValue: { type: [String, Number], default: '' }, placeholder: String },
+    props: {
+      modelValue: { type: [String, Number], default: '' },
+      placeholder: String,
+      disabled: Boolean,
+      loading: Boolean,
+      filterable: Boolean,
+      clearable: Boolean
+    },
     emits: ['update:modelValue', 'change'],
-    setup(props, { emit }) {
+    setup(props, { emit, slots }) {
       return () =>
-        h('input', {
-          class: 'el-select-stub',
-          value: props.modelValue,
-          placeholder: props.placeholder,
-          onInput: (event: Event) => {
-            const value = (event.target as HTMLInputElement).value
-            emit('update:modelValue', value)
-            emit('change', value)
-          }
-        })
+        h('div', { class: 'el-select-wrapper' }, [
+          h('input', {
+            class: 'el-select-stub',
+            value: props.modelValue,
+            placeholder: props.placeholder,
+            disabled: props.disabled || undefined,
+            'data-loading': String(Boolean(props.loading)),
+            onInput: (event: Event) => {
+              const value = (event.target as HTMLInputElement).value
+              emit('update:modelValue', value)
+              emit('change', value)
+            }
+          }),
+          h('div', { class: 'el-select-options' }, slots.default?.())
+        ])
     }
   })
 
   const ElOption = defineComponent({
     name: 'ElOption',
-    props: { label: String, value: [String, Number] },
-    setup() {
-      return () => null
+    props: { label: String, value: [String, Number], disabled: Boolean },
+    setup(props) {
+      return () =>
+        h(
+          'span',
+          {
+            class: 'el-option-stub',
+            'data-value': String(props.value ?? ''),
+            'data-disabled': String(Boolean(props.disabled))
+          },
+          props.label
+        )
     }
   })
 
@@ -545,6 +582,8 @@ beforeEach(() => {
   vi.mocked(reviewAiScheduledTask).mockReset()
   vi.mocked(runAiScheduledTaskNow).mockReset()
   vi.mocked(listAiScheduledTaskRuns).mockReset()
+  vi.mocked(listModels).mockReset()
+  routerPushSpy.mockReset()
   elMessageErrorSpy.mockReset()
   elMessageSuccessSpy.mockReset()
   elMessageWarningSpy.mockReset()
@@ -559,7 +598,19 @@ beforeEach(() => {
   vi.mocked(reviewAiScheduledTask).mockResolvedValue(pendingTask)
   vi.mocked(runAiScheduledTaskNow).mockResolvedValue({ run_id: 'run-1', status: 'queued' })
   vi.mocked(listAiScheduledTaskRuns).mockResolvedValue({ rows: [runFixture], total: 1 })
+  vi.mocked(listModels).mockResolvedValue({
+    object: 'list',
+    data: [
+      { id: 'openai/gpt-4o-mini', object: 'model', owned_by: 'openai' },
+      { id: 'deepseek/deepseek-chat', object: 'model', owned_by: 'deepseek' }
+    ]
+  })
 })
+
+async function selectModel(wrapper: VueWrapper, model: string) {
+  await wrapper.find('.el-dialog-stub .el-select-stub').setValue(model)
+  await flushPromises()
+}
 
 describe('定时任务列表', () => {
   it('渲染名称、审核状态、最近状态、排程与执行次数', async () => {
@@ -575,6 +626,21 @@ describe('定时任务列表', () => {
     expect(table.text()).toContain('ai.schedule.plan.interval')
     expect(table.text()).toContain('ai.schedule.plan.cron')
     expect(table.text()).toContain('2026-10-28 09:00')
+
+    wrapper.unmount()
+  })
+
+  it('最近一次因未配置模型被跳过时展示对应标签', async () => {
+    vi.mocked(listAiScheduledTasks).mockResolvedValue({
+      rows: [{ ...pendingTask, last_status: 'skipped_no_model' }],
+      size: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.find('.el-table-stub').text()).toContain('ai.schedule.last.skipped_no_model')
+    const tooltip = wrapper.find('.el-tooltip-stub')
+    expect(tooltip.attributes('data-content')).toBe('ai.schedule.lastHint.skipped_no_model')
 
     wrapper.unmount()
   })
@@ -747,17 +813,19 @@ describe('定时任务表单', () => {
     const inputs = dialog.findAll('.el-input-stub')
     await inputs[0]!.setValue('每日播报')
     await inputs[1]!.setValue('请播报今天的活动安排')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await buttonByText(wrapper, 'ai.common.save').trigger('click')
     await flushPromises()
 
+    expect(listModels).toHaveBeenCalled()
     expect(createAiScheduledTask).toHaveBeenCalledWith({
       name: '每日播报',
       prompt_text: '请播报今天的活动安排',
       schedule_kind: 'interval',
       interval_minutes: 1440,
       cron_expr: null,
-      model: null
+      model: 'openai/gpt-4o-mini'
     })
     expect(elMessageSuccessSpy).toHaveBeenCalledWith('ai.schedule.createdNotice')
 
@@ -771,6 +839,7 @@ describe('定时任务表单', () => {
     await buttonByText(wrapper, 'ai.schedule.create').trigger('click')
     const dialog = wrapper.find('.el-dialog-stub')
     await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await buttonByText(wrapper, 'ai.common.save').trigger('click')
     await flushPromises()
@@ -788,6 +857,7 @@ describe('定时任务表单', () => {
     const dialog = wrapper.find('.el-dialog-stub')
     await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
     await dialog.findAll('.el-input-stub')[1]!.setValue('请播报今天的活动安排')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await wrapper.find('.el-radio-group-stub').setValue('cron')
     await flushPromises()
@@ -810,6 +880,7 @@ describe('定时任务表单', () => {
     const dialog = wrapper.find('.el-dialog-stub')
     await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
     await dialog.findAll('.el-input-stub')[1]!.setValue('请播报今天的活动安排')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await wrapper.find('.el-radio-group-stub').setValue('cron')
     await flushPromises()
@@ -831,6 +902,7 @@ describe('定时任务表单', () => {
     const dialog = wrapper.find('.el-dialog-stub')
     await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
     await dialog.findAll('.el-input-stub')[1]!.setValue('请播报今天的活动安排')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await dialog.find('.el-input-number-stub').setValue('5')
     await buttonByText(wrapper, 'ai.common.save').trigger('click')
@@ -852,6 +924,7 @@ describe('定时任务表单', () => {
     const dialog = wrapper.find('.el-dialog-stub')
     await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
     await dialog.findAll('.el-input-stub')[1]!.setValue('请播报今天的活动安排')
+    await selectModel(wrapper, 'openai/gpt-4o-mini')
 
     await buttonByText(wrapper, 'ai.common.save').trigger('click')
     await flushPromises()
@@ -859,6 +932,152 @@ describe('定时任务表单', () => {
     const shown = wrapper.find('.el-dialog-stub').text()
     expect(shown).toContain('ai.schedule.quotaExceeded')
     expect(shown).not.toContain('AI_SCHEDULE_QUOTA_EXCEEDED')
+
+    wrapper.unmount()
+  })
+
+  it('新建未选择模型时不发请求', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByText(wrapper, 'ai.schedule.create').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('.el-dialog-stub')
+    await dialog.findAll('.el-input-stub')[0]!.setValue('每日播报')
+    await dialog.findAll('.el-input-stub')[1]!.setValue('请播报今天的活动安排')
+
+    await buttonByText(wrapper, 'ai.common.save').trigger('click')
+    await flushPromises()
+
+    expect(createAiScheduledTask).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('打开弹窗加载可用模型并展示为选项', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByText(wrapper, 'ai.schedule.create').trigger('click')
+    await flushPromises()
+
+    expect(listModels).toHaveBeenCalled()
+    const options = wrapper.findAll('.el-dialog-stub .el-option-stub')
+    expect(options.map((item) => item.text())).toEqual([
+      'openai/gpt-4o-mini',
+      'deepseek/deepseek-chat'
+    ])
+
+    wrapper.unmount()
+  })
+
+  it('可用模型加载失败时给出提示且保留空选项', async () => {
+    vi.mocked(listModels).mockRejectedValue(new Error('network'))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByText(wrapper, 'ai.schedule.create').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('.el-dialog-stub')
+    expect(dialog.text()).toContain('ai.schedule.fields.modelLoadFailed')
+    expect(dialog.find('.el-select-stub').exists()).toBe(true)
+    expect(dialog.findAll('.el-option-stub')).toHaveLength(0)
+
+    wrapper.unmount()
+  })
+
+  it('编辑任务的模型不在可用列表时保留回填并标注不可用', async () => {
+    vi.mocked(listAiScheduledTasks).mockResolvedValue({
+      rows: [{ ...pendingTask, model: 'legacy/old-model', enabled: false }],
+      size: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.common.edit')!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('.el-dialog-stub')
+    expect(dialog.find('.el-select-stub').attributes('value')).toBe('legacy/old-model')
+    expect(dialog.text()).toContain('legacy/old-model（ai.schedule.fields.modelUnavailable）')
+    expect(dialog.text()).toContain('ai.schedule.fields.modelUnavailable')
+
+    wrapper.unmount()
+  })
+
+  it('编辑已启用任务时模型锁定，不改模型提交不带 model 字段', async () => {
+    vi.mocked(listAiScheduledTasks).mockResolvedValue({
+      rows: [{ ...pendingTask, model: 'openai/gpt-4o-mini', enabled: true }],
+      size: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.common.edit')!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('.el-dialog-stub')
+    expect(dialog.find('.el-select-stub').attributes('disabled')).toBeDefined()
+    expect(dialog.text()).toContain('ai.schedule.fields.modelLockedHint')
+
+    await dialog.findAll('.el-input-stub')[0]!.setValue('改名后的播报')
+    await buttonByText(wrapper, 'ai.common.save').trigger('click')
+    await flushPromises()
+
+    expect(updateAiScheduledTask).toHaveBeenCalledWith('task-1', { name: '改名后的播报' })
+
+    wrapper.unmount()
+  })
+
+  it('停用任务可以修改模型并提交 model 字段', async () => {
+    vi.mocked(listAiScheduledTasks).mockResolvedValue({
+      rows: [{ ...pendingTask, model: 'openai/gpt-4o-mini', enabled: false }],
+      size: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.common.edit')!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('.el-dialog-stub')
+    expect(dialog.find('.el-select-stub').attributes('disabled')).toBeUndefined()
+    await selectModel(wrapper, 'deepseek/deepseek-chat')
+    await buttonByText(wrapper, 'ai.common.save').trigger('click')
+    await flushPromises()
+
+    expect(updateAiScheduledTask).toHaveBeenCalledWith('task-1', {
+      model: 'deepseek/deepseek-chat'
+    })
+
+    wrapper.unmount()
+  })
+
+  it('模型锁定（409）提交后展示可读文案', async () => {
+    vi.mocked(listAiScheduledTasks).mockResolvedValue({
+      rows: [{ ...pendingTask, model: 'openai/gpt-4o-mini', enabled: false }],
+      size: 1
+    })
+    vi.mocked(updateAiScheduledTask).mockRejectedValue(
+      new AiRequestError({ status: 409, code: 'AI_SCHEDULE_MODEL_LOCKED' })
+    )
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.common.edit')!.trigger('click')
+    await flushPromises()
+    await selectModel(wrapper, 'deepseek/deepseek-chat')
+    await buttonByText(wrapper, 'ai.common.save').trigger('click')
+    await flushPromises()
+
+    const shown = wrapper.find('.el-dialog-stub').text()
+    expect(shown).toContain('ai.errors.AI_SCHEDULE_MODEL_LOCKED.title')
+    expect(shown).not.toContain('AI_SCHEDULE_MODEL_LOCKED：')
 
     wrapper.unmount()
   })
@@ -1005,6 +1224,47 @@ describe('定时任务操作', () => {
     expect(drawer.exists()).toBe(true)
     expect(drawer.text()).toContain('上游服务异常')
     expect(drawer.text()).toContain('ai.schedule.runs.statusFailed')
+
+    wrapper.unmount()
+  })
+
+  it('执行记录带 conversation_oid 时显示「查看会话」并跳转聊天页', async () => {
+    vi.mocked(listAiScheduledTaskRuns).mockResolvedValue({
+      rows: [{ ...runFixture, conversation_oid: 'conv-9' }],
+      total: 1
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.schedule.history')!.trigger('click')
+    await flushPromises()
+
+    const drawer = wrapper.find('.el-drawer-stub')
+    const link = drawer
+      .findAll('.el-button-stub')
+      .find((b) => b.text() === 'ai.schedule.runs.viewConversation')
+    expect(link).toBeDefined()
+    await link!.trigger('click')
+
+    expect(routerPushSpy).toHaveBeenCalledWith({
+      path: '/ai/chat',
+      query: { conversation: 'conv-9' }
+    })
+
+    wrapper.unmount()
+  })
+
+  it('执行记录没有 conversation_oid 时不显示「查看会话」', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const row = rowByName(wrapper, '每日活动播报')
+    await row.findAll('.el-button-stub').find((b) => b.text() === 'ai.schedule.history')!.trigger('click')
+    await flushPromises()
+
+    const drawer = wrapper.find('.el-drawer-stub')
+    expect(drawer.text()).not.toContain('ai.schedule.runs.viewConversation')
 
     wrapper.unmount()
   })

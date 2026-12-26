@@ -530,6 +530,20 @@ def _count_by_theme_stmt():
     )
 
 
+def _get_default_model_stmt(oid: str):
+    """单列读默认模型：**不**并进 ``_user_columns`` / 认证投影。"""
+    return select(users_tbl.c.default_model).where(users_tbl.c.oid == oid)
+
+
+def _set_default_model_stmt(oid: str, model: str | None):
+    """写默认模型偏好——**不**轮换 ``session_id``（同主题偏好口径）。"""
+    return (
+        update(users_tbl)
+        .where(users_tbl.c.oid == oid)
+        .values(default_model=model)
+    )
+
+
 def _list_banned_by_xuehai_stmt(xuehai_id: str):
     """主设备 = 该学海 ID 且 ``banned = 1`` 的用户（**只做原始筛选**）。
 
@@ -1734,6 +1748,28 @@ class OracleUsersRepo:
     async def set_theme(self, oid: str, theme: str) -> None:
         """写主题偏好（合法性由端点按注册表校验）。不轮换 ``session_id``。"""
         stmt = _set_theme_stmt(normalize_oid(oid), theme)
+        async with _session_for(self._session) as (session, owns):
+            await session.execute(stmt)
+            if owns:
+                await session.commit()
+
+    async def get_default_model(self, oid: str) -> str | None:
+        """该用户的默认模型；行不存在或列为 NULL 时 ``None``。
+
+        单列读取：``default_model`` 刻意不进 ``_user_doc`` / 认证投影，一次偏好
+        查询不该把整行（含两个 CLOB）搬出来。
+        """
+        stmt = _get_default_model_stmt(normalize_oid(oid))
+        async with _session_for(self._session) as (session, _owns):
+            row = (await session.execute(stmt)).first()
+        if row is None:
+            return None
+        value = row[0]
+        return value if isinstance(value, str) else None
+
+    async def set_default_model(self, oid: str, model: str | None) -> None:
+        """写默认模型偏好（合法性由端点按当前可用目录校验）。不轮换 ``session_id``。"""
+        stmt = _set_default_model_stmt(normalize_oid(oid), model)
         async with _session_for(self._session) as (session, owns):
             await session.execute(stmt)
             if owns:

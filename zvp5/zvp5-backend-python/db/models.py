@@ -148,6 +148,9 @@ users = Table(
     # 主题偏好（V055）: 存主题 id 字符串（注册表见 services/theme_registry.py），
     # 不做外键/CHECK —— 新增主题只改注册表，未知历史值由读路径回落默认主题。
     Column("theme", VARCHAR2(32), nullable=False, server_default=text("'canary'")),
+    # 默认模型（V060）: 合格 ID ``provider/model``（上限 120）；NULL = 未设置，
+    # 由 services.ai.defaults 回落到该用户可用模型列表第一项。
+    Column("default_model", VARCHAR2(120), nullable=True),
     _oid_check("users"),
     _json_check("users", "roles"),
     _json_check("users", "eligibility"),
@@ -1792,7 +1795,7 @@ ai_scheduled_tasks = Table(
     Column("interval_minutes", NUMBER, nullable=False, server_default=text("1440")),
     Column("cron_expr", VARCHAR2(64), nullable=True),
     Column("enabled", NUMBER(1), nullable=False, server_default=text("1")),
-    Column("model", VARCHAR2(64), nullable=True),
+    Column("model", VARCHAR2(120), nullable=True),
     Column("last_run_at", oracle.TIMESTAMP, nullable=True),
     Column("next_run_at", oracle.TIMESTAMP, nullable=True),
     Column("run_count", NUMBER, nullable=False, server_default=text("0")),

@@ -448,14 +448,13 @@ async def create(
 
 
 async def _default_model(user: Mapping[str, Any]) -> str | None:
-    """目录里的第一个模型（合格 ID）；目录不可用时 ``None``。"""
-    from . import config as ai_config
+    """用户默认模型（合格 ID）；未设置或目录不可用时回落目录第一项 / ``None``。"""
+    from . import defaults
 
     try:
-        available = await ai_config.allowed_models_for(str(user.get("id") or ""))
-    except Exception:  # noqa: BLE001 - 建会话不该因为一次目录查询失败而 500
+        return await defaults.default_model_for(str(user.get("id") or ""))
+    except Exception:  # noqa: BLE001 - 建会话不该因为一次偏好/目录查询失败而 500
         return None
-    return next(iter(available), None)
 
 
 async def ensure_scene(*, user: Mapping[str, Any], scene: str) -> Row:

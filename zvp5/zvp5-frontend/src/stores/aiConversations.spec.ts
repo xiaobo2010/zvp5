@@ -137,6 +137,46 @@ describe('会话列表', () => {
     expect(store.conversations).toEqual([])
   })
 
+  it('selectConversation 打开列表外会话：拉详情设为当前但不塞进列表', async () => {
+    const outOid = 'o'.repeat(32)
+    mocks.listConversations.mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    mocks.getConversation.mockResolvedValue(conversation({ oid: outOid, title: '定时任务' }))
+    mocks.listMessages.mockResolvedValue({
+      messages: [message(1)],
+      has_more: false,
+      total: 1
+    })
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+
+    await store.selectConversation(outOid)
+
+    expect(mocks.getConversation).toHaveBeenCalledWith(outOid)
+    expect(store.currentOid).toBe(outOid)
+    expect(store.current?.title).toBe('定时任务')
+    expect(store.conversations).toEqual([])
+    expect(store.messages).toHaveLength(1)
+  })
+
+  it('openConversation 对取不到详情的会话返回 false，不改动当前会话', async () => {
+    const missingOid = 'x'.repeat(32)
+    mocks.getConversation.mockRejectedValue(new Error('404'))
+    const store = useAiConversationsStore()
+    await store.loadConversations()
+    await store.selectConversation(conversation().oid)
+    mocks.getConversation.mockClear()
+
+    const opened = await store.openConversation(missingOid)
+
+    expect(opened).toBe(false)
+    expect(mocks.getConversation).toHaveBeenCalledWith(missingOid)
+    expect(store.currentOid).toBe(conversation().oid)
+  })
+
   it('游标翻页时追加且不重复', async () => {
     mocks.listConversations.mockResolvedValueOnce({
       conversations: [conversation()],

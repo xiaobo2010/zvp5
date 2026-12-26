@@ -50,6 +50,10 @@ describe('错误码到人话文案的映射', () => {
       'AI_LOGS_BAD_FILTER',
       'AI_PROMPT_NOT_FOUND',
       'AI_AGENT_CREDENTIAL_BLOCKED',
+      'AI_SCHEDULE_MODEL_REQUIRED',
+      'AI_SCHEDULE_MODEL_NOT_AVAILABLE',
+      'AI_SCHEDULE_MODEL_LOCKED',
+      'AI_DEFAULT_MODEL_NOT_AVAILABLE',
       'AI_OCR_ENGINE_DUPLICATE',
       'AI_OCR_ENGINE_INVALID',
       'AI_OCR_ENGINE_BAD_KIND',
@@ -78,6 +82,23 @@ describe('错误码到人话文案的映射', () => {
     expect(aiErrorSection('AI_AGENT_TOOL_TIMEOUT')).toBe('AI_AGENT_TOOL_TIMEOUT')
     expect(aiErrorSection('AI_PROMPT_NOT_FOUND')).toBe('AI_PROMPT_NOT_FOUND')
     expect(aiErrorSection('AI_AGENT_CREDENTIAL_BLOCKED')).toBe('AI_AGENT_CREDENTIAL_BLOCKED')
+    expect(aiErrorSection('AI_SCHEDULE_MODEL_REQUIRED')).toBe('AI_SCHEDULE_MODEL_REQUIRED')
+    expect(aiErrorSection('AI_SCHEDULE_MODEL_NOT_AVAILABLE')).toBe('AI_SCHEDULE_MODEL_NOT_AVAILABLE')
+    expect(aiErrorSection('AI_SCHEDULE_MODEL_LOCKED')).toBe('AI_SCHEDULE_MODEL_LOCKED')
+    expect(aiErrorSection('AI_DEFAULT_MODEL_NOT_AVAILABLE')).toBe('AI_DEFAULT_MODEL_NOT_AVAILABLE')
+  })
+
+  it('定时任务模型与默认模型相关错误码都有中文标题与建议动作', () => {
+    const errors = zhCN.ai.errors as Record<string, { title?: string; hint?: string }>
+    for (const code of [
+      'AI_SCHEDULE_MODEL_REQUIRED',
+      'AI_SCHEDULE_MODEL_NOT_AVAILABLE',
+      'AI_SCHEDULE_MODEL_LOCKED',
+      'AI_DEFAULT_MODEL_NOT_AVAILABLE'
+    ]) {
+      expect(errors[code]?.title, code).toBeTruthy()
+      expect(errors[code]?.hint, code).toBeTruthy()
+    }
   })
 
   it('Prompt 不存在与 Agent 凭证拦截都有中文标题与建议动作', () => {

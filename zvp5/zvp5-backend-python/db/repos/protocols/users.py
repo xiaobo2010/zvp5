@@ -320,6 +320,23 @@ class UsersRepo(Protocol):
         """
         ...
 
+    async def get_default_model(self, oid: str) -> str | None:
+        """Return the user's default model id, or ``None`` when unset.
+
+        Not part of the profile/auth projection: read on demand as a single
+        column so preference lookups never carry the user's CLOBs.
+        """
+        ...
+
+    async def set_default_model(self, oid: str, model: str | None) -> None:
+        """Store (or clear, with ``None``) the user's default model preference.
+
+        The session id is not rotated: a model preference is not an identity
+        change. Validation against the user's visible catalog is the caller's
+        job.
+        """
+        ...
+
     async def list_banned_by_xuehai(self, xuehai_id: str) -> list[Row]:
         """Users whose ``primary_xuehai_id == xuehai_id`` and ``banned = 1``.
 

@@ -36,6 +36,7 @@ from routers.ai import (  # noqa: F401  (re-export 子模块，便于定位)
     logs,
     ocr,
     ocr_engines,
+    preferences,
     streaming,
 )
 from routers.ai import quota as quota_routes
@@ -216,4 +217,7 @@ router.include_router(logs.router)
 router.include_router(ocr_engines.router)
 router.include_router(quota_routes.router)
 router.include_router(health.router)
+# ``/me/default-model`` 是静态段，与 ``/v1/*`` 及 ``/quota/{user_oid}`` 无重叠；
+# 放在 chat 之前固定注册顺序即可（顺序仍是契约的一部分，见模块 docstring）。
+router.include_router(preferences.router)
 router.include_router(chat.router)

@@ -53,7 +53,7 @@ from uuid import uuid4
 import settings
 from db import backends
 from services import risk_monitor
-from services.ai import audit, credentials, providers, quota, rate_limit, routing
+from services.ai import audit, credentials, defaults, providers, quota, rate_limit, routing
 from services.ai import config as ai_config
 from services.ai import model_rates
 from services.ai import prompt_audit, prompt_cache
@@ -285,9 +285,12 @@ async def select_run_route(
     entries = await credentials.catalog(user_oid)
     forced = str(provider).strip() or None if isinstance(provider, str) else None
     if forced is None:
+        selected_model = model
+        if not str(model or "").strip():
+            selected_model = await defaults.default_model_for(user_oid) or ""
         return await routing.select_route_from_entries(
             entries,
-            model,
+            selected_model,
             forced=None,
             allow_default=True,
             lock_qualified=False,

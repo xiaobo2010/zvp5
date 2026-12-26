@@ -232,6 +232,25 @@ def test_list_page_limit_is_clamped_on_both_ends() -> None:
     assert "FETCH FIRST 1 ROWS ONLY" in _fetch(0)
 
 
+def test_list_page_excludes_scheduled_task_conversations() -> None:
+    """定时任务会话不进普通左栏列表；普通会话不受影响。
+
+    判定条件是「存在 task_oid 非空的 run 指向该会话」：普通会话只可能有
+    task_oid 为空的交互 run，因此 NOT EXISTS 条件必须同时带这两项。
+    """
+    for status in (None, "active", "archived"):
+        sql = _sql(
+            conversations_repo._list_page_stmt(
+                OWNER, status=status, cursor=None, limit=50
+            )
+        )
+        assert "ai_conversations.scene IS NULL" in sql
+        assert "NOT (EXISTS (SELECT 1 FROM ai_runs" in sql
+        assert "ai_runs.conversation_oid = ai_conversations.oid" in sql
+        assert "ai_runs.task_oid IS NOT NULL" in sql
+        assert f"ai_conversations.owner_oid = '{OWNER}'" in sql
+
+
 def test_add_tokens_increments_in_sql_and_only_overwrites_context_when_given() -> None:
     sql = _sql(
         conversations_repo._add_tokens_stmt(

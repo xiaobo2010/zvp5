@@ -314,17 +314,36 @@ class FakeEventsRepo:
         return [dict(row) for row in self.rows if str(row["request_id"]) == str(request_id)]
 
 
+class FakeUsersRepo:
+    """默认模型偏好桩：只实现默认模型读写，避免建会话时落到真实 Oracle 仓储。"""
+
+    def __init__(self) -> None:
+        self.default_model: str | None = None
+        self.set_calls: list[tuple[str, str | None]] = []
+
+    async def get_default_model(self, oid: str) -> str | None:
+        return self.default_model
+
+    async def set_default_model(self, oid: str, model: str | None) -> None:
+        self.set_calls.append((oid, model))
+        self.default_model = model
+
+
 @pytest.fixture
 def env(monkeypatch) -> SimpleNamespace:
     conv = FakeConversationsRepo()
     msg = FakeMessagesRepo()
     runs = FakeRunsRepo()
     events = FakeEventsRepo()
+    users = FakeUsersRepo()
     monkeypatch.setattr(backends, "get_ai_conversations_repo", lambda session=None: conv)
     monkeypatch.setattr(backends, "get_ai_messages_repo", lambda session=None: msg)
     monkeypatch.setattr(backends, "get_ai_runs_repo", lambda session=None: runs)
     monkeypatch.setattr(backends, "get_ai_agent_events_repo", lambda session=None: events)
-    return SimpleNamespace(conv=conv, msg=msg, runs=runs, events=events)
+    monkeypatch.setattr(backends, "get_users_repo", lambda session=None: users)
+    return SimpleNamespace(
+        conv=conv, msg=msg, runs=runs, events=events, users=users
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -701,6 +720,36 @@ async def test_create_keeps_an_explicit_model(env, monkeypatch) -> None:
     view = await conversations.create(user=ADMIN, mode="agent", model=" lab/gpt-y ")
 
     assert view["model"] == "lab/gpt-y"
+
+
+@pytest.mark.asyncio
+async def test_create_prefers_the_users_saved_default_model(env, monkeypatch) -> None:
+    from services.ai import config as ai_config
+
+    async def allowed(_user_oid):
+        return {"lab/gpt-x": "lab", "lab/gpt-y": "lab"}
+
+    monkeypatch.setattr(ai_config, "allowed_models_for", allowed)
+    env.users.default_model = "lab/gpt-y"
+
+    view = await conversations.create(user=ADMIN, mode="agent")
+
+    assert view["model"] == "lab/gpt-y"
+
+
+@pytest.mark.asyncio
+async def test_create_falls_back_when_saved_default_model_is_gone(env, monkeypatch) -> None:
+    from services.ai import config as ai_config
+
+    async def allowed(_user_oid):
+        return {"lab/gpt-x": "lab"}
+
+    monkeypatch.setattr(ai_config, "allowed_models_for", allowed)
+    env.users.default_model = "lab/removed"
+
+    view = await conversations.create(user=ADMIN, mode="agent")
+
+    assert view["model"] == "lab/gpt-x"
 
 
 @pytest.mark.asyncio

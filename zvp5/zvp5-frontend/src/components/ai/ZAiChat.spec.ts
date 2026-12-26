@@ -14,9 +14,11 @@ import {
   fetchRunDetail,
   getAgentRiskAck,
   getConversation,
+  getMyDefaultModel,
   listConversations,
   listMessages,
   listModels,
+  setMyDefaultModel,
   streamRunEvents,
   submitRun,
   updateConversation
@@ -81,6 +83,8 @@ vi.mock('@/api/ai', async (importOriginal) => {
     getAgentRiskAck: vi.fn(),
     ackAgentRisk: vi.fn(),
     getConversation: vi.fn(),
+    getMyDefaultModel: vi.fn(),
+    setMyDefaultModel: vi.fn(),
     listConversations: vi.fn(),
     listMessages: vi.fn(),
     createConversation: vi.fn(),
@@ -91,6 +95,20 @@ vi.mock('@/api/ai', async (importOriginal) => {
     cancelRun: vi.fn(),
     fetchActiveRuns: vi.fn(),
     compactConversation: vi.fn()
+  }
+})
+
+const routerMocks = vi.hoisted(() => ({
+  route: { query: {} as Record<string, unknown> },
+  replace: vi.fn()
+}))
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => routerMocks.route,
+    useRouter: () => ({ replace: routerMocks.replace })
   }
 })
 
@@ -424,11 +442,15 @@ beforeEach(() => {
   // 默认开启流式；既有用例大多在断言轮询节奏，这里统一按「关闭」跑，
   // 专属流式用例会在挂载前自己改回 '1'。
   localStorage.setItem('zvms.ai.streaming.u1', '0')
+  routerMocks.route.query = {}
+  routerMocks.replace.mockReset()
   vi.mocked(listModels).mockReset()
   vi.mocked(fetchRunDetail).mockReset()
   vi.mocked(getAgentRiskAck).mockReset()
   vi.mocked(ackAgentRisk).mockReset()
   vi.mocked(getConversation).mockReset()
+  vi.mocked(getMyDefaultModel).mockReset()
+  vi.mocked(setMyDefaultModel).mockReset()
   vi.mocked(listConversations).mockReset()
   vi.mocked(listMessages).mockReset()
   vi.mocked(createConversation).mockReset()
@@ -510,6 +532,8 @@ beforeEach(() => {
     object: 'list',
     data: [{ id: 'gpt-4o-mini', object: 'model', owned_by: 'shared' }]
   })
+  vi.mocked(getMyDefaultModel).mockResolvedValue(null)
+  vi.mocked(setMyDefaultModel).mockResolvedValue(null)
   vi.mocked(listConversations).mockResolvedValue({
     conversations: [
       conversation(),
@@ -1393,7 +1417,7 @@ describe('视口适配', () => {
     wrapper.unmount()
   })
 
-  it('设置卡分区：模型 / 服务商 / 流式在上排，上下文水位在下排', async () => {
+  it('设置卡分区：模型 / 默认模型 / 流式在上排，上下文水位在下排', async () => {
     const wrapper = mountPage()
     await settle()
 
@@ -1405,6 +1429,8 @@ describe('视口适配', () => {
     expect(status.exists()).toBe(true)
     expect(primary.find('.ai-picker').exists()).toBe(true)
     expect(primary.find('.ai-chat__stream').exists()).toBe(true)
+    expect(primary.find('.ai-chat__default-model-select').exists()).toBe(true)
+    expect(primary.find('.ai-chat__provider').exists()).toBe(false)
     expect(wrapper.find('.w-64').exists()).toBe(false)
     expect(status.find('.ai-chat__context').exists()).toBe(true)
     expect(status.text()).toContain('ai.chat.sessions.context.label')
@@ -1703,6 +1729,194 @@ describe('模型切换', () => {
     await sendText(wrapper, '查一下图书馆')
 
     expect(vi.mocked(submitRun).mock.calls[0]![2]).not.toHaveProperty('model')
+
+    wrapper.unmount()
+  })
+})
+
+describe('用户默认模型', () => {
+  const twoModels = {
+    object: 'list' as const,
+    data: [
+      { id: 'gpt-4o-mini', object: 'model' as const, owned_by: 'shared' },
+      { id: 'gpt-4.1', object: 'model' as const, owned_by: 'shared' }
+    ]
+  }
+
+  it('默认模型在可用列表内：初始化预选它，新建会话带上该模型', async () => {
+    vi.mocked(listConversations).mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    vi.mocked(listModels).mockResolvedValue(twoModels)
+    vi.mocked(getMyDefaultModel).mockResolvedValue('gpt-4.1')
+
+    const wrapper = mountPage()
+    await settle()
+
+    expect(getMyDefaultModel).toHaveBeenCalled()
+    expect(
+      (wrapper.find('.ai-chat__default-model-select').element as HTMLInputElement).value
+    ).toBe('gpt-4.1')
+
+    await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
+    await settle()
+
+    expect(createConversation).toHaveBeenCalledWith('agent', undefined, 'gpt-4.1')
+
+    wrapper.unmount()
+  })
+
+  it('默认模型读取失败：静默回落到可用列表第一项', async () => {
+    vi.mocked(listConversations).mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    vi.mocked(listModels).mockResolvedValue(twoModels)
+    vi.mocked(getMyDefaultModel).mockRejectedValue(new Error('boom'))
+
+    const wrapper = mountPage()
+    await settle()
+
+    await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
+    await settle()
+
+    expect(createConversation).toHaveBeenCalledWith('agent', undefined, 'gpt-4o-mini')
+    expect(elMessageErrorSpy).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('保存默认模型：调用 PUT、提示成功，并同步无会话时的预选模型', async () => {
+    vi.mocked(listConversations).mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    vi.mocked(listModels).mockResolvedValue(twoModels)
+    vi.mocked(setMyDefaultModel).mockResolvedValue('gpt-4.1')
+
+    const wrapper = mountPage()
+    await settle()
+
+    await wrapper.find('.ai-chat__default-model-select').setValue('gpt-4.1')
+    await settle()
+
+    expect(setMyDefaultModel).toHaveBeenCalledWith('gpt-4.1')
+    expect(elMessageSuccessSpy).toHaveBeenCalledWith('ai.chat.defaultModelSaved')
+    expect(
+      (wrapper.find('.ai-chat__default-model-select').element as HTMLInputElement).value
+    ).toBe('gpt-4.1')
+
+    await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
+    await settle()
+    expect(createConversation).toHaveBeenCalledWith('agent', undefined, 'gpt-4.1')
+
+    wrapper.unmount()
+  })
+
+  it('选择跟随列表第一项：传 null，预选回落到第一项', async () => {
+    vi.mocked(listConversations).mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    vi.mocked(listModels).mockResolvedValue(twoModels)
+    vi.mocked(getMyDefaultModel).mockResolvedValue('gpt-4.1')
+    vi.mocked(setMyDefaultModel).mockResolvedValue(null)
+
+    const wrapper = mountPage()
+    await settle()
+
+    await wrapper.find('.ai-chat__default-model-select').setValue('')
+    await settle()
+
+    expect(setMyDefaultModel).toHaveBeenCalledWith(null)
+    expect(elMessageSuccessSpy).toHaveBeenCalledWith('ai.chat.defaultModelSaved')
+
+    await findButton(wrapper, 'ai.chat.sessions.new')!.trigger('click')
+    await settle()
+    expect(createConversation).toHaveBeenCalledWith('agent', undefined, 'gpt-4o-mini')
+
+    wrapper.unmount()
+  })
+
+  it('保存失败：提示保存失败', async () => {
+    vi.mocked(listConversations).mockResolvedValue({
+      conversations: [],
+      next_cursor: null,
+      size: 0
+    })
+    vi.mocked(listModels).mockResolvedValue(twoModels)
+    vi.mocked(setMyDefaultModel).mockRejectedValue(new Error('boom'))
+
+    const wrapper = mountPage()
+    await settle()
+
+    await wrapper.find('.ai-chat__default-model-select').setValue('gpt-4.1')
+    await settle()
+
+    expect(elMessageErrorSpy).toHaveBeenCalledWith('ai.chat.defaultModelSaveFailed')
+
+    wrapper.unmount()
+  })
+})
+
+describe('从 query 打开会话', () => {
+  it('列表外的会话（如定时任务）拉详情并设为当前，不塞进列表，成功后清掉 query', async () => {
+    const scheduledOid = 'sched'.repeat(6)
+    routerMocks.route.query = { conversation: scheduledOid }
+    vi.mocked(getConversation).mockResolvedValue(
+      conversation({ oid: scheduledOid, title: '定时任务会话' })
+    )
+    vi.mocked(listMessages).mockResolvedValue({
+      messages: [
+        {
+          oid: 'm1',
+          seq: 1,
+          role: 'user',
+          content: '定时任务消息',
+          created_at: '2026-10-25T00:00:00'
+        }
+      ],
+      has_more: false,
+      total: 1
+    })
+
+    const wrapper = mountPage()
+    await settle()
+
+    const store = useAiConversationsStore()
+    expect(getConversation).toHaveBeenCalledWith(scheduledOid)
+    expect(store.currentOid).toBe(scheduledOid)
+    expect(store.current?.title).toBe('定时任务会话')
+    expect(listMessages).toHaveBeenCalledWith(
+      scheduledOid,
+      expect.objectContaining({ afterSeq: 0 })
+    )
+    expect(listMessages).not.toHaveBeenCalledWith('agent1', expect.anything())
+    expect(store.conversations.some((item) => item.oid === scheduledOid)).toBe(false)
+    expect(wrapper.text()).toContain('定时任务消息')
+    expect(routerMocks.replace).toHaveBeenCalledWith({ path: '/ai/chat' })
+
+    wrapper.unmount()
+  })
+
+  it('query 会话打不开时静默回退到最近会话', async () => {
+    const missingOid = 'missing'.repeat(4)
+    routerMocks.route.query = { conversation: missingOid }
+    vi.mocked(getConversation).mockRejectedValue(new Error('404'))
+
+    const wrapper = mountPage()
+    await settle()
+
+    expect(getConversation).toHaveBeenCalledWith(missingOid)
+    expect(listMessages).toHaveBeenCalledWith('agent1', expect.objectContaining({ afterSeq: 0 }))
+    const store = useAiConversationsStore()
+    expect(store.currentOid).toBe('agent1')
+    expect(elMessageErrorSpy).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

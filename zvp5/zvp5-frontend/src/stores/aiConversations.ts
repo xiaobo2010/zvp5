@@ -440,8 +440,16 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
   /* 消息                                                                   */
   /* --------------------------------------------------------------------- */
 
-  /** 切换当前会话并拉它的消息。 */
-  async function selectConversation(conversationOid: string): Promise<void> {
+  /**
+   * 切换当前会话并拉它的消息。
+   *
+   * 会话可能不在左侧列表里（定时任务会话被普通列表过滤，或列表只拉了一页）：
+   * 找不到时补拉一次详情设为当前，但不把它塞进 conversations 列表。
+   */
+  async function selectConversation(
+    conversationOid: string,
+    prefetched?: AiConversation
+  ): Promise<void> {
     if (currentOid.value === conversationOid && loadedOid === conversationOid) {
       return
     }
@@ -450,10 +458,27 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     stopStreaming()
     stopPolling()
     currentOid.value = conversationOid
-    current.value = conversations.value.find((item) => item.oid === conversationOid) ?? null
+    current.value =
+      prefetched ??
+      conversations.value.find((item) => item.oid === conversationOid) ??
+      null
     messages.value = []
     totalMessages.value = 0
     resetRun()
+    if (!current.value) {
+      try {
+        const detail = await getConversationApi(conversationOid)
+        if (epoch !== conversationEpoch || currentOid.value !== conversationOid) {
+          return
+        }
+        current.value = detail
+      } catch {
+        if (epoch !== conversationEpoch || currentOid.value !== conversationOid) {
+          return
+        }
+        current.value = null
+      }
+    }
     const page = await loadMessages(conversationOid, { replace: true })
     if (!page || epoch !== conversationEpoch || currentOid.value !== conversationOid) {
       return
@@ -478,6 +503,25 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
       pendingRecoveryRunIds.delete(conversationOid)
       await recoverSubmittedRun(conversationOid, orphanRunId)
     }
+  }
+
+  /**
+   * 打开一个会话（可能来自列表外，如定时任务执行历史深链）。
+   *
+   * 列表外会话先取详情，取不到返回 false 且不改动当前状态；成功切过去后
+   * 仍不把它放进左侧列表。调用方据此决定是否回退到默认流程。
+   */
+  async function openConversation(conversationOid: string): Promise<boolean> {
+    let prefetched: AiConversation | undefined
+    if (!conversations.value.some((item) => item.oid === conversationOid)) {
+      try {
+        prefetched = await getConversationApi(conversationOid)
+      } catch {
+        return false
+      }
+    }
+    await selectConversation(conversationOid, prefetched)
+    return currentOid.value === conversationOid && current.value !== null
   }
 
   /**
@@ -1324,6 +1368,7 @@ export const useAiConversationsStore = defineStore('aiConversations', () => {
     removeConversation,
     compactConversation,
     selectConversation,
+    openConversation,
     loadMessages,
     loadEarlierMessages,
     refreshMessages,

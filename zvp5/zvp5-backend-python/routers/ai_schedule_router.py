@@ -59,7 +59,7 @@ class TaskCreate(BaseModel):
     schedule_kind: str = Field(default="interval", max_length=8)
     interval_minutes: int = Field(default=runner.DEFAULT_INTERVAL_MINUTES)
     cron_expr: str | None = Field(default=None, max_length=64)
-    model: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=120)
 
 
 class TaskUpdate(BaseModel):
@@ -74,7 +74,7 @@ class TaskUpdate(BaseModel):
     schedule_kind: str | None = Field(default=None, max_length=8)
     interval_minutes: int | None = None
     cron_expr: str | None = Field(default=None, max_length=64)
-    model: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
 
 
@@ -137,6 +137,7 @@ def _view(row: Mapping[str, Any]) -> dict[str, Any]:
 def _run_view(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "run_id": row.get("_id"),
+        "conversation_oid": row.get("conversation_oid"),
         "status": row.get("status"),
         "model": row.get("model"),
         "stop_reason": row.get("stop_reason"),
@@ -267,6 +268,14 @@ async def create_task(payload: TaskCreate, user=Depends(get_current_user)):
         interval_minutes=payload.interval_minutes,
         cron_expr=payload.cron_expr,
     )
+    if payload.model is None or not str(payload.model).strip():
+        raise HTTPException(status_code=422, detail="AI_SCHEDULE_MODEL_REQUIRED")
+    try:
+        canonical_model = await runner.resolve_task_model(
+            str(user["id"]), payload.model
+        )
+    except ScheduledError as exc:
+        raise _http(exc) from None
     now = datetime.now()
     next_at = runner.first_run_at(
         schedule_kind=schedule["schedule_kind"],
@@ -284,7 +293,7 @@ async def create_task(payload: TaskCreate, user=Depends(get_current_user)):
         next_run_at=next_at,
         run_at=now,
         review_status="pending",
-        model=(payload.model.strip() or None) if payload.model else None,
+        model=canonical_model,
     )
     return {"status": "ok", "code": 201, "data": _view(row)}
 
@@ -303,6 +312,7 @@ async def update_task(oid: str, payload: TaskUpdate, user=Depends(get_current_us
 
     values: dict[str, Any] = {}
     fields = payload.model_dump(exclude_unset=True)
+    owner_oid = str(task.get("owner_oid") or "")
 
     if "name" in fields and fields["name"] is not None:
         values["name"] = str(fields["name"]).strip()
@@ -314,7 +324,19 @@ async def update_task(oid: str, payload: TaskUpdate, user=Depends(get_current_us
         values["review_note"] = None
     if "model" in fields:
         raw = fields["model"]
-        values["model"] = (str(raw).strip() or None) if raw else None
+        if raw is None or not str(raw).strip():
+            raise HTTPException(status_code=422, detail="AI_SCHEDULE_MODEL_REQUIRED")
+        try:
+            canonical_model = await runner.resolve_task_model(owner_oid, raw)
+        except ScheduledError as exc:
+            raise _http(exc) from None
+        if bool(task.get("enabled")):
+            if canonical_model != str(task.get("model") or ""):
+                raise HTTPException(
+                    status_code=409, detail="AI_SCHEDULE_MODEL_LOCKED"
+                )
+        else:
+            values["model"] = canonical_model
 
     schedule_changed = any(
         key in fields for key in ("schedule_kind", "interval_minutes", "cron_expr")
@@ -336,6 +358,18 @@ async def update_task(oid: str, payload: TaskUpdate, user=Depends(get_current_us
     enabled_changed = "enabled" in fields and fields["enabled"] is not None
     if enabled_changed:
         values["enabled"] = 1 if fields["enabled"] else 0
+
+    if enabled_changed and fields["enabled"]:
+        candidate = values.get("model", task.get("model"))
+        text = str(candidate).strip() if candidate else ""
+        if not text:
+            raise HTTPException(status_code=422, detail="AI_SCHEDULE_MODEL_REQUIRED")
+        try:
+            canonical_model = await runner.resolve_task_model(owner_oid, text)
+        except ScheduledError as exc:
+            raise _http(exc) from None
+        if canonical_model != str(task.get("model") or ""):
+            values["model"] = canonical_model
 
     if schedule_changed or (enabled_changed and fields["enabled"]):
         values["next_run_at"] = runner.first_run_at(

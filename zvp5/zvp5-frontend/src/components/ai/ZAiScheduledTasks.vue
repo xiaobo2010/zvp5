@@ -11,6 +11,7 @@
  */
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { useWindowSize } from '@vueuse/core'
 import { ElButton } from 'element-plus/es/components/button/index.mjs'
 import { ElDialog } from 'element-plus/es/components/dialog/index.mjs'
@@ -50,6 +51,7 @@ import {
   deleteAiScheduledTask,
   isValidCronExpression,
   listAiScheduledTaskRuns,
+  listModels,
   listAiScheduledTasks,
   reviewAiScheduledTask,
   runAiScheduledTaskNow,
@@ -58,6 +60,7 @@ import {
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/dateTime'
 import type {
+  AiModelItem,
   AiScheduledLastStatus,
   AiScheduledReviewDecision,
   AiScheduledReviewStatus,
@@ -71,6 +74,7 @@ type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 type ReviewFilter = 'all' | AiScheduledReviewStatus
 
 const { t } = useI18n()
+const router = useRouter()
 const userStore = useUserStore()
 
 const isAdmin = computed(() => userStore.position.includes('admin'))
@@ -96,7 +100,8 @@ const LAST_TAG_TYPE: Record<AiScheduledLastStatus, TagType> = {
   skipped_no_key: 'warning',
   skipped_quota: 'warning',
   skipped_owner: 'warning',
-  skipped_flagged: 'warning'
+  skipped_flagged: 'warning',
+  skipped_no_model: 'warning'
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +311,8 @@ const formRef = ref<FormInstance>()
 const fieldError = ref<Record<string, string>>({})
 /** 原提示词：用来判断「是否改了文案」（改了就会重新进入审核）。 */
 const originalPrompt = ref('')
+/** 编辑前的启用状态：启用中的任务后端锁定模型不可修改。 */
+const originalEnabled = ref(false)
 
 const form = reactive({
   name: '',
@@ -380,12 +387,88 @@ function validateCron(_rule: unknown, value: unknown, callback: (error?: Error) 
   callback()
 }
 
+function validateModel(_rule: unknown, value: unknown, callback: (error?: Error) => void) {
+  if (!String(value ?? '').trim()) {
+    callback(new Error(t('ai.schedule.fields.modelRequired')))
+    return
+  }
+  callback()
+}
+
 const formRules: FormRules = {
   name: [{ validator: validateName, trigger: 'blur' }],
   promptText: [{ validator: validatePrompt, trigger: 'blur' }],
   intervalMinutes: [{ validator: validateInterval, trigger: 'blur' }],
-  cronExpr: [{ validator: validateCron, trigger: 'blur' }]
+  cronExpr: [{ validator: validateCron, trigger: 'blur' }],
+  model: [{ validator: validateModel, trigger: 'change' }]
 }
+
+// ---------------------------------------------------------------------------
+// 可用模型
+// ---------------------------------------------------------------------------
+
+const models = ref<AiModelItem[]>([])
+const modelsLoading = ref(false)
+const modelsFailed = ref(false)
+let modelsSeq = 0
+
+async function loadModels() {
+  const seq = ++modelsSeq
+  modelsLoading.value = true
+  modelsFailed.value = false
+  try {
+    const result = await listModels()
+    if (seq !== modelsSeq) {
+      return
+    }
+    models.value = result.data ?? []
+  } catch {
+    if (seq !== modelsSeq) {
+      return
+    }
+    modelsFailed.value = true
+  } finally {
+    if (seq === modelsSeq) {
+      modelsLoading.value = false
+    }
+  }
+}
+
+interface ModelOption {
+  value: string
+  label: string
+  unavailable: boolean
+}
+
+/** 当前已选模型不在可用列表时保留它并标注不可用，避免回填丢失。 */
+const modelOptions = computed<ModelOption[]>(() => {
+  const options: ModelOption[] = models.value.map((item) => ({
+    value: item.id,
+    label: item.id,
+    unavailable: false
+  }))
+  const current = form.model.trim()
+  if (current && !options.some((option) => option.value === current)) {
+    options.unshift({
+      value: current,
+      label: modelsFailed.value
+        ? current
+        : `${current}（${t('ai.schedule.fields.modelUnavailable')}）`,
+      unavailable: true
+    })
+  }
+  return options
+})
+
+const modelLocked = computed(() => mode.value === 'edit' && originalEnabled.value)
+
+const modelIsUnavailable = computed(
+  () =>
+    !modelsLoading.value &&
+    !modelsFailed.value &&
+    Boolean(form.model.trim()) &&
+    !models.value.some((item) => item.id === form.model.trim())
+)
 
 function resetForm() {
   form.name = ''
@@ -396,6 +479,7 @@ function resetForm() {
   form.model = ''
   form.enabled = true
   originalPrompt.value = ''
+  originalEnabled.value = false
   fieldError.value = {}
 }
 
@@ -404,6 +488,7 @@ function openCreate() {
   editingId.value = ''
   resetForm()
   dialogVisible.value = true
+  void loadModels()
   void nextTick(() => formRef.value?.clearValidate())
 }
 
@@ -419,7 +504,9 @@ function openEdit(row: AiScheduledTask) {
   form.model = row.model ?? ''
   form.enabled = row.enabled
   originalPrompt.value = row.prompt_text
+  originalEnabled.value = row.enabled
   dialogVisible.value = true
+  void loadModels()
   void nextTick(() => formRef.value?.clearValidate())
 }
 
@@ -445,7 +532,7 @@ async function submit() {
         schedule_kind: form.scheduleKind,
         interval_minutes: form.intervalMinutes,
         cron_expr: form.scheduleKind === 'cron' ? form.cronExpr.trim() : null,
-        model: model || null
+        model
       })
       dialogVisible.value = false
       ElMessage.success(t('ai.schedule.createdNotice'))
@@ -477,8 +564,8 @@ async function submit() {
       ) {
         payload.cron_expr = form.cronExpr.trim()
       }
-      if (model !== (original.model ?? '')) {
-        payload.model = model || null
+      if (!original.enabled && model !== (original.model ?? '')) {
+        payload.model = model
       }
       if (form.enabled !== original.enabled) {
         payload.enabled = form.enabled
@@ -670,6 +757,13 @@ function runStatusLabel(run: AiScheduledTaskRun): string {
   }
   const key = map[run.status]
   return key ? t(key) : run.status
+}
+
+function viewRunConversation(run: AiScheduledTaskRun) {
+  if (!run.conversation_oid) {
+    return
+  }
+  void router.push({ path: '/ai/chat', query: { conversation: run.conversation_oid } })
 }
 
 function runStatusType(run: AiScheduledTaskRun): TagType {
@@ -1036,12 +1130,33 @@ onMounted(() => {
           <p class="ai-schedule__hint">{{ t('ai.schedule.fields.cronHint') }}</p>
         </ElFormItem>
 
-        <ElFormItem :label="t('ai.schedule.fields.model')">
-          <ElInput
+        <ElFormItem :label="t('ai.schedule.fields.model')" prop="model">
+          <ElSelect
             v-model="form.model"
-            :placeholder="t('ai.schedule.fields.modelPlaceholder')"
+            class="w-full"
+            filterable
             clearable
-          />
+            :loading="modelsLoading"
+            :disabled="modelLocked"
+            :placeholder="t('ai.schedule.fields.modelPlaceholder')"
+          >
+            <ElOption
+              v-for="item in modelOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+              :disabled="item.unavailable"
+            />
+          </ElSelect>
+          <p v-if="modelLocked" class="ai-schedule__hint">
+            {{ t('ai.schedule.fields.modelLockedHint') }}
+          </p>
+          <p v-else-if="modelsFailed" class="ai-schedule__warn">
+            {{ t('ai.schedule.fields.modelLoadFailed') }}
+          </p>
+          <p v-else-if="modelIsUnavailable" class="ai-schedule__warn">
+            {{ t('ai.schedule.fields.modelUnavailable') }}
+          </p>
         </ElFormItem>
 
         <ElFormItem :label="t('ai.schedule.fields.enabled')">
@@ -1127,7 +1242,18 @@ onMounted(() => {
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <ElTag :type="runStatusType(run)" size="small">{{ runStatusLabel(run) }}</ElTag>
-            <span class="yg-text-xs yg-text-tertiary">{{ run.model || '—' }}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="yg-text-xs yg-text-tertiary">{{ run.model || '—' }}</span>
+              <ElButton
+                v-if="run.conversation_oid"
+                text
+                type="primary"
+                size="small"
+                @click="viewRunConversation(run)"
+              >
+                {{ t('ai.schedule.runs.viewConversation') }}
+              </ElButton>
+            </div>
           </div>
           <div class="flex flex-col gap-1">
             <span class="yg-text-xs">

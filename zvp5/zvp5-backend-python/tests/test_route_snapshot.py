@@ -20,12 +20,12 @@ from fastapi.routing import Mount
 import main
 from tests.route_utils import iter_leaf_routes
 
-# 展开 FastAPI 的 included-router 容器后，218 个叶子路由 = 216 条带 methods 的
+# 展开 FastAPI 的 included-router 容器后，220 个叶子路由 = 218 条带 methods 的
 # 路由（included-router 的条目经 ``_EffectiveRouteContext`` 包装 + main 自行注册的
 # 未包装的 ``APIRoute``）+ 1 个 socket.io Mount + 1 个 WebSocket 路由。
 # 文档路由不计入：``docs_url`` / ``openapi_url`` 都是 None（见
 # tests/test_cert_endpoint.py）。
-TOTAL_ROUTE_OBJECTS = 218
+TOTAL_ROUTE_OBJECTS = 220
 
 FROZEN_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ('/api/', ('GET',)),
@@ -54,6 +54,8 @@ FROZEN_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ('/api/ai/keys/{oid}', ('PATCH',)),
     ('/api/ai/logs', ('GET',)),
     ('/api/ai/logs/stats', ('GET',)),
+    ('/api/ai/me/default-model', ('GET',)),
+    ('/api/ai/me/default-model', ('PUT',)),
     ('/api/ai/models', ('GET',)),
     ('/api/ai/models/discover', ('POST',)),
     ('/api/ai/models/{model:path}', ('DELETE',)),

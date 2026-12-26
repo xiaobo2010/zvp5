@@ -81,12 +81,15 @@ def test_v040_matches_models():
 
     assert "ai_scheduled_tasks" in parsed["tables"]
     # V047 起 models 的 created_at 带 DEFAULT SYSTIMESTAMP；V040 是历史事实。
+    # V060 把 model 放宽到 VARCHAR2(120)；V040 里仍是 64。
     modeled = expected["tables"]["ai_scheduled_tasks"]
+    assert modeled["columns"]["model"] == ("varchar2(120)", False, None)
     legacy = {
         **modeled,
         "columns": {
             **modeled["columns"],
             "created_at": ("timestamp", True, None),
+            "model": ("varchar2(64)", False, None),
         },
     }
     problems = ddl_check._diff_table(
@@ -291,7 +294,7 @@ def _task_row(oid="0" * 24, owner=ADMIN, **over) -> dict:
         "interval_minutes": 60,
         "cron_expr": None,
         "enabled": True,
-        "model": None,
+        "model": "m1",
         "last_run_at": None,
         "next_run_at": NOW,
         "run_count": 0,
@@ -498,9 +501,16 @@ def runs():
 @pytest.fixture
 def api(monkeypatch, repo):
     """HTTP 面：注入当前用户 + 使用测试桩的仓储（不连 Oracle）。"""
-    state = {"user": {"id": ADMIN, "per": ["admin"]}}
+    state = {
+        "user": {"id": ADMIN, "per": ["admin"]},
+        "catalog": [{"name": "acme", "models": ["m1", "m2"], "key": "server:acme"}],
+    }
+
+    async def fake_catalog(owner_oid):
+        return list(state["catalog"])
 
     monkeypatch.setattr(runner, "_repo", lambda: repo)
+    monkeypatch.setattr(runner.credentials, "catalog", fake_catalog)
 
     app = FastAPI()
     app.include_router(ai_schedule_router.router, prefix=PREFIX)
@@ -521,6 +531,7 @@ def _create(client, **over):
         "prompt_text": "总结今天的值日情况",
         "schedule_kind": "interval",
         "interval_minutes": 60,
+        "model": "m1",
     }
     body.update(over)
     return client.post(PREFIX, json=body)
@@ -694,6 +705,111 @@ def test_patch_interval_below_minimum_is_422(api):
     assert api.patch(f"{PREFIX}/{oid}", json={"interval_minutes": 5}).status_code == 422
 
 
+# ---------------------------------------------------------------------------
+# 模型：必填、可用性、启用期锁定
+# ---------------------------------------------------------------------------
+
+
+def test_create_requires_model(api):
+    _as(api, ADMIN, ["admin"])
+    for raw in (None, "", "   "):
+        response = _create(api, model=raw)
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == "AI_SCHEDULE_MODEL_REQUIRED"
+
+
+def test_create_rejects_unavailable_model(api):
+    _as(api, ADMIN, ["admin"])
+    for bad in ("unknown-model", "lock:openai", "beta/m1"):
+        response = _create(api, model=bad)
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+
+
+def test_create_stores_canonical_model(api):
+    _as(api, ADMIN, ["admin"])
+    response = _create(api, model="m1")
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["model"] == "acme/m1"
+
+
+def test_patch_model_on_enabled_task_is_locked(api, repo):
+    _as(api, ADMIN, ["admin"])
+    created = _create(api).json()["data"]
+    assert created["enabled"] is True
+    response = api.patch(f"{PREFIX}/{created['oid']}", json={"model": "acme/m2"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "AI_SCHEDULE_MODEL_LOCKED"
+    assert repo.rows[created["oid"]]["model"] == "acme/m1"
+
+
+def test_patch_same_model_on_enabled_task_is_ignored(api, repo):
+    _as(api, ADMIN, ["admin"])
+    created = _create(api).json()["data"]
+    response = api.patch(f"{PREFIX}/{created['oid']}", json={"model": "acme/m1"})
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["model"] == "acme/m1"
+    assert repo.rows[created["oid"]]["model"] == "acme/m1"
+
+
+def test_patch_model_on_disabled_task_updates(api, repo):
+    _as(api, ADMIN, ["admin"])
+    oid = _create(api).json()["data"]["oid"]
+    disabled = api.patch(f"{PREFIX}/{oid}", json={"enabled": False})
+    assert disabled.status_code == 200, disabled.text
+
+    response = api.patch(f"{PREFIX}/{oid}", json={"model": "m2"})
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["model"] == "acme/m2"
+    assert repo.rows[oid]["model"] == "acme/m2"
+
+
+def test_reenable_requires_valid_model(api, repo):
+    _as(api, ADMIN, ["admin"])
+    oid = _create(api).json()["data"]["oid"]
+    assert api.patch(f"{PREFIX}/{oid}", json={"enabled": False}).status_code == 200
+
+    repo.rows[oid]["model"] = None
+    missing = api.patch(f"{PREFIX}/{oid}", json={"enabled": True})
+    assert missing.status_code == 422
+    assert missing.json()["detail"] == "AI_SCHEDULE_MODEL_REQUIRED"
+
+    repo.rows[oid]["model"] = "bogus"
+    unavailable = api.patch(f"{PREFIX}/{oid}", json={"enabled": True})
+    assert unavailable.status_code == 422
+    assert unavailable.json()["detail"] == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+    assert repo.rows[oid]["enabled"] == 0
+
+    repo.rows[oid]["model"] = "m1"
+    ok = api.patch(f"{PREFIX}/{oid}", json={"enabled": True})
+    assert ok.status_code == 200, ok.text
+    data = ok.json()["data"]
+    assert data["enabled"] is True
+    assert data["model"] == "acme/m1"
+    assert data["next_run_at"] is not None
+
+
+def test_patch_model_validates_against_task_owner(api, repo, monkeypatch):
+    _as(api, DEPARTMENT, ["department"])
+    created = _create(api, model="m1").json()["data"]
+    api.patch(f"{PREFIX}/{created['oid']}", json={"enabled": False})
+
+    async def owner_aware(owner_oid):
+        if owner_oid == DEPARTMENT:
+            return [{"name": "acme", "models": ["m2"], "key": "server:acme"}]
+        return [{"name": "acme", "models": ["m1", "m2"], "key": "server:acme"}]
+
+    monkeypatch.setattr(runner.credentials, "catalog", owner_aware)
+    _as(api, ADMIN, ["admin"])
+    denied = api.patch(f"{PREFIX}/{created['oid']}", json={"model": "m1"})
+    assert denied.status_code == 422
+    assert denied.json()["detail"] == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+
+    ok = api.patch(f"{PREFIX}/{created['oid']}", json={"model": "m2"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["data"]["model"] == "acme/m2"
+
+
 def test_patch_foreign_task_is_403(api):
     _as(api, ADMIN, ["admin"])
     oid = _create(api).json()["data"]["oid"]
@@ -750,6 +866,7 @@ def test_runs_history_pagination(api, repo):
         {
             "run_id": f"{index:032x}",
             "_id": f"{index:032x}",
+            "conversation_oid": f"conv{index:028x}",
             "status": "succeeded",
             "model": "m",
             "stop_reason": "completed",
@@ -767,6 +884,27 @@ def test_runs_history_pagination(api, repo):
     assert body["metadata"] == {"size": 3, "page": 1, "perpage": 2}
     assert len(body["data"]) == 2
     assert body["data"][0]["created_at"].startswith("2026-10-27T03:02")
+    assert body["data"][0]["conversation_oid"] == f"conv{2:028x}"
+
+
+def test_run_row_projects_conversation_oid():
+    sql = _sql(repo_module._list_runs_stmt("0" * 24, 0, 20))
+    assert "ai_runs.conversation_oid" in sql
+    row = repo_module._run_row(
+        {
+            "oid": "a" * 32,
+            "conversation_oid": "b" * 32,
+            "status": "queued",
+            "model": "acme/m1",
+            "stop_reason": None,
+            "error_code": None,
+            "error_message": None,
+            "created_at": NOW,
+            "started_at": None,
+            "finished_at": None,
+        }
+    )
+    assert row["conversation_oid"] == "b" * 32
 
 
 # ---------------------------------------------------------------------------
@@ -781,10 +919,10 @@ class _Verdict:
 @pytest.fixture
 def env(monkeypatch, repo, runs, users):
     """tick 的依赖面：仓储 / run 队列 / 用户 / key / 额度 / 会话 / 泵。"""
-    catalog: list[dict] = [{"name": "acme", "models": ["m1"]}]
+    catalog: list[dict] = [{"name": "acme", "models": ["m1", "m2"], "key": "server:acme"}]
     quota_state = {"allowed": True, "used": 1, "limit": 100}
     kicks: list[int] = []
-    conversations: list[str] = []
+    conversations: list[dict] = []
 
     async def fake_catalog(owner_oid):
         return list(catalog)
@@ -794,8 +932,16 @@ def env(monkeypatch, repo, runs, users):
 
     async def fake_create(*, user, mode, title=None, model=None):
         oid = f"c{len(conversations):031x}"
-        conversations.append(oid)
-        return {"oid": oid, "mode": mode, "title": title}
+        conversations.append(
+            {
+                "oid": oid,
+                "user": user,
+                "mode": mode,
+                "title": title,
+                "model": model,
+            }
+        )
+        return {"oid": oid, "mode": mode, "title": title, "model": model}
 
     async def fake_kick():
         kicks.append(1)
@@ -841,19 +987,28 @@ async def test_tick_submits_approved_task(env):
     assert env.repo.run_tasks == {env.runs.inserted[0]["run_id"]: task["_id"]}
     assert env.kicks == [1]
     assert env.conversations  # 第一次执行要建一个 agent 会话
+    assert env.conversations[0]["model"] == "acme/m1"
+    assert env.runs.inserted[0]["model"] == "acme/m1"
 
 
 @pytest.mark.asyncio
-async def test_tick_reuses_previous_conversation(env):
+async def test_tick_creates_a_fresh_conversation_each_run(env):
     task = _seed(env.repo)
     env.repo.runs[task["_id"]] = [
         {"run_id": "a" * 32, "conversation_oid": "d" * 32, "created_at": NOW}
     ]
 
     await runner.tick(NOW)
+    first = env.runs.inserted[0]["conversation_oid"]
+    assert first != "d" * 32
+    assert env.conversations[-1]["model"] == "acme/m1"
 
-    assert env.runs.inserted[0]["conversation_oid"] == "d" * 32
-    assert env.conversations == []
+    env.repo.rows[task["_id"]]["next_run_at"] = NOW + timedelta(minutes=60)
+    await runner.tick(NOW + timedelta(minutes=60))
+    second = env.runs.inserted[1]["conversation_oid"]
+    assert first != second
+    assert len(env.conversations) == 2
+    assert [item["model"] for item in env.conversations] == ["acme/m1", "acme/m1"]
 
 
 @pytest.mark.asyncio
@@ -929,7 +1084,7 @@ async def test_tick_ignores_quota_when_owner_has_a_personal_key(env, monkeypatch
     """
     task = _seed(env.repo)
     env.catalog[:] = [
-        {"name": "mine", "scope": "personal", "models": ["m1"], "enabled": True}
+        {"name": "mine", "scope": "personal", "models": ["m1"], "enabled": True, "key": "personal:mine"}
     ]
     env.quota.update({"allowed": False, "used": 100, "limit": 100})
 
@@ -950,10 +1105,10 @@ async def test_tick_ignores_quota_when_owner_has_a_personal_key(env, monkeypatch
 @pytest.mark.asyncio
 async def test_tick_still_bills_shared_or_server_keys(env):
     """共享/服务端凭据消耗平台额度：AF 用尽时仍然 skip。"""
-    task = _seed(env.repo)
+    task = _seed(env.repo, model="team/m1")
     env.catalog[:] = [
-        {"name": "team", "scope": "shared", "models": ["m1"], "enabled": True},
-        {"name": "server", "scope": "server", "models": ["m1"], "enabled": True},
+        {"name": "team", "scope": "shared", "models": ["m1"], "enabled": True, "key": "shared:team"},
+        {"name": "server", "scope": "server", "models": ["m1"], "enabled": True, "key": "server:server"},
     ]
     env.quota.update({"allowed": False, "used": 100, "limit": 100})
 
@@ -972,7 +1127,7 @@ async def test_tick_does_not_exempt_a_disabled_personal_key(env):
     """
     task = _seed(env.repo)
     env.catalog[:] = [
-        {"name": "team", "scope": "shared", "models": ["m1"], "enabled": True}
+        {"name": "team", "scope": "shared", "models": ["m1"], "enabled": True, "key": "shared:team"}
     ]
     env.quota.update({"allowed": False, "used": 100, "limit": 100})
 
@@ -1057,6 +1212,60 @@ async def test_run_now_submits_and_counts(env):
     assert run_id
     assert env.repo.run_tasks[run_id] == task["_id"]
     assert env.runs.inserted[0]["client_msg_id"].startswith(f"sched:{task['_id']}:")
+    assert env.conversations[-1]["model"] == "acme/m1"
+
+
+@pytest.mark.asyncio
+async def test_run_now_creates_a_fresh_conversation_each_call(env):
+    task = _seed(env.repo)
+    await runner.run_now(task, now=NOW)
+    await runner.run_now(task, now=NOW + timedelta(minutes=1))
+    first = env.runs.inserted[0]["conversation_oid"]
+    second = env.runs.inserted[1]["conversation_oid"]
+    assert first != second
+    assert [item["model"] for item in env.conversations] == ["acme/m1", "acme/m1"]
+
+
+@pytest.mark.asyncio
+async def test_tick_skips_task_missing_model(env):
+    task = _seed(env.repo, model=None)
+
+    summary = await runner.tick(NOW)
+
+    row = env.repo.rows[task["_id"]]
+    assert summary["skipped"] == 1
+    assert row["last_status"] == runner.STATUS_SKIPPED_NO_MODEL
+    assert row["next_run_at"] == NOW + timedelta(minutes=60)
+    assert env.runs.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_tick_skips_task_with_unavailable_model(env):
+    task = _seed(env.repo, model="unknown-model")
+
+    summary = await runner.tick(NOW)
+
+    row = env.repo.rows[task["_id"]]
+    assert summary["skipped"] == 1
+    assert row["last_status"] == runner.STATUS_SKIPPED_NO_MODEL
+    assert row["last_error"] == "model is not available to the task owner"
+    assert row["next_run_at"] == NOW + timedelta(minutes=60)
+    assert env.runs.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_run_now_reports_missing_and_unavailable_model(env):
+    missing = _seed(env.repo, _id="a" * 24, model=None)
+    with pytest.raises(runner.ScheduledError) as excinfo:
+        await runner.run_now(missing, now=NOW)
+    assert excinfo.value.code == "AI_SCHEDULE_MODEL_REQUIRED"
+    assert excinfo.value.status_code == 422
+
+    bogus = _seed(env.repo, _id="b" * 24, model="lock:openai")
+    with pytest.raises(runner.ScheduledError) as excinfo:
+        await runner.run_now(bogus, now=NOW)
+    assert excinfo.value.code == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+    assert excinfo.value.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -1095,56 +1304,51 @@ def test_status_constants_fit_the_column():
         runner.STATUS_SKIPPED_QUOTA,
         runner.STATUS_SKIPPED_OWNER,
         runner.STATUS_SKIPPED_FLAGGED,
+        runner.STATUS_SKIPPED_SAFETY,
+        runner.STATUS_SKIPPED_NO_MODEL,
     ):
         assert len(value) <= 16, value
 
 
 # ---------------------------------------------------------------------------
-# provider 锁的保留前缀（AI_RUNS.MODEL 里的 `lock:<provider>`）
+# 模型校验（必填、可用、保留前缀）
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("owner_oid", [ADMIN, DEPARTMENT])
-async def test_reserved_prefix_task_model_never_becomes_a_provider_lock(
-    env, monkeypatch, owner_oid
-) -> None:
-    """任务模型字面写成 ``lock:openai``：只丢弃记录，不落成 provider 约束。
+async def test_resolve_task_model_requires_available_model(env) -> None:
+    assert await runner.resolve_task_model(ADMIN, "m1") == "acme/m1"
+    assert await runner.resolve_task_model(ADMIN, "acme/m1") == "acme/m1"
 
-    定时任务的模型名是用户写的，解析不了会「原样保留」进 ``AI_RUNS.MODEL``；
-    而该列现在承载显式 provider 的锁编码。若不拦，非 admin owner 的每次计划执行
-    都会在执行期触发 ``provider_forbidden``，admin owner 则会被静默固定到某一家。
-    """
-    async def _allowed(*_args, **_kwargs):
-        return SimpleNamespace(allowed=True, category=None, unavailable=False)
+    for blank in (None, "", "   "):
+        with pytest.raises(runner.ScheduledError) as excinfo:
+            await runner.resolve_task_model(ADMIN, blank)
+        assert excinfo.value.code == "AI_SCHEDULE_MODEL_REQUIRED"
+        assert excinfo.value.status_code == 422
 
-    monkeypatch.setattr(runner.safety_guard, "screen", _allowed)
-    task = _seed(env.repo, owner=owner_oid, model="lock:openai")
-
-    run_id = await runner.submit_task_run(task, now=NOW)
-
-    inserted = env.runs.inserted[-1]
-    assert inserted["run_id"] == run_id
-    assert inserted["model"] is None
-    assert runner.run_lock.decode(inserted["model"]).marked is False
-    # 提交语义不变：仍归因到任务、仍 kick、仍复用/新建会话。
-    assert env.repo.run_tasks[run_id] == task["_id"]
-    assert env.kicks == [1]
-    assert env.conversations
+    for bad in ("lock:openai", "lock:bad name", "unknown-model", "acme/nope", "beta/m1"):
+        with pytest.raises(runner.ScheduledError) as excinfo:
+            await runner.resolve_task_model(ADMIN, bad)
+        assert excinfo.value.code == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+        assert excinfo.value.status_code == 422
 
 
 @pytest.mark.asyncio
-async def test_task_model_resolution_keeps_qualified_and_unresolved_semantics(env) -> None:
-    """非保留前缀的模型口径不变：能解析写合格 ID，解析不了原样保留。"""
-    assert await runner._canonical_model(ADMIN, "m1") == "acme/m1"
-    assert await runner._canonical_model(ADMIN, "unknown-model") == "unknown-model"
-    # 保留前缀（合法与损坏形态）一律不写。
-    assert await runner._canonical_model(ADMIN, "lock:openai") is None
-    assert await runner._canonical_model(ADMIN, "lock:bad name") is None
-
-    # 「有歧义就原样保留」的分支同样不能漏掉保留前缀。
+async def test_resolve_task_model_rejects_ambiguous_and_catalog_failures(
+    env, monkeypatch
+) -> None:
     env.catalog[:] = [
-        {"name": "acme", "models": ["lock:openai"]},
-        {"name": "beta", "models": ["lock:openai"]},
+        {"name": "acme", "models": ["dup"], "key": "server:acme"},
+        {"name": "beta", "models": ["dup"], "key": "server:beta"},
     ]
-    assert await runner._canonical_model(ADMIN, "lock:openai") is None
+    with pytest.raises(runner.ScheduledError) as excinfo:
+        await runner.resolve_task_model(ADMIN, "dup")
+    assert excinfo.value.code == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"
+
+    async def boom(_owner_oid):
+        raise RuntimeError("catalog down")
+
+    monkeypatch.setattr(runner.credentials, "catalog", boom)
+    with pytest.raises(runner.ScheduledError) as excinfo:
+        await runner.resolve_task_model(ADMIN, "m1")
+    assert excinfo.value.code == "AI_SCHEDULE_MODEL_NOT_AVAILABLE"

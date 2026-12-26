@@ -48,8 +48,9 @@ from db import backends
 from db.repos.oracle.ai_scheduled_tasks import OracleAiScheduledTasksRepo  # noqa: F401 - 测试按符号打桩
 from db.repos.protocols import ActiveRunConflict
 from services import violation_guard
-from services.agent import run_lock, run_queue
+from services.agent import run_queue
 from services.ai import conversations, credentials, moderation, quota, safety_guard
+from services.ai import config as ai_config
 from typings.log import ZVMSLog
 from util.ban import ban_is_active
 
@@ -73,6 +74,8 @@ STATUS_SKIPPED_OWNER = "skipped_owner"
 STATUS_SKIPPED_FLAGGED = "skipped_flagged"
 # LLM 安全认证拒绝：prompt 已被管理员审核过，这里只跳过，不计违规、不发警告。
 STATUS_SKIPPED_SAFETY = "skipped_safety"
+# 任务模型缺失或已对该 owner 不可用：跳过本周期，让用户/管理员修任务而不是整条 failed。
+STATUS_SKIPPED_NO_MODEL = "skipped_no_model"
 
 LAST_STATUS_MAX = 16
 LAST_ERROR_MAX = 512
@@ -237,19 +240,18 @@ def first_run_at(
 # 提交
 # ---------------------------------------------------------------------------
 
-async def _conversation_for(task: Mapping[str, Any]) -> str:
-    """复用该任务上一次的会话；没有就建一个新的 agent 会话。
+async def _conversation_for(task: Mapping[str, Any], model: str) -> str:
+    """每次执行都建一个新的 agent 会话，并把任务模型写进会话行。
 
-    复用而不是每次新建：一次任务执行几百次之后，左栏应该只有一条「定时任务 · X」，
-    而不是几百条孤立会话。用完即弃的会话也会把会话表撑成日志表。
+    不复用上一次的会话：定时任务是彼此独立的执行上下文，复用会把上一轮的业务
+    对话/工具结果带进下一轮。模型必须落在会话行上，因为执行器取的是
+    ``conversation.model``（``ai_runs.model`` 只是记录）。
     """
-    previous = await _repo().last_conversation_oid(task["_id"])
-    if previous:
-        return str(previous)
     created = await conversations.create(
         user={"id": task["owner_oid"]},
         mode="agent",
         title=_clip(f"定时任务 · {task.get('name') or ''}", NAME_MAX),
+        model=model,
     )
     return str(created.get("oid") or "")
 
@@ -317,34 +319,51 @@ async def _record_safety_skip(
     return reason
 
 
-async def _canonical_model(owner_oid: str, model: object) -> str | None:
-    """定时任务里存的模型 → 合格 ID（``provider/model``）。
+async def resolve_task_model(owner_oid: str, model: object) -> str:
+    """校验并规范化定时任务模型，返回合格 ID（``provider/model``）。
 
-    任务行是**用户写的**（可能还是老数据里的裸名），新产生的 run 行要统一口径，
-    所以提交时解析一次。解析不了（未知模型 / 有歧义 / 目录读失败）就原样保留：
-    这里不是拒绝用户任务的地方，执行期遇到问题会给出 ``model_ambiguous`` /
-    ``model_not_found``，比在凌晨的 tick 里静默改选一个渠道好排障。
-
-    唯一的例外是 ``lock:`` **保留前缀**：``AI_RUNS.MODEL`` 用它编码显式 provider
-    约束（:mod:`services.agent.run_lock`）。任务模型写死成 ``lock:openai`` 时若原样
-    落库，会被执行器当成「用户锁定了这家」（非 admin owner 403，admin 被钉渠道）。
-    所以所有「原样保留」的出口都过一层 :func:`run_lock.stored_model`：只丢这条
-    记录，不改变执行——定时任务的 run 本来就从会话/目录决定模型。
+    定时任务的模型是必填且必须对 owner 可用：空值抛 ``AI_SCHEDULE_MODEL_REQUIRED``；
+    ``lock:`` 保留前缀、不在 owner 可见模型目录里、解析失败/歧义、或解析结果不在
+    可用目录里一律抛 ``AI_SCHEDULE_MODEL_NOT_AVAILABLE``。目录读失败同样拒绝——
+    创建/启用阶段宁可报错也不放行一个无法验证的模型。
     """
     text = str(model).strip() if model else ""
     if not text:
-        return None
+        raise ScheduledError(
+            "AI_SCHEDULE_MODEL_REQUIRED", "task model is required", 422
+        )
+    if text.startswith("lock:"):
+        raise ScheduledError(
+            "AI_SCHEDULE_MODEL_NOT_AVAILABLE",
+            "model is not available to the task owner",
+            422,
+        )
     try:
+        available = await ai_config.allowed_models_for(owner_oid)
+        if text not in available:
+            raise ScheduledError(
+                "AI_SCHEDULE_MODEL_NOT_AVAILABLE",
+                "model is not available to the task owner",
+                422,
+            )
         entries = await credentials.catalog(owner_oid)
         resolved = credentials.resolve_model(entries, text)
-    except credentials.ModelAmbiguous:
-        return run_lock.stored_model(text)
-    except Exception:  # noqa: BLE001 - 目录读失败不该让任务不跑
+    except ScheduledError:
+        raise
+    except Exception:  # noqa: BLE001 - ModelAmbiguous / 目录读失败都拒绝
         _logger.warning("ai scheduled task model resolve failed", exc_info=True)
-        return run_lock.stored_model(text)
-    if resolved is not None:
-        return resolved.qualified
-    return run_lock.stored_model(text)
+        raise ScheduledError(
+            "AI_SCHEDULE_MODEL_NOT_AVAILABLE",
+            "model is not available to the task owner",
+            422,
+        ) from None
+    if resolved is None or resolved.qualified not in available:
+        raise ScheduledError(
+            "AI_SCHEDULE_MODEL_NOT_AVAILABLE",
+            "model is not available to the task owner",
+            422,
+        )
+    return resolved.qualified
 
 
 async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:
@@ -355,7 +374,7 @@ async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:
     """
     task_oid = str(task["_id"])
     owner_oid = str(task["owner_oid"])
-    stored_model = await _canonical_model(owner_oid, task.get("model"))
+    stored_model = await resolve_task_model(owner_oid, task.get("model"))
 
     # 灰区校验：department owner 的 prompt 在提交前经过一次 LLM 安全认证。
     # 任务内容是 owner 自己写的，判定成立就由 owner 承担：记违规 + 警告 + 首档
@@ -381,7 +400,7 @@ async def submit_task_run(task: Mapping[str, Any], *, now: datetime) -> str:
             reason = await _record_safety_skip(task, verdict, now=now)
             raise SafetySkipped(reason or "prompt rejected by AI safety guard")
 
-    conversation_oid = await _conversation_for(task)
+    conversation_oid = await _conversation_for(task, stored_model)
     if not conversation_oid:
         raise ScheduledError(
             "AI_SCHEDULE_CONVERSATION_FAILED", "cannot create task conversation", 500
@@ -442,6 +461,11 @@ async def _preflight(task: Mapping[str, Any]) -> tuple[str | None, str | None]:
     entries = await credentials.catalog(owner_oid)
     if not entries:
         return STATUS_SKIPPED_NO_KEY, "owner has no usable AI credential"
+
+    try:
+        await resolve_task_model(owner_oid, task.get("model"))
+    except ScheduledError as exc:
+        return STATUS_SKIPPED_NO_MODEL, exc.message
 
     roles = list(owner.get("roles") or [])
     # 个人 key 不占平台 AF 额度（与 ``executor._billable`` 同一口径）：执行期对
@@ -574,6 +598,14 @@ async def run_now(task: Mapping[str, Any], *, now: datetime | None = None) -> st
     if status == STATUS_SKIPPED_NO_KEY:
         raise ScheduledError(
             "AI_SCHEDULE_NO_PROVIDER", reason or "no usable AI credential", 409
+        )
+    if status == STATUS_SKIPPED_NO_MODEL:
+        try:
+            await resolve_task_model(str(task.get("owner_oid") or ""), task.get("model"))
+        except ScheduledError as exc:
+            raise ScheduledError(exc.code, exc.message, 422) from None
+        raise ScheduledError(
+            "AI_SCHEDULE_MODEL_REQUIRED", reason or "task model is required", 422
         )
     if status == STATUS_SKIPPED_QUOTA:
         raise ScheduledError(

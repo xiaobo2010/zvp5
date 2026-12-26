@@ -426,7 +426,7 @@ async def test_admin_owned_task_is_not_screened(scheduled_env, monkeypatch) -> N
     async def boom(*args, **kwargs):
         raise AssertionError("admin 的定时任务不该触发安全认证")
 
-    async def conversation_for(_task):
+    async def conversation_for(_task, _model):
         return "c" * 32
 
     async def kick():

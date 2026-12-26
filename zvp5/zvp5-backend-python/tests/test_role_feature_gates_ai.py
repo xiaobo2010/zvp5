@@ -571,7 +571,20 @@ def _task_row(owner: str = DEPT) -> dict:
 def schedule_env(monkeypatch):
     state = {"user": DEPT_USER}
     repo = _ScheduleRepo({TASK: _task_row()})
+
+    async def catalog(_owner_oid):
+        return [
+            {
+                "key": "shared:acme",
+                "scope": "shared",
+                "name": "acme",
+                "models": ["gpt-x"],
+                "enabled": True,
+            }
+        ]
+
     monkeypatch.setattr(runner, "_repo", lambda: repo)
+    monkeypatch.setattr(runner.credentials, "catalog", catalog)
 
     app = FastAPI()
     app.include_router(ai_schedule_router.router, prefix="/api/ai/scheduled-tasks")
@@ -641,6 +654,7 @@ def test_schedule_switch_on_keeps_department_create(schedule_env):
             "prompt_text": "总结今天的值日情况",
             "schedule_kind": "interval",
             "interval_minutes": 60,
+            "model": "gpt-x",
         },
     )
 
