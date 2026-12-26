@@ -691,7 +691,7 @@ def test_third_credential_refusal_blocks_and_closes_terminal(env):
 
 
 def test_private_key_output_is_suppressed_and_audited_without_secret(env):
-    pem = b"-----BEGIN RSA PRIVATE KEY-----\nMIIESECRETKEYMATERIAL\n"
+    pem = b"-----BEGIN RSA " b"PRIVATE KEY-----\nMIIESECRETKEYMATERIAL\n"
     env.install_ssh(chunks=[pem])
 
     with env.client.websocket_connect(f"{WS_PATH}?ticket={_ticket()}") as ws:

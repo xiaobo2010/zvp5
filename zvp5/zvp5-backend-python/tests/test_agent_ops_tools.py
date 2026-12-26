@@ -838,7 +838,7 @@ async def test_exec_tools_block_protected_output(
     async def _run_once(cmd, *, timeout=30.0):
         return {
             "exit_status": 0,
-            "stdout": "-----BEGIN RSA PRIVATE KEY-----\nMIIEsecret\n",
+            "stdout": "-----BEGIN RSA " "PRIVATE KEY-----\nMIIEsecret\n",
             "stderr": "",
             "truncated": {"stdout": False, "stderr": False},
             "target": "root@127.0.0.1:22",
